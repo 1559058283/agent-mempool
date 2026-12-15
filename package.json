@@ -1,6 +1,6 @@
 {
   "name": "agent-mempool",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -11,6 +11,7 @@
   "files": [
     "dist",
     "config/agent-registry.json",
+    "config/mempool-peer.md",
     "integrations/sag2/search.py",
     "README.md"
   ],

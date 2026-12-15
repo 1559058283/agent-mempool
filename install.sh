@@ -28,6 +28,7 @@ bin="$stage/Contents/MacOS"
 res="$stage/Contents/Resources"
 mkdir -p "$bin" "$res/node_modules"
 cp macos/.build/MempoolPopover "$bin/"
+cp macos/Mempool.icns "$res/"
 cp -R dist config integrations package.json macos/Codex-Pacer-LICENSE.txt "$res/"
 cp -R node_modules/yaml "$res/node_modules/"
 node -p 'process.execPath' > "$res/node-path"
@@ -40,6 +41,7 @@ cat > "$stage/Contents/Info.plist" <<'PLIST'
 <key>NSLocalNetworkUsageDescription</key><string>仅在主动搜索时发现附近的胶囊，核对后绑定同事。</string>
 <key>NSBonjourServices</key><array><string>_mp-near._tcp</string></array>
 <key>CFBundleIdentifier</key><string>org.mempool.community</string>
+<key>CFBundleIconFile</key><string>Mempool.icns</string>
 <key>CFBundleName</key><string>Mempool Community</string>
 <key>CFBundleExecutable</key><string>mempool</string>
 <key>CFBundlePackageType</key><string>APPL</string>

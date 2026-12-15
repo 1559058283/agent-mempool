@@ -25,3 +25,5 @@
 
 !/skills/
 !/skills/*.bin
+!/config/mempool-peer.md
+!/macos/Mempool.icns

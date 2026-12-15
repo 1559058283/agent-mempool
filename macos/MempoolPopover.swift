@@ -977,6 +977,33 @@ private struct Colleague:Decodable,Identifiable {
     let expired:Bool
     let backendDefault:Bool?
 }
+// FileHandle.bytes shares a blocking reader across pipes. A long-lived peer
+// listener must never hold up the next pairing handshake.
+private final class PeerLines: @unchecked Sendable {
+    private var pending = Data() // Only the handle's serial readability callback writes this.
+    static func stream(_ pipe: Pipe) -> AsyncThrowingStream<String,Error> {
+        AsyncThrowingStream { sink in
+            let handle = pipe.fileHandleForReading
+            let reader = PeerLines()
+            sink.onTermination = { _ in handle.readabilityHandler = nil }
+            handle.readabilityHandler = { file in
+                let chunk = file.availableData
+                if chunk.isEmpty {
+                    if !reader.pending.isEmpty { sink.yield(String(decoding:reader.pending,as:UTF8.self)) }
+                    sink.finish()
+                    return
+                }
+                reader.pending.append(chunk)
+                while let newline = reader.pending.firstIndex(of:10) {
+                    sink.yield(String(decoding:reader.pending[..<newline],as:UTF8.self))
+                    reader.pending.removeSubrange(...newline)
+                }
+                if reader.pending.count > 65536 { sink.finish(throwing:CocoaError(.fileReadTooLarge)) }
+            }
+        }
+    }
+}
+
 private final class NearbyBrowser:NSObject,NetServiceDelegate,NetServiceBrowserDelegate {
     let name="MP-"+UUID().uuidString.prefix(6)
     var changed:([String:String])->Void = {_ in}
@@ -1027,7 +1054,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.3" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.4" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     func checkUpdate() {
         guard !updating else {return}
@@ -1119,15 +1146,29 @@ private final class PanelModel: ObservableObject {
             try p.run()
             if let code = invitation { try input.fileHandleForWriting.write(contentsOf:Data((code+"\n").utf8)) }
         } catch { stopPair("连接启动失败"); return }
-        Task {
+        if nearbyActive && invitation == nil {
+            DispatchQueue.main.asyncAfter(deadline:.now()+8) { [weak self, weak p] in
+                guard let self, let p, self.linkWorker === p, self.pairState=="正在启动附近搜索…" else {return}
+                self.stopPair("本机未能启动搜索，请检查 Wi-Fi 或网线后重试。")
+            }
+        }
+        Task { @MainActor in
             var status = nearbyActive ? "附近连接已结束。请检查局域网权限，或使用下方连接码。" : lastingPair ? "绑定未完成，请核对备注名、连接码和局域网。" : "未确认送达，请检查局域网、笔记大小和待领取的记忆。"
             do {
-                for try await line in output.fileHandleForReading.bytes.lines {
+                for try await line in PeerLines.stream(output) {
                     guard linkWorker === p else { return }
                     if line.hasPrefix("NEAR "),let port=Int32(line.split(separator:" ").last ?? "") {
-                        radar.changed={ [weak self] rows in self?.nearbyRows=rows }
+                        radar.changed={ [weak self] rows in
+                            self?.nearbyRows=rows
+                            if !rows.isEmpty { self?.pairState="已发现附近的胶囊，核对设备名后连接。" }
+                            else if self?.pairState.hasPrefix("已发现附近") == true { self?.pairState="搜索已启动 · 等待同事打开搜索。" }
+                        }
                         radar.failed={ [weak self] in self?.stopPair("无法搜索，请检查系统局域网权限或使用连接码。") }
-                        pairState="5 分钟内可被发现。双方保持此页打开，找不到时可停止并使用连接码。"
+                        pairState="搜索已启动 · 双方都点「搜索附近」，保持此页打开。"
+                        DispatchQueue.main.asyncAfter(deadline:.now()+12) { [weak self, weak p] in
+                            guard let self, let p, self.linkWorker === p, self.pairState.hasPrefix("搜索已启动"), self.nearbyRows.isEmpty else {return}
+                            self.pairState="暂未发现设备。检查双方本地网络权限、同一局域网及 VPN 的局域网访问。也可停止搜索，改用连接码。"
+                        }
                         radar.start(port)
                     } else if line.hasPrefix("REQUEST ") {
                         radar.stop()
@@ -1193,9 +1234,9 @@ private final class PanelModel: ObservableObject {
         p.standardInput=Pipe();p.standardOutput=out;p.standardError=FileHandle.nullDevice
         do { try p.run() } catch {return}
         listeners[id]=p
-        Task {
+        Task { @MainActor in
             do {
-                for try await line in out.fileHandleForReading.bytes.lines {
+                for try await line in PeerLines.stream(out) {
                     if line=="READY", listeners[id]===p {serving.insert(id)}
                 }
             } catch {}
@@ -2720,7 +2761,8 @@ private struct PanelView: View {
             }
             Text(model.tab == .collaboration ? (peer == nil ? "知识协作 · A2A" : "共享范围") : model.tab == .memory ? pageTitle : model.tab == .usage ? "用量与额度" : model.tab == .favorites ? "常用链接" : "工作流")
                 .font(.system(size: 16, weight: .semibold, design:.rounded))
-            Spacer()
+                .frame(maxWidth:.infinity, alignment:.leading)
+                .overlay { WindowGrip().allowsHitTesting(isPinned && !model.dockTop) }
             if isPinned {
                 Image(systemName: "line.3.horizontal").foregroundStyle(muted)
                     .frame(width: 27, height: 28).overlay { WindowGrip().allowsHitTesting(!model.dockTop) }.help("拖动悬浮窗")
@@ -3384,7 +3426,12 @@ private extension View {
 
 private struct WindowGrip: NSViewRepresentable {
     final class DragView: NSView {
-        override func mouseDown(with event: NSEvent) { if window?.isMovable == true { window?.performDrag(with: event) } }
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            if window?.isMovable == true { addCursorRect(bounds, cursor: .openHand) }
+        }
+        override func mouseDown(with event: NSEvent) { (window as? HUDPanel)?.beginMove(event) }
     }
     func makeNSView(context: Context) -> DragView { DragView() }
     func updateNSView(_ view: DragView, context: Context) {}
@@ -3909,10 +3956,16 @@ private final class HUDPanel: NSPanel {
     var moveBar: ((CGRect, Bool) -> Void)?
     private var press: (point:CGPoint, frame:CGRect)?
     private var dragged = false
+    var grabStrip: ((CGPoint) -> Bool)?
+    func beginMove(_ event:NSEvent) {
+        guard isMovable else { return }
+        press = (convertPoint(toScreen:event.locationInWindow),frame)
+        dragged = false
+    }
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown && (frame.height <= 34 || frame.width <= 32) && isMovable {
-            press = (convertPoint(toScreen:event.locationInWindow),frame)
-            dragged = false
+        let compact = frame.height <= 34 || frame.width <= 32
+        if event.type == .leftMouseDown && isMovable && (compact || grabStrip?(event.locationInWindow) == true) {
+            beginMove(event)
             return
         }
         if let press, event.type == .leftMouseDragged || event.type == .leftMouseUp {
@@ -3923,9 +3976,10 @@ private final class HUDPanel: NSPanel {
             if dragged || hypot(dx,dy) >= 3 {
                 dragged = true
                 let bar = press.frame.offsetBy(dx:dx,dy:dy)
+                if frame == press.frame { moveBar?(press.frame,false) }
                 setFrameOrigin(bar.origin)
                 moveBar?(bar,released)
-            } else if released { compactClick?() }
+            } else if released && compact { compactClick?() }
             return
         }
         if event.type == .leftMouseDown && frame.height > 34 && !isKeyWindow { makeKey() }
@@ -3997,7 +4051,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         popover.behavior = .transient
         popover.contentSize = expandedHUDSize
         popover.contentViewController = NSHostingController(rootView: PanelView(model: model, isPinned: false, collapse: { [weak self] in self?.popover.performClose(nil) }, pin: { [weak self] in self?.openHUD() }).glass(RoundedRectangle(cornerRadius: 20, style: .continuous)))
-        item.button?.image = NSImage(systemSymbolName: "brain.head.profile", accessibilityDescription: "Agent Mempool")
+        let root = URL(fileURLWithPath:ProcessInfo.processInfo.environment["MEMPOOL_CLI"] ?? "").deletingLastPathComponent().deletingLastPathComponent()
+        if let image = NSImage(contentsOf:root.appendingPathComponent("Mempool.icns")) ?? NSImage(contentsOf:root.appendingPathComponent("macos/Mempool.icns")) {
+            NSApp.applicationIconImage = image
+        }
+        item.button?.image = NSImage(systemSymbolName:"brain.head.profile",accessibilityDescription:"Agent Mempool") ?? NSImage(systemSymbolName:"brain",accessibilityDescription:"Mempool")
+        item.button?.image?.isTemplate = true
         item.button?.target = self
         item.button?.action = #selector(toggle)
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
@@ -4061,9 +4120,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         tracking.hover = { [weak self] inside in self?.schedule(inside) }
         w.animationBehavior = .none
         w.compactClick = { [weak self] in self?.showHUD(expanded:true) }
+        w.grabStrip = { [weak self, weak w] point in
+            guard let self, let w, self.expanded, self.model.tab == .usage else { return false }
+            let top = w.frame.height - point.y
+            return point.x >= 48 && top >= 51 && top <= 84
+        }
         w.moveBar = { [weak self] frame, released in
             guard let self else { return }
             if !self.moving {
+                if self.expanded, let bounds = self.panel?.screen?.visibleFrame {
+                    self.dragOrigin = (frame, IslandPlacement.collapsedFrame(self.saved,visible:bounds,size:self.capsuleSize))
+                }
                 self.hoverTimer?.invalidate()
                 self.snap = self.saved.edge
                 self.moving = true
@@ -4160,7 +4227,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     // Only user movement starts a placement change. Animations never persist intermediate frames.
     func windowWillMove(_ notification: Notification) {
-        guard expanded, !resizing, !model.dockTop, notification.object as? NSWindow === panel else { return }
+        guard expanded, !moving, !resizing, !model.dockTop, notification.object as? NSWindow === panel else { return }
         if let panel, let bounds = panel.screen?.visibleFrame {
             dragOrigin = (panel.frame,IslandPlacement.collapsedFrame(saved,visible:bounds,size:capsuleSize))
         }
@@ -4420,7 +4487,7 @@ private extension PanelView {
                 Text((host ? "我授权的笔记":"对方授权的知识库")+" · "+bindingExpiry(c)).foregroundStyle(muted)
                 if !host && !c.expired {
                     Button {model.backendLookup(c)} label: {
-                        Label(c.backendDefault == true ? "后端问题自动查 · 已开启" : "后端问题自动查 · 开启",systemImage:c.backendDefault == true ? "checkmark.circle.fill" : "circle")
+                        Label(c.backendDefault == true ? "自动查这位同事的笔记 · 已开启" : "自动查这位同事的笔记 · 开启",systemImage:c.backendDefault == true ? "checkmark.circle.fill" : "circle")
                     }.foregroundStyle(mint)
                 }
                 if host {sharingDetails(c)} else {Text("分享方可查看查询时间、脱敏关键词和命中标题").font(.caption).foregroundStyle(muted)}

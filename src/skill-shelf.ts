@@ -3,8 +3,9 @@ import os from 'node:os'
 import path from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {parse} from 'yaml'
-import {unpack,download,type Pack} from './skill-remote.js'
-import {local,locked,redact} from './store.js'
+import {unpack,type Pack} from './skill-remote.js'
+import {createHash} from 'node:crypto'
+import {local,locked,redact,replace} from './store.js'
 
 const exists=(p:string)=>fs.lstatSync(p,{throwIfNoEntry:false})
 const valid=(name:string)=>/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)
@@ -18,10 +19,11 @@ function description(dir:string){
   return redact(meta.description).replace(/\s+/g,' ').trim().slice(0,180)
 }
 const peerName='mempool-peer'
+const peerGuide=()=>fs.readFileSync(new URL('../config/mempool-peer.md',import.meta.url),'utf8')
 type Option={name:string,detail:string,source:string,packs?:Record<string,Pack>,folder?:string,also?:string[],archery?:{test:string,prod:string}}
 function options(){
   const items=new Map<string,Option>()
-  items.set(peerName,{name:peerName,detail:'用自然语言查同事授权的笔记。需要 Mempool MCP，不会自动授权。',source:'GitHub · 按需下载，校验 SHA-256'})
+  items.set(peerName,{name:peerName,detail:'仅查同事分享的笔记。查库、查日志可独立使用，无需开启协作。',source:'随应用提供 · 按需启用'})
   const file=local('team-skills.json')
   if(exists(file)?.isFile()){
     const list:Option[]=JSON.parse(fs.readFileSync(file,'utf8'))
@@ -51,7 +53,7 @@ function installOne(option:Option,shelf:string){
     return
   }
   if(name!==peerName)throw Error()
-  const data=download('skills/mempool-peer/SKILL.md','8f0e697e2fd7700a68f79c25d0202ec734935f3b86fe8bf2ee1385f549c914a8','173b4a2f80d727306aee03ee5bac5168fb95dc61')
+  const data=peerGuide()
   const dir=path.join(shelf,name)
   fs.mkdirSync(dir,{mode:0o700})
   try{fs.writeFileSync(path.join(dir,'SKILL.md'),data,{mode:0o600,flag:'wx'})}
@@ -95,6 +97,9 @@ export async function skillShelf(action:string,value=''){
   const state=(name:string,dir:string)=>links(name).some(p=>exists(p)&&!owned(p,dir))?'external':links(name).some(p=>owned(p,dir))?'on':'off'
   return locked(shelf,()=>{
     fs.mkdirSync(shelf,{recursive:true,mode:0o700})
+    // Upgrade only our exact previous guide. Preserve edited or external installations.
+    const guide=local('skill-shelf',peerName,'SKILL.md')
+    if(exists(guide)?.isFile()&&createHash('sha256').update(fs.readFileSync(guide)).digest('hex')==='8f0e697e2fd7700a68f79c25d0202ec734935f3b86fe8bf2ee1385f549c914a8')replace(guide,peerGuide())
     const available=options()
     const hidden=new Set([...available.values()].flatMap(o=>o.also??[]))
     const members=(name:string)=>[name,...available.get(name)?.also??[]]
