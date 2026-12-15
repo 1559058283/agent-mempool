@@ -87,6 +87,7 @@ async function run() {
   if(cmd==='panel-muse'&&process.env.MEMPOOL_MUSE!=='1') return JSON.stringify({state:'disabled',grok_state:(await import('./external-meter.js')).grokDesktop()})
   if(cmd==='panel-muse') return JSON.stringify({...await (await import('./muse-quota.js')).museQuota(),grok_state:(await import('./external-meter.js')).grokDesktop()})
   if(cmd==='panel-activity') return JSON.stringify(await (await import('./usage.js')).usage())
+  if(cmd==='personal')return JSON.stringify(await (await import('./personal.js')).personal(positionals[0],positionals[1],values.session?.[0],values.query))
   if(cmd==='dream') {
     const marker=['run','prepare','auto'].includes(positionals[0])?local('activity','dream-'+process.pid):undefined
     if(marker) create(marker,'')

@@ -9,16 +9,16 @@ export const usageScope=new AsyncLocalStorage<ReturnType<typeof newUsage>>()
 export function usageLine(usage:ReturnType<typeof newUsage>) {
   return `[LLM] ${usage.calls} 次请求（${usage.reported} 次返回用量），输入 ${usage.prompt_tokens}，输出 ${usage.completion_tokens}，缓存命中 ${usage.cache_reported?usage.prompt_cache_hit_tokens:'未上报'} tokens`
 }
-export async function complete(system:string,input:string,signal?:AbortSignal,maxTokens?:number) {
+export async function complete(system:string,input:string,signal?:AbortSignal,maxTokens?:number,only?:{base_url:string,model:string,api_key:string}) {
   if(process.env.MEMPOOL_ENABLE_LLM!=='1')throw Error('模型插件未开启。请先检查服务地址和数据范围，再手动启用。')
-  const llm=config().llm
+  const llm=only?{providers:[only]}:config().llm
   if (!Array.isArray(llm?.providers) || !llm.providers.length) throw Error('请在 config.yaml 配置 llm.providers')
   const timeout=llm.timeout_ms ?? 30000
   if(!Number.isSafeInteger(timeout) || timeout<1 || timeout>120000) throw Error('llm.timeout_ms 须为 1–120000')
   function expand(value:unknown) {
     return typeof value==='string'?value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g,(_,name)=>process.env[name] || ''):''
   }
-  const rounds=llm.providers.length===1?3:1
+  const rounds=only?1:llm.providers.length===1?3:1
   let reason='配置缺少可用地址、模型或凭据'
   for(let round=0;round<rounds;round++) {
     if(round>0) await setTimeout(2000*round,undefined,{signal})

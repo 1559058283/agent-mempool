@@ -1,7 +1,8 @@
 // Read-only peer service. Both grant management and pairing stay outside MCP.
 import fs from 'node:fs'
 import tls from 'node:tls'
-import {constants,randomUUID} from 'node:crypto'
+import {extraNotes} from './shared-layers.js'
+import {constants,randomUUID,createHmac} from 'node:crypto'
 import {create,local,redact,locked,replace} from './store.js'
 import {selected,card,catalog as allCards} from './a2a.js'
 import {selectContext,contextHeader} from './a2a-context.js'
@@ -11,7 +12,7 @@ import {protocol,privateIP,readLine,peer,lanHost} from './peer.js'
 import {matchBackendTitle,auditLabel} from './peer-intent.js'
 
 type Scope={path:string,hash:string,title:string}
-type Binding={allNotes?:boolean,persistent?:boolean,id:string,label:string,host:string,port:number,secret:string,until:number,side:'host'|'guest',cards:Scope[]}
+type Binding={layers?:string[],allNotes?:boolean,persistent?:boolean,id:string,label:string,host:string,port:number,secret:string,until:number,side:'host'|'guest',cards:Scope[]}
 const denied=()=>Error('连接不可用，请核对授权、双方网络和分享方胶囊')
 const enabled=()=>{if(process.env.MEMPOOL_COLLAB==='0') throw Error('协作插件已关闭')}
 const file=(id:string)=>{
@@ -31,6 +32,22 @@ function live(id:string,side:Binding['side']){
   if(row.side!==side||(row.until!==0 && row.until<=Date.now()))throw denied()
   return row
 }
+// A return address comes only from the authenticated socket. Neither IDs nor
+// network addresses supplied as chat arguments can create a sharing grant.
+const reverseKey=(row:Binding)=>createHmac('sha256',Buffer.from(row.secret,'base64url')).update('mempool-reverse-v1').digest('base64url')
+const backFile=(id:string)=>local('peer-return',id+'.json')
+function endpoint(id:string){
+  const row=get(id)
+  live(id,row.side)
+  if(row.side==='guest')return row
+  const f=backFile(id)
+  if(!fs.existsSync(f))throw denied()
+  const {host,port,until}=JSON.parse(fs.readFileSync(f,'utf8'))
+  if(!Number.isFinite(until)||until<=Date.now()||!Number.isSafeInteger(port)||port<1024||port>65535)throw denied()
+  return {...row,host,port,secret:reverseKey(row)}
+}
+function mayAsk(id:string){try{endpoint(id);return true}catch{return false}}
+const granting=(row:Binding)=>row.side==='host'||row.allNotes||row.layers?.length
 function valid(c:Scope){
   try {const n=card(c.path);if(n.hash===c.hash)return n} catch {}
 }
@@ -58,9 +75,9 @@ function roster(){
   return fs.readdirSync(dir).flatMap(name=>{
     if(!name.endsWith('.json'))return []
     try{
-      const {id,label,until,side,cards,allNotes}=get(name.slice(0,-5))
-      return [{id,label,until,side,allNotes:allNotes===true,backendDefault:side==='guest'&&id===defaultPeer(),
-        history:side==='host'?history(id):[],expired:until!==0 && until<=Date.now(),notes:cards.map(c=>valid(c)?c.title:'已失效，需重新授权')}]
+      const {id,label,until,side,cards,allNotes,layers}=get(name.slice(0,-5))
+      return [{id,label,until,side,layers,canAsk:mayAsk(id),allNotes:allNotes===true,backendDefault:id===defaultPeer(),
+        history:history(id),expired:until!==0 && until<=Date.now(),notes:cards.map(c=>valid(c)?c.title:'已失效，需重新授权')}]
     }catch{return []}
   })
 }
@@ -84,9 +101,11 @@ function question(text:string){
 }
 const transport={...protocol,secureOptions:constants.SSL_OP_NO_TICKET}
 export async function servePeer(id:string,loopback=false){
-  const row=live(id,'host')
-  if(row.host!==lanHost(loopback))throw denied()
-  const key=Buffer.from(row.secret,'base64url')
+  const row=get(id),reverse=row.side==='guest'
+  const address=lanHost(loopback)
+  live(id,row.side)
+  if(!granting(row)||(!reverse&&row.host!==address))throw denied()
+  const key=Buffer.from(reverse?reverseKey(row):row.secret,'base64url')
   const clients=new Set<import('node:net').Socket>()
   let since=0,count=0
   const server=tls.createServer({...transport,dhparam:'auto',handshakeTimeout:4500,
@@ -95,40 +114,66 @@ export async function servePeer(id:string,loopback=false){
     socket.setTimeout(6000,()=>socket.destroy())
     void readLine(socket,4096).then(line=>{
       const request:unknown=JSON.parse(line)
+      const port=(request as {returnPort?:number})?.returnPort
+      if(!reverse && typeof port==='number' && Number.isSafeInteger(port) && port>=1024 && port<=65535){
+        const host=socket.remoteAddress??''
+        if(live(id,'host').secret!==row.secret||!(privateIP(host)||loopback&&host==='127.0.0.1'))throw denied()
+        const f=backFile(id)
+        fs.mkdirSync(local('peer-return'),{recursive:true,mode:0o700})
+        replace(f,JSON.stringify({host,port,until:Date.now()+75000}))
+        return socket.end('"READY"\n')
+      }
       const catalog=JSON.stringify(request)==='{"op":"catalog"}'
       const q=catalog?'':question(request as string)
       if(Date.now()-since>=60000){since=Date.now();count=0}
       if(++count>30)return socket.end(JSON.stringify('提问过快，请稍后重试')+'\n')
-      const current=live(id,'host')
-      if(current.secret!==row.secret)throw denied()
+      const current=live(id,row.side)
+      if(!granting(current)||current.secret!==row.secret)throw denied()
       const allowed=current.allNotes===true?allCards():current.cards
       const notes=allowed.flatMap(c=>{const n=valid(c);return n?[{hash:n.hash,title:n.title,lines:n.lines}]:[]})
+      notes.push(...extraNotes(current.layers??[],q))
       const answer=catalog?undefined:selectContext(notes,q)
       const result=answer?redact(answer.result):{titles:notes.map(n=>redact(n.title))}
       if(Buffer.byteLength(JSON.stringify(result))>1048500)throw denied()
 
       // Recheck the grant after retrieval, never expose raw storage or execute requests.
-      if(live(id,'host').allNotes!==current.allNotes)throw denied()
+      if(JSON.stringify(live(id,row.side))!==JSON.stringify(current))throw denied()
       record(id,q,answer?.selected.map(n=>n.title)??['目录 · '+notes.length+' 张'])
-      if(live(id,'host').allNotes!==current.allNotes)throw denied()
+      if(JSON.stringify(live(id,row.side))!==JSON.stringify(current))throw denied()
       socket.end(JSON.stringify(result)+'\n')
     }).catch(()=>socket.destroy())
   })
   server.maxConnections=6
   server.on('connection',s=>{clients.add(s);s.once('close',()=>clients.delete(s))})
   await new Promise<void>((resolve,reject)=>{
+    let ticks=0,closed=false,ready=false
+    async function announce(){
+      const a=server.address()
+      if(!a||typeof a==='string'||closed)return
+      try{
+        await queryPeer(id,{returnPort:a.port},loopback)
+        if(!closed&&!ready){ready=true;console.log('READY')}
+      }catch{if(ready)stop()}
+    }
     const stop=()=>{
+      if(closed)return
+      closed=true
       clearInterval(timer);server.close();for(const s of clients)s.destroy()
       key.fill(0);process.stdin.pause();resolve()
     }
-    const timer=setInterval(()=>{try{live(id,'host');if(row.host!==lanHost(loopback))stop()}catch{stop()}},15000)
+    const timer=setInterval(()=>{
+      try{
+        if(!granting(live(id,row.side))||address!==lanHost(loopback))return stop()
+        if(reverse && ++ticks%2===0)void announce()
+      }catch{stop()}
+    },15000)
     process.stdin.once('end',stop);process.stdin.resume()
     server.on('error',()=>{reject(denied());stop()})
-    server.listen(row.port,row.host,()=>console.log('READY'))
+    server.listen(reverse?0:row.port,address,()=>reverse?void announce():console.log('READY'))
   })
 }
-async function queryPeer(id:string,input:string|null,loopback=false){
-  const q=input===null?{op:'catalog'}:question(input),row=live(id,'guest')
+async function queryPeer(id:string,input:string|null|{returnPort:number},loopback=false){
+  const q=input===null?{op:'catalog'}:typeof input==='object'?input:question(input),row=endpoint(id)
   if(!(privateIP(row.host)||loopback&&row.host==='127.0.0.1'))throw denied()
   const socket=tls.connect({...transport,host:row.host,port:row.port,rejectUnauthorized:false,
     pskCallback:()=>({identity:'mempool-read-v2',psk:Buffer.from(row.secret,'base64url')})})
@@ -138,7 +183,11 @@ async function queryPeer(id:string,input:string|null,loopback=false){
     const reply=readLine(socket,input===null?1048576:32000)
     socket.once('secureConnect',()=>socket.write(JSON.stringify(q)+'\n'))
     const result:unknown=JSON.parse(await reply)
-    live(id,'guest')
+    if(endpoint(id).secret!==row.secret)throw denied()
+    if(input && typeof input==='object'){
+      if(result!=='READY')throw denied()
+      return 'READY'
+    }
     if(input===null) {
       const titles=(result as {titles?:unknown})?.titles
       if(!Array.isArray(titles)||titles.some(t=>typeof t!=='string'||t.length>80))throw denied()
@@ -159,19 +208,27 @@ export async function colleague(action:string,value:string,ids:string[]=[]){
   if(action==='backend-on'||action==='backend-off') {
     const f=backendFile()
     return locked(f,()=>{
-      live(value,'guest')
+      endpoint(value)
       if(action==='backend-on') replace(f,value)
       else if(defaultPeer()===value)fs.unlinkSync(f)
       return 'OK'
     })
   }
-  if(action==='remove'||action==='scope-all'||action==='scope-selected'){
+  if(action==='scope-layers'||action==='scope-none'||action==='remove'||action==='scope-all'||action==='scope-selected'){
     const f=file(value)
     return locked(f,()=>{
       if(action==='remove'){
         get(value);fs.unlinkSync(f)
+        fs.rmSync(backFile(value),{force:true})
         fs.rmSync(local('peer-audit',value+'.json'),{force:true})
         return 'REMOVED'
+      }
+      if(action==='scope-layers'||action==='scope-none'){
+        const row=live(value,get(value).side)
+        const picks=action==='scope-none'?[]:[...new Set(ids)]
+        if(picks.some(x=>!['project','hot','cold','personal'].includes(x)))throw denied()
+        replace(f,JSON.stringify({...row,cards:action==='scope-none'?[]:row.cards,allNotes:picks.includes('project'),layers:picks.filter(x=>x!=='project')}))
+        return 'OK'
       }
       const row=live(value,'host')
       replace(f,JSON.stringify({...row,allNotes:action==='scope-all'}))
@@ -191,7 +248,7 @@ export function peerTools(loopback=false):Plugin{
     if(name==='memory_backend_lookup'){
       const id=defaultPeer()
       if(!backendEnabled()||!id)return '请直接使用本地 Skill 查库或查日志，无需开启协作。仅同事笔记自动查询未开启。'
-      const row=live(id,'guest')
+      const row=endpoint(id)
       const {titles}=JSON.parse(await queryPeer(id,null,loopback))
       const title=matchBackendTitle(question(args.topic),titles)
       if(!title)return '授权目录无匹配，继续本地分析。'
@@ -199,10 +256,10 @@ export function peerTools(loopback=false):Plugin{
       return {source:row.label,title,excerpt:await queryPeer(id,title,loopback)}
     }
     if(name==='memory_peer_catalog')return queryPeer(args.peer_id,null,loopback)
-    if(name==='memory_peers')return roster().filter(r=>r.side==='guest'&&!r.expired).map(({id,label,until})=>({id,label,until}))
+    if(name==='memory_peers')return roster().filter(r=>r.canAsk&&!r.expired).map(({id,label,until})=>({id,label,until}))
     return ask(args.peer_id,args.question,loopback)
   }}
 }
 export function backendEnabled(){
-  try {return Boolean(live(defaultPeer(),'guest'))} catch {return false}
+  try {return Boolean(endpoint(defaultPeer()))} catch {return false}
 }

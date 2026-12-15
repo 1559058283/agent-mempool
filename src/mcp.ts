@@ -14,8 +14,8 @@ import {registry,str,tool,type Plugin} from './mcp-plugin.js'
 
 const strings={type:'array',items:str}
 const tools=[
-  tool('memory_wakeup','读取定向分享时传当前会话 session_id 和 client，无需 Git。用户说接着做或读刚导入的记忆时，提供当前应用 client（如 codex、claude、antigravity、opencode、cursor、vanish）与 cwd，并设置 auto_pack:false。',{cwd:str,task_id:str,query:str,auto_pack:{type:'boolean'},client:str,session_id:str},['cwd']),
-  tool('memory_search','检索温池决策卡；显式指定 cold 才搜索冷池',{cwd:str,query:str,engine:str,tiers:{type:'array',items:{enum:['warm','cold']},minItems:1},top_k:{type:'integer',minimum:1,maximum:50}},['cwd','query']),
+  tool('memory_wakeup','唤醒个人知识时传 scope=personal 和主题 query，无需 Git。读取定向分享时传当前会话 session_id 和 client，无需 Git。用户说接着做或读刚导入的记忆时，提供当前应用 client（如 codex、claude、antigravity、opencode、cursor、vanish）与 cwd，并设置 auto_pack:false。',{cwd:str,scope:{enum:['personal','project']},task_id:str,query:str,auto_pack:{type:'boolean'},client:str,session_id:str},['cwd']),
+  tool('memory_search','明确查询个人知识库时传 scope=personal 和主题 query，无需 Git。检索温池决策卡；显式指定 cold 才搜索冷池',{cwd:str,scope:{enum:['personal','project']},query:str,engine:str,tiers:{type:'array',items:{enum:['warm','cold']},minItems:1},top_k:{type:'integer',minimum:1,maximum:50}},['cwd','query']),
   tool('memory_read','读取检索返回的完整 Markdown',{path:str,start_line:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER},end_line:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}},['path']),
   tool('memory_checkpoint','保存当前工作项的进度',{cwd:str,done:str,open:str,next:str},['cwd','done','next']),
   tool('memory_deprecate','废弃指定温池卡片',{path:str},['path']),
@@ -38,6 +38,9 @@ function validate(schema:typeof tools[number]['inputSchema'],args:any) {
   }
 }
 async function memoryCall(name:string,args:any) {
+  if(args.scope==='personal' && (name==='memory_wakeup'||name==='memory_search')){
+    return (await import('./personal.js')).personalRecall(args.query,name==='memory_wakeup',args.top_k)
+  }
   if(name==='memory_deprecate') return JSON.parse(await cardStatus(args.path,'deprecated'))
   if(name==='memory_read') {
     const parts=args.path.split('/')

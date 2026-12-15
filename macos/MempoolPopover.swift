@@ -553,6 +553,196 @@ private final class DreamClock: ObservableObject {
     }
 }
 
+private struct PersonalState: Decodable {
+    struct Note:Decodable,Identifiable { let id,title,body,evidence:String; let approved:Bool }
+    let notes:[Note]
+    let model,preview,ref,notice:String
+    let cold,remaining,estimate,limit,used,reserve:Int
+}
+private struct PersonalLibrary: View {
+    @ObservedObject var model:PanelModel
+    @State private var state:PersonalState?
+    @State private var source=""
+    @State private var text=""
+    @State private var filter=""
+    @State private var busy=false
+    @State private var error=""
+    @State private var confirm=false
+    @State private var writing=false
+    @State private var prepared=""
+    struct Choice:Decodable,Identifiable { let id,client,title,day:String }
+    @State private var choices:[Choice]=[]
+    @State private var selection=Set<String>()
+    @State private var search=""
+    @State private var scanning=false
+    @State private var progress=""
+    @State private var confirmArchive=false
+    private var filtered:[Choice] {
+        search.isEmpty ? choices:choices.filter{($0.client+" "+$0.title+" "+$0.day).localizedCaseInsensitiveContains(search)}
+    }
+    private func scan(){
+        guard !scanning else{return}
+        scanning=true
+        Mem.load(["personal","scan"],as:[Choice].self){result in
+            scanning=false
+            do {choices=try result.get();selection.formIntersection(choices.map(\.id))}
+            catch {self.error="扫描失败，请重新扫描"}
+        }
+    }
+    private func archive(_ ids:[String],total:Int) {
+        guard !ids.isEmpty else {
+            busy=false
+            progress=selection.isEmpty ? "已归档全部所选会话。可逐条预览并提炼。":"未归档的会话仍已勾选，请检查后重试。"
+            model.refresh();run(["status"]);return
+        }
+        busy=true;progress="正在归档 · 已处理 "+String(total-ids.count)+" / "+String(total)
+        let batch=Array(ids.prefix(20))
+        guard let data=try? JSONEncoder().encode(batch) else {busy=false;return}
+        Mem.run(["personal","bulk"],input:String(decoding:data,as:UTF8.self)){result in
+            do {
+                let saved=try JSONDecoder().decode([String].self,from:result.get())
+                selection.subtract(saved)
+                source=saved.last ?? source;prepared=source
+                archive(Array(ids.dropFirst(batch.count)),total:total)
+            }catch{busy=false;progress="归档中断，未完成的会话仍已勾选。"}
+        }
+    }
+    private var inventory:some View {
+        let rows=filtered
+        let ids=Set(rows.map(\.id))
+        let all = !ids.isEmpty && ids.isSubset(of:selection)
+        return VStack(alignment:.leading,spacing:8) {
+            HStack {
+                Text(scanning ? "正在扫描本机会话…":"可读取 "+String(choices.count)+" 条 · 已选 "+String(selection.count)).fontWeight(.medium)
+                Spacer()
+                Button("重新扫描"){scan()}.disabled(scanning)
+            }
+            if !choices.isEmpty {
+                TextField("搜索应用、会话或日期",text:$search)
+                HStack{
+                    Button(all ? "取消当前选择":search.isEmpty ? "全选":"全选匹配项"){if all{selection.subtract(ids)}else{selection.formUnion(ids)}}
+                    if !search.isEmpty {Text("匹配 "+String(rows.count)+" 条").foregroundStyle(.secondary)}
+                    Spacer()
+                    Button("归档所选 · 免费"){confirmArchive=true}.disabled(selection.isEmpty)
+                        .alert("归档所选 "+String(selection.count)+" 条会话？",isPresented:$confirmArchive){
+                            Button("取消",role:.cancel){}
+                            Button("确认归档"){let picked=choices.map(\.id).filter{selection.contains($0)};archive(picked,total:picked.count)}
+                        }message:{Text("仅做本地脱敏归档。已获冷池授权的同事也能检索这些内容。不会自动发送给模型。")}
+                }
+                ScrollView{
+                    LazyVStack(spacing:8){
+                        ForEach(rows){item in
+                            HStack {
+                                Toggle(isOn:Binding(get:{selection.contains(item.id)},set:{if $0{selection.insert(item.id)}else{selection.remove(item.id)}})){
+                                    VStack(alignment:.leading,spacing:3){
+                                        Text(item.title).lineLimit(1).help(item.title)
+                                        Text(item.client+" · "+item.day).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }.toggleStyle(.checkbox)
+                                Spacer()
+                                Button("归档并预览"){source=item.id;run(["prepare-id",item.id])}
+                            }
+                        }
+                    }.padding(.trailing,10)
+                }.frame(height:160)
+            } else if !scanning {Text("暂未发现可读取的对话。可以先手写笔记。")}
+            if !progress.isEmpty {Text(progress).font(.callout).foregroundStyle(.secondary)}
+        }
+    }
+    private func run(_ args:[String],input:String?=nil) {
+        guard !busy else {return}
+        busy=true;error=""
+        Mem.run(["personal"]+args,input:input) { result in
+            defer {busy=false}
+            do {
+                let data=try result.get()
+                state=try JSONDecoder().decode(PersonalState.self,from:data)
+                if args.first=="save" {text="";writing=false}
+                if args.first=="prepare-id" {prepared=source;model.refresh()}
+            } catch {self.error=error.localizedDescription}
+        }
+    }
+    private func layer(_ icon:String,_ title:String,_ hint:String,_ color:Color)->some View {
+        HStack(spacing:10){
+            Image(systemName:icon).foregroundStyle(color).frame(width:21)
+            Text(title).fontWeight(.semibold)
+            Text(hint).foregroundStyle(.secondary).font(.callout).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack {Text("个人知识库").font(.headline);Spacer()
+                Label("默认私有",systemImage:"lock.fill").font(.caption).foregroundStyle(.secondary)}
+            layer("snowflake","冷池","免费全量归档所选对话，保留原文方便回查。",.blue)
+            layer("square.stack.3d.up","温池","大模型增量提炼新内容，审核后保存可复用的笔记。",.orange)
+            layer("flame.fill","热池","按当前问题唤醒相关笔记，减少无关上下文。",.red)
+            Divider()
+            if let s=state {
+                let count = s.notes.filter { $0.approved }.count
+                Text("归档 \(s.cold) 份  ·  待审 \(s.notes.count-count) 条  ·  有效笔记 \(count) 条").font(.callout).foregroundStyle(.secondary)
+            }
+            if let s=state {
+                Menu {
+                    ForEach([0,5000,10000,20000,50000,100000],id:\.self){ limit in
+                        Button(limit==0 ? "暂停模型提炼":String(limit)+" Tokens"){run(["budget",String(limit)])}
+                    }
+                } label: {Text("个人库每日预算 · 已计入 \(s.used) / \(s.limit) Tokens")}
+            }
+            controls
+            if let s=state { batch(s); notes(s) }
+        }.frame(maxWidth:.infinity,alignment:.leading).disabled(busy).onAppear{if state==nil{run(["status"]);scan()}}
+    }
+    @ViewBuilder private var controls:some View {
+            inventory
+            HStack{
+                Button(writing ? "取消手写":"手写笔记"){writing.toggle()}
+                Spacer()
+                if busy{ProgressView().controlSize(.small)}
+                Button("刷新"){model.refresh();run(["status"])}
+            }
+            if writing {
+                TextField("直接写下一条经验，仅保存在本机",text:$text,axis:.vertical).lineLimit(2...5)
+                Button("保存个人笔记"){run(["save"],input:text)}.disabled(text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || text.count>1000)
+            }
+            if !error.isEmpty {Text(error).foregroundStyle(.orange).textSelection(.enabled)}
+    }
+    @ViewBuilder private func batch(_ s:PersonalState)->some View {
+                if !s.notice.isEmpty {Text(s.notice).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+                if s.remaining>0 && (prepared==source || source.isEmpty) {
+                    Divider()
+                    Text("当前会话待提炼 · 剩余 "+String(s.remaining)+" 批").fontWeight(.medium)
+                    let hint = s.model.isEmpty ? "可仅保留冷池。要提炼，请先配置并启用模型插件。" : "\(s.model) · 预计输入约 \(s.estimate) Tokens，输出上限 1200。可能产生费用。"
+                    Text(hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    DisclosureGroup("查看本批将发送的脱敏片段"){
+                        ScrollView {Text(s.preview).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}.frame(height:130)
+                    }
+                    if s.reserve+s.used>s.limit { Text("本批需预留 "+String(s.reserve)+" Tokens，超出今日余额，已暂停。可调整上限或明天继续。").foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true) }
+                    Button("用大模型提炼本批"){confirm=true}.disabled(s.model.isEmpty || s.reserve+s.used>s.limit)
+                        .alert("确认将本批片段发送给模型？",isPresented:$confirm){
+                            Button("仅保留冷池",role:.cancel){}
+                            Button("发送并提炼"){run(["compress",s.ref])}
+                        } message:{Text(s.model+" 将收到上方预览中的片段。仅生成待审建议，可能消耗模型额度。")}
+                }
+    }
+    @ViewBuilder private func notes(_ s:PersonalState)->some View {
+                ForEach(s.notes.filter{!$0.approved}){n in
+                    Divider()
+                    Text(n.title).fontWeight(.medium)
+                    Text(n.body).textSelection(.enabled)
+                    DisclosureGroup("核对原文"){Text(n.evidence).font(.callout).textSelection(.enabled)}
+                    HStack {Button("确认入库"){run(["approve",n.id])};Button("丢弃"){run(["reject",n.id])}}
+                }
+                if s.notes.contains(where:{$0.approved}){
+                    Divider()
+                    TextField("搜索我的笔记",text:$filter)
+                    ForEach(s.notes.filter{$0.approved && (filter.isEmpty || ($0.title+$0.body).localizedCaseInsensitiveContains(filter))}){n in
+                        HStack {Text(n.title).fontWeight(.medium);Spacer();Button("移除"){run(["reject",n.id])}}
+                        Text(n.body).textSelection(.enabled)
+                    }
+                }
+    }
+}
+
 private struct MempoolSettings: View {
     @ObservedObject var model: PanelModel
     @ObservedObject var clock: DreamClock
@@ -710,6 +900,7 @@ private struct MempoolSettings: View {
     var welcome:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:14) {
+                group {PersonalLibrary(model:model)}
                 hint("本地记忆开箱可用。共享和团队工具都可以跳过，稍后在这里调整。")
                 skillPicker
                 group {
@@ -974,6 +1165,8 @@ private struct PeerQuery:Decodable,Identifiable {
 }
 private struct Colleague:Decodable,Identifiable {
     let allNotes:Bool?
+    let layers:[String]?
+    let canAsk:Bool?
     let history:[PeerQuery]?
     let id,label,side:String
     let until:Double
@@ -1058,7 +1251,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.5" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.0" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     func checkUpdate() {
         guard !updating else {return}
@@ -1231,7 +1424,7 @@ private final class PanelModel: ObservableObject {
                 self.pairState="无法读取长期授权，请检查协作插件。"; return
             }
             self.colleagues=rows
-            let hosts=Set(rows.filter{$0.side=="host" && !$0.expired}.map(\.id))
+            let hosts=Set(rows.filter{($0.side=="host" || $0.allNotes==true || !($0.layers ?? []).isEmpty) && !$0.expired}.map(\.id))
             for id in Array(self.listeners.keys) where !hosts.contains(id) {
                 if let old=self.listeners.removeValue(forKey:id), old.isRunning {old.terminate()}
                 self.serving.remove(id)
@@ -1253,18 +1446,46 @@ private final class PanelModel: ObservableObject {
             if listeners[id]===p {listeners.removeValue(forKey:id);serving.remove(id)}
         }
     }
-    func toggleAllNotes(_ row:Colleague) {
-        let restrict=row.allNotes == true
+    func editSharing(_ row:Colleague) {
         confirming=true;defer{confirming=false}
         let alert=NSAlert()
-        alert.messageText=restrict ? "停止分享全部笔记？" : "允许「"+row.label+"」查询全部项目笔记？"
-        alert.informativeText=restrict ? "恢复到最初选中的笔记。若最初没有选笔记，将不再提供内容。" : "包括所有项目现在和今后新增、更新的有效笔记。请确认有权共享这些资料。原始会话、书签和数据库不会开放。"
-        alert.addButton(withTitle:restrict ? "收回全部授权":"授权全部项目笔记")
-        alert.addButton(withTitle:"取消")
+        alert.messageText="我分享给「"+row.label+"」的记忆"
+        alert.informativeText="双方各自授权。原来单选的笔记会保留，可用「全部收回」移除。勾选的范围含今后新增内容，直到撤销或绑定到期。冷池可能含个人对话和内部资料，对方可反复查询脱敏摘录，已读内容无法收回。请确认有权分享。"
+        let options=[("project","温池 · 全部有效项目笔记"),("personal","温池 · 已确认的个人笔记"),("hot","热池 · 任务快照与临时进度"),("cold","冷池 · 所有已归档的对话")]
+        let view=NSStackView()
+        view.orientation = .vertical;view.alignment = .leading;view.spacing=8
+        let buttons=options.map { key,title in
+            let box=NSButton(checkboxWithTitle:title,target:nil,action:nil)
+            box.state=(key=="project" ? row.allNotes==true : row.layers?.contains(key)==true) ? .on:.off
+            view.addArrangedSubview(box)
+            return box
+        }
+        view.frame=NSRect(x:0,y:0,width:300,height:110)
+        alert.accessoryView=view
+        alert.addButton(withTitle:"保存选择");alert.addButton(withTitle:"开放三层记忆");alert.addButton(withTitle:"全部收回");alert.addButton(withTitle:"取消")
         alert.window.defaultButtonCell=alert.buttons.last?.cell as? NSButtonCell
-        guard alert.runModal() == .alertFirstButtonReturn else {return}
-        Mem.run(["colleague",restrict ? "scope-selected":"scope-all",row.id]) { [weak self] result in
-            if case .failure=result {self?.notice("授权未变更，请刷新后重试",success:false)}
+        let answer=alert.runModal()
+        let picks:[String]
+        switch answer {
+        case .alertFirstButtonReturn: picks=options.indices.compactMap{buttons[$0].state == .on ? options[$0].0:nil}
+        case .alertSecondButtonReturn: picks=options.map{$0.0}
+        case .alertThirdButtonReturn: picks=[]
+        default:return
+        }
+        if picks.contains("cold") {
+            let check=NSAlert()
+            check.messageText="同时开放历史和未来的冷池对话？"
+            check.informativeText="「"+row.label+"」可以检索本机所有项目和非项目的已归档对话。脱敏无法保证去除所有隐私。不会直接开放本机文件、数据库或密码仓。"
+            check.addButton(withTitle:"确认开放冷池");check.addButton(withTitle:"取消")
+            check.window.defaultButtonCell=check.buttons.last?.cell as? NSButtonCell
+            guard check.runModal() == .alertFirstButtonReturn else{return}
+        }
+        let action=answer == .alertThirdButtonReturn ? "scope-none":"scope-layers"
+        Mem.run(["colleague",action,row.id]+picks.flatMap{["--card",$0]}) { [weak self] result in
+            switch result {
+            case .failure:self?.notice("未保存，请检查绑定是否过期",success:false)
+            case .success:self?.notice("已更新我分享的范围")
+            }
             self?.refreshColleagues()
         }
     }
@@ -4471,10 +4692,11 @@ private extension PanelView {
     }
     func sharingDetails(_ c:Colleague)->some View {
         VStack(alignment:.leading,spacing:8) {
-            Text(c.allNotes == true ? "全部项目笔记 · 含后续更新" : (c.notes.isEmpty ? "未授权笔记" : c.notes.joined(separator:" · "))).fixedSize(horizontal:false,vertical:true)
-            if !c.expired {
-                Button(c.allNotes == true ? (c.notes.isEmpty ? "停止共享全部笔记":"仅保留原选笔记"):"授权全部项目笔记"){model.toggleAllNotes(c)}.foregroundStyle(mint)
-            }
+            let flags=c.layers ?? []
+            let names = [c.allNotes==true ? "项目温池":nil,flags.contains("personal") ? "个人温池":nil,flags.contains("hot") ? "热池":nil,flags.contains("cold") ? "冷池":nil].compactMap{$0}
+            let scope=names + (c.allNotes==true ? []:c.notes)
+            Text(scope.isEmpty ? "我还未分享记忆":"我已开放 · "+scope.joined(separator:"、")).fixedSize(horizontal:false,vertical:true)
+            if !c.expired { Button("设置我分享的范围"){model.editSharing(c)}.foregroundStyle(mint) }
             DisclosureGroup("查询记录 · 最近 "+String(c.history?.count ?? 0)+" 条") {
                 VStack(alignment:.leading,spacing:8) {
                     Button("刷新记录"){model.refreshColleagues()}.foregroundStyle(mint)
@@ -4487,8 +4709,10 @@ private extension PanelView {
         }
     }
     func colleagueRow(_ c:Colleague)->some View {
-        let host=c.side=="host"
-        let state=c.expired ? "已过期" : (host ? (c.notes.isEmpty && c.allNotes != true ? "已绑定 · 未共享" : model.serving.contains(c.id) ? "分享中":"未监听，请刷新") : "可发起提问")
+        let ask=c.canAsk ?? (c.side=="guest")
+        let giving=c.allNotes==true || !c.notes.isEmpty || !(c.layers ?? []).isEmpty
+        let serving=model.serving.contains(c.id)
+        let state=c.expired ? "已过期" : giving ? (serving ? (ask ? "双向协作":"分享中"):"等待连接") : (ask ? "可发起提问":"已绑定")
         return card {
             VStack(alignment:.leading,spacing:7){
                 HStack {
@@ -4496,19 +4720,19 @@ private extension PanelView {
                     Spacer()
                     Text(state).foregroundStyle(muted)
                 }
-                Text((host ? "我授权的笔记":"对方授权的知识库")+" · "+bindingExpiry(c)).foregroundStyle(muted)
-                if !host && !c.expired {
+                Text("双方独立授权"+" · "+bindingExpiry(c)).foregroundStyle(muted)
+                if ask && !c.expired {
                     Button {model.backendLookup(c)} label: {
                         Label(c.backendDefault == true ? "自动查这位同事的笔记 · 已开启" : "自动查这位同事的笔记 · 开启",systemImage:c.backendDefault == true ? "checkmark.circle.fill" : "circle")
                     }.foregroundStyle(mint)
                 }
-                if host {sharingDetails(c)} else {Text("分享方可查看查询时间、脱敏关键词和命中标题").font(.caption).foregroundStyle(muted)}
+                sharingDetails(c)
                 HStack {
-                    if !host && !c.expired {
+                    if ask && !c.expired {
                         Text("在 AI 里说「看看"+c.label+"分享了什么」").foregroundStyle(mint).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                     }
                     Spacer()
-                    Button(host ? "撤销授权":"解除绑定"){model.removeColleague(c)}.foregroundStyle(.orange)
+                    Button("解除绑定"){model.removeColleague(c)}.foregroundStyle(.orange)
                 }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
         }

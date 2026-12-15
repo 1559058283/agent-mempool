@@ -153,7 +153,7 @@ export function markdownTurns(raw:string):Turn[] {
   }
   return [...turns,...turn(role,lines.join('\n'))]
 }
-export function sessionContent(source:SessionSource,preview=false) {
+export function sessionContent(source:SessionSource,preview=false,streamPreview=false) {
   let {cwd}=source
   let id:string|undefined
   let guardian=false
@@ -221,10 +221,12 @@ export function sessionContent(source:SessionSource,preview=false) {
   }
   let raw:string|undefined
   if(source.client==='vanish') {
-    raw=execFileSync('zstd',['-dc','--',source.file],{
+    // Finder and launchd often omit Homebrew's bin directory.
+    const zstd=['/opt/homebrew/bin/zstd','/usr/local/bin/zstd'].find(f=>fs.existsSync(f))??'zstd'
+    raw=execFileSync(zstd,['-dc','--',source.file],{
       encoding:'utf8',timeout:3000,maxBuffer:48*1024*1024,stdio:['ignore','pipe','pipe']
     })
-  } else if(preview) {
+  } else if(preview && !streamPreview) {
     const fd=fs.openSync(source.file,'r')
     try {const bytes=Buffer.allocUnsafe(512*1024); raw=bytes.subarray(0,fs.readSync(fd,bytes)).toString('utf8')}
     finally {fs.closeSync(fd)}
