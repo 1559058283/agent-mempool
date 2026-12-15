@@ -77,10 +77,10 @@ export async function hook(action:string,remote?:string,input?:string):Promise<v
     const event=claudeEvent(hookInput())
     if(event.hook_event_name!=='UserPromptSubmit' || typeof event.cwd!=='string') return
     const {workingRepo}=await import('./store.js')
-    const r=workingRepo(event.cwd)
-    if(!r) return
+    const direct=await (await import('./direct.js')).readDirect('claude',event.session_id)
+    const r=direct?undefined:workingRepo(event.cwd)
     const {consumeInjection}=await import('./inject.js')
-    const additionalContext=await consumeInjection(r,{client:'claude',session_id:event.session_id})
+    const additionalContext=direct || (r && await consumeInjection(r,{client:'claude',session_id:event.session_id}))
     if(additionalContext) console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext}}))
   }
   if(action==='session-start') {

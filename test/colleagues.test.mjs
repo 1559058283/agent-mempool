@@ -1,0 +1,103 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {spawn,execFileSync} from 'node:child_process'
+import {createInterface} from 'node:readline'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {once} from 'node:events'
+
+const cli=fileURLToPath(new URL('../dist/cli.js',import.meta.url))
+const mod=new URL('../dist/colleagues.js',import.meta.url).href
+const peer=new URL('../dist/peer.js',import.meta.url).href
+test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤回、过期与禁用', {timeout:45000},async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'trusted-'))
+  const children=[]
+  t.after(()=>{for(const p of children)if(p.exitCode===null)p.kill();fs.rmSync(root,{recursive:true,force:true})})
+  const env=side=>({HOME:root,MEMPOOL_HOME:path.join(root,side),PATH:process.env.PATH,MEMPOOL_DISCOVERY_HOME:root})
+  const dir=path.join(root,'host','projects','sandbox','id','changes')
+  fs.mkdirSync(dir,{recursive:true})
+  const write=(name,text)=>fs.writeFileSync(path.join(dir,name+'.md'),'---\ntitle: '+name+'\nstatus: active\n---\n'+text)
+  write('Orchid','Orchid uses DeltaRouter\nCookie: FakeSensitiveData')
+  write('Cedar','Cedar uses OtherRoute')
+  const mem=(side,args,input='',extra={})=>execFileSync(process.execPath,[cli,...args],{env:{...env(side),...extra},cwd:root,input,encoding:'utf8',stdio:'pipe'}).trim()
+  const cards=JSON.parse(mem('host',['a2a','catalog']))
+  const list=side=>JSON.parse(mem(side,['colleague','list']))
+  function start(side,script){
+    const p=spawn(process.execPath,['--input-type=module','-e',`import {peer} from '${peer}';import {servePeer} from '${mod}';try{${script}}catch{console.log('FAILED')}`],{env:env(side),cwd:root})
+    children.push(p)
+    const lines=createInterface({input:p.stdout})[Symbol.asyncIterator]()
+    return {read:async()=> (await lines.next()).value,send:s=>p.stdin.write(s+'\n'),stop:async()=>{p.stdin.end();if(p.exitCode===null)await once(p,'exit')}}
+  }
+  const mcp=(side,name,args={},extra={})=>JSON.parse(mem(side,['mcp'],JSON.stringify({id:1,jsonrpc:'2.0',method:'tools/call',params:{name,arguments:args}})+'\n',extra)).result
+  const ask=(side,id,q)=>{
+    const input=JSON.stringify({id:1,jsonrpc:'2.0',method:'tools/call',params:{name:'memory_ask_peer',arguments:{peer_id:id,question:q}}})+'\n'
+    const output=execFileSync(process.execPath,['--input-type=module','-e',`import {serve} from '${new URL('../dist/mcp.js',import.meta.url).href}';await serve(undefined,true)`],{env:env(side),cwd:root,input,encoding:'utf8'})
+    const {result}=JSON.parse(output)
+    return result.isError?'DENIED':result.content[0].text
+  }
+  async function pair(person,title){
+    const id=cards.find(c=>c.title===title).id
+    const host=start('host',`console.log(await peer('invite',['${id}'],'${person}',undefined,true))`)
+    const code=(await host.read()).slice(5)
+    assert.match(code,/^mp2:/)
+    const join=()=>start(person,"console.log(await peer('connect',[],'author',undefined,true))")
+    const guest=join();guest.send(code)
+    const pin=await host.read();assert.match(pin,/^VERIFY /);assert.equal(await guest.read(),pin)
+    assert.deepEqual(list(person),[])
+    host.send(pin.replace('VERIFY','SEND'))
+    assert.equal(await guest.read(),'BOUND');assert.equal(await host.read(),'BOUND')
+    const grant=list('host').find(x=>x.label===person)
+    const remote=JSON.parse(mcp(person,'memory_peers').content[0].text)[0]
+    assert.equal(remote.label,'author')
+    assert.doesNotMatch(JSON.stringify([list(person),grant,remote]),/secret|127\.0|projects\/|FakeSensitive/)
+    const serve=async()=>{
+      const p=start('host',`await servePeer('${grant.id}',true)`)
+      assert.equal(await p.read(),'READY')
+      return p
+    }
+    const server=await serve()
+    const replay=join();replay.send(code);assert.equal(await replay.read(),'FAILED')
+    return {id:remote.id,grant:grant.id,server,serve}
+  }
+  const alice=await pair('alice','Orchid'),bob=await pair('bob','Cedar')
+  assert.equal(mcp('host','memory_peers').content[0].text,'[]')
+  assert.equal(mcp('alice','memory_peers',{}, {MEMPOOL_COLLAB:'0'}).isError,true)
+  assert.equal(ask('bob',alice.id,'Orchid'),'DENIED')
+  const first=ask('alice',alice.id,'Orchid')
+  assert.match(first,/DeltaRouter/);assert.doesNotMatch(first,/FakeSensitive|OtherRoute/)
+  assert.doesNotMatch(ask('alice',alice.id,'Cedar'),/OtherRoute/)
+  assert.match(ask('bob',bob.id,'Cedar'),/OtherRoute/)
+  await alice.server.stop()
+  assert.equal(ask('alice',alice.id,'Orchid'),'DENIED')
+  const restarted=await alice.serve()
+  assert.match(ask('alice',alice.id,'Orchid'),/DeltaRouter/)
+  write('Orchid','Orchid now uses NewRoute')
+  assert.doesNotMatch(ask('alice',alice.id,'Orchid'),/DeltaRouter|NewRoute/)
+  mem('host',['colleague','remove',bob.grant])
+  assert.equal(ask('bob',bob.id,'Cedar'),'DENIED')
+  const f=path.join(root,'alice','colleagues',alice.id+'.json')
+  assert.equal(fs.statSync(f).mode&0o777,0o600)
+  fs.writeFileSync(f,JSON.stringify({...JSON.parse(fs.readFileSync(f)),until:1}))
+  assert.equal(mcp('alice','memory_peers').content[0].text,'[]')
+  assert.equal(ask('alice',alice.id,'Orchid'),'DENIED')
+  await restarted.stop();await bob.server.stop()
+  for(const client of ['codex','claude']){
+    const id=cards.find(c=>c.title==='Cedar').id
+    const host=start('host',`console.log(await peer('offer',['${id}'],undefined,undefined,true))`)
+    const guest=start('carol',`console.log(await peer('join',[],undefined,'${client}',true,'right'))`)
+    guest.send((await host.read()).slice(5))
+    const pin=await host.read()
+    assert.equal(await guest.read(),pin)
+    host.send(pin.replace('VERIFY','SEND'))
+    assert.equal(await guest.read(),'DIRECT')
+    assert.equal(await host.read(),'SENT')
+    const read=session_id=>client==='codex'
+      ? mcp('carol','memory_wakeup',{cwd:root,auto_pack:false},{CODEX_THREAD_ID:session_id}).content[0].text
+      : mem('carol',['hook','user-prompt-submit'],JSON.stringify({hook_event_name:'UserPromptSubmit',cwd:root,session_id}))
+    assert.doesNotMatch(read('wrong'),/OtherRoute/)
+    assert.match(read('right'),/OtherRoute/)
+    assert.doesNotMatch(read('right'),/OtherRoute/)
+  }
+})

@@ -15,7 +15,7 @@ import {registry,str,tool,type Plugin} from './mcp-plugin.js'
 
 const strings={type:'array',items:str}
 const tools=[
-  tool('memory_wakeup','读取发给本应用的记忆或项目交接。用户说接着做或读刚导入的记忆时，提供当前应用 client（如 codex、claude、antigravity、opencode、cursor、vanish）与 cwd，并设置 auto_pack:false。',{cwd:str,task_id:str,query:str,auto_pack:{type:'boolean'},client:str,session_id:str},['cwd']),
+  tool('memory_wakeup','读取定向分享时传当前会话 session_id 和 client，无需 Git。用户说接着做或读刚导入的记忆时，提供当前应用 client（如 codex、claude、antigravity、opencode、cursor、vanish）与 cwd，并设置 auto_pack:false。',{cwd:str,task_id:str,query:str,auto_pack:{type:'boolean'},client:str,session_id:str},['cwd']),
   tool('memory_search','检索温池决策卡；显式指定 cold 才搜索冷池',{cwd:str,query:str,engine:str,tiers:{type:'array',items:{enum:['warm','cold']},minItems:1},top_k:{type:'integer',minimum:1,maximum:50}},['cwd','query']),
   tool('memory_read','读取检索返回的完整 Markdown',{path:str,start_line:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER},end_line:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}},['path']),
   tool('memory_checkpoint','保存当前工作项的进度',{cwd:str,done:str,open:str,next:str},['cwd','done','next']),
@@ -50,6 +50,12 @@ async function memoryCall(name:string,args:any) {
     if(end<start) throw Error('end_line 不得早于 start_line')
     const text=redact(fs.readFileSync(file,'utf8')).replace(/\r?\n$/,'')
     return text.split(/\r?\n/).slice(start-1,end).join('\n')
+  }
+  if(name==='memory_wakeup') {
+    const client=args.client ?? callingAgent()
+    const id=client==='codex' && process.env.CODEX_THREAD_ID || args.session_id
+    const direct=await (await import('./direct.js')).readDirect(client,id)
+    if(direct) return direct
   }
   if(!path.isAbsolute(args.cwd)) throw Error('cwd 必须为绝对路径')
   const cwd=process.cwd()
@@ -91,10 +97,11 @@ const profiles=new Map<string|undefined,Plugin[]>([
   [undefined,[memory]]
 ])
 
-export async function serve(mode?:string) {
+export async function serve(mode?:string,loopback=false) {
   let plugins=profiles.get(mode)
   if(mode==='--meter') plugins=[(await import('./external-meter.js')).meter(process.argv[4])]
   if(!plugins) throw Error('未知 MCP 模式')
+  if(!mode&&process.env.MEMPOOL_COLLAB!=='0') plugins=[...plugins,(await import('./colleagues.js')).peerTools(loopback)]
   const {tools:available,handlers}=registry(plugins)
   const versions=['2025-11-25','2025-06-18','2025-03-26','2024-11-05']
   const write=(id:unknown,payload:object)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,...payload})+'\n')

@@ -42,7 +42,7 @@ function list() {
   return fs.existsSync(dir)?fs.readdirSync(dir).filter(n=>/^\d+\.json$/.test(n))
     .map(n=>load(n.slice(0,-5))!).filter(p=>p && p.status!=='closed' && p.until>Date.now()):[]
 }
-function card(path:string) {
+export function card(path:string) {
   if(!/^projects\/[^/]+\/(?:[^/]+\/)?changes\/[^/]+\.md$/.test(path) || path.startsWith('projects/_global/'))
     throw Error('仅支持项目 changes 下已启用的卡片')
   const f=local(...path.split('/'))
@@ -99,7 +99,7 @@ export function collaboration(){
     })
   })).sort((a,b)=>Number(b.status==='pending')-Number(a.status==='pending')||a.until-b.until)
 }
-function selected(ids:string[]){
+export function selected(ids:string[]){
   const distinct=[...new Set(ids)]
   if(!distinct.length||distinct.length>20)throw Error('请选择 1–20 张笔记')
   const rows=catalog()

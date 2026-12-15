@@ -11,7 +11,7 @@ private struct Controls: Codable {
 
 private struct Session: Decodable, Identifiable {
     let client, title, file, mtime: String
-    let repo, root, archive_path: String?
+    let repo, root, archive_path, session_id: String?
     let archived, ignored: Bool
     var id: String { file }
 }
@@ -729,6 +729,12 @@ private struct MigrationDelivery: Decodable {
     let title: String
     let file, resume, reference, instruction, coverage, archivePath: String?
 }
+private struct Colleague:Decodable,Identifiable {
+    let id,label,side:String
+    let until:Double
+    let notes:[String]
+    let expired:Bool
+}
 private final class PanelModel: ObservableObject {
     @Published var release = ""
     @Published var updating = false
@@ -736,7 +742,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.1" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     func checkUpdate() {
         guard !updating else {return}
@@ -811,7 +817,8 @@ private final class PanelModel: ObservableObject {
     }
     func startPair(_ args:[String], invitation:String? = nil) {
         guard linkWorker == nil else {return}
-        let p = Mem.command(["peer"] + args), input = Pipe(), output = Pipe()
+        lastingPair=args.first=="invite" || args.first=="connect"
+        let p = Mem.command([lastingPair ? "colleague":"peer"] + args), input = Pipe(), output = Pipe()
         linkWorker = p; linkInput = input; sendingNotes = invitation == nil
         pairState = "正在连接…"
         p.standardInput = input; p.standardOutput = output; p.standardError = FileHandle.nullDevice
@@ -820,7 +827,7 @@ private final class PanelModel: ObservableObject {
             if let code = invitation { try input.fileHandleForWriting.write(contentsOf:Data((code+"\n").utf8)) }
         } catch { stopPair("连接启动失败"); return }
         Task {
-            var status = "未确认送达，请检查局域网、笔记大小和待领取的记忆。"
+            var status = lastingPair ? "绑定未完成，请核对备注名、连接码和局域网。" : "未确认送达，请检查局域网、笔记大小和待领取的记忆。"
             do {
                 for try await line in output.fileHandleForReading.bytes.lines {
                     guard linkWorker === p else { return }
@@ -830,18 +837,69 @@ private final class PanelModel: ObservableObject {
                     } else if line.hasPrefix("VERIFY ") {
                         pairPIN = String(line.dropFirst(7))
                         pairState = sendingNotes ? "请和同事核对下方校验码，一致后再发送。" : "请告知对方校验码，等待对方确认。"
-                    } else if line == "SENT" { status = "已送达对方项目，等待 AI 领取。" }
+                    } else if line == "BOUND" {status="已绑定 30 天。AI 可调用 memory_peers 和 memory_ask_peer。"}
+                    else if line == "SENT" { status = "已送达对方胶囊，等待会话读取。" }
+                    else if line == "DIRECT" { status = "已投放到所选会话。请在该会话说「读取刚注入的记忆」。" }
                     else if line == "RECEIVED" { status = "已收到。请在所选项目让对应 AI 读取刚注入的记忆。" }
                 }
             } catch {}
-            if linkWorker === p { stopPair(status) }
+            if linkWorker === p { stopPair(status);refreshColleagues() }
         }
     }
     var pairing: Bool { linkWorker != nil }
     @Published var peerError = false
+    @Published var colleagues:[Colleague] = []
+    @Published var serving:Set<String> = []
+    @Published var lastingPair = false
+    private var listeners:[String:Process] = [:]
+    private var friendVersion = 0
+    func refreshColleagues() {
+        friendVersion += 1
+        let v=friendVersion
+        Mem.run(["colleague","list"]) { [weak self] result in
+            guard let self, v==self.friendVersion else {return}
+            guard let rows=try? JSONDecoder().decode([Colleague].self,from:result.get()) else {
+                self.pairState="无法读取长期授权，请检查协作插件。"; return
+            }
+            self.colleagues=rows
+            let hosts=Set(rows.filter{$0.side=="host" && !$0.expired}.map(\.id))
+            for id in Array(self.listeners.keys) where !hosts.contains(id) {
+                if let old=self.listeners.removeValue(forKey:id), old.isRunning {old.terminate()}
+                self.serving.remove(id)
+            }
+            for id in hosts where self.listeners[id]==nil { self.listen(id) }
+        }
+    }
+    private func listen(_ id:String) {
+        let p=Mem.command(["colleague","serve",id]), out=Pipe()
+        p.standardInput=Pipe();p.standardOutput=out;p.standardError=FileHandle.nullDevice
+        do { try p.run() } catch {return}
+        listeners[id]=p
+        Task {
+            do {
+                for try await line in out.fileHandleForReading.bytes.lines {
+                    if line=="READY", listeners[id]===p {serving.insert(id)}
+                }
+            } catch {}
+            if listeners[id]===p {listeners.removeValue(forKey:id);serving.remove(id)}
+        }
+    }
+    func removeColleague(_ row:Colleague) {
+        confirming=true; defer {confirming=false}
+        let alert=NSAlert()
+        alert.messageText="解除与 "+row.label+" 的这份绑定？"
+        alert.informativeText="后续查询将停止。已交付的摘录无法收回，反方向的授权需另行解除。"
+        alert.addButton(withTitle:"确认解除");alert.addButton(withTitle:"取消")
+        guard alert.runModal() == .alertFirstButtonReturn else {return}
+        Mem.run(["colleague","remove",row.id]) { [weak self] result in
+            if case .failure=result { self?.pairState="解除失败，请刷新后重试。" }
+            self?.refreshColleagues()
+        }
+    }
     private var peerVersion = 0
     func refreshPeers() {
         guard HUDTab.visible.contains(.collaboration) else {return}
+        refreshColleagues()
         peerVersion += 1
         let version = peerVersion
         Mem.run(["a2a","panel"]) { [weak self] result in
@@ -3833,9 +3891,17 @@ private extension PanelView {
             }
         }
     }
-    func receivePair(_ client:String) {
+    var recentRecipients: [Session] {
+        let rows = model.data?.sessions ?? []
+        return Array(rows.filter { !$0.ignored && $0.session_id?.isEmpty == false && ["claude","codex","antigravity","opencode"].contains($0.client) }.prefix(15))
+    }
+    func receivePair(_ client:String, session:Session? = nil) {
         guard let code = NSPasteboard.general.string(forType:.string)?.trimmingCharacters(in:.whitespacesAndNewlines),
               code.hasPrefix("mp1:"),code.count<100 else {model.notice("请先复制同事的连接码",success:false);return}
+        if let session, let id = session.session_id {
+            model.startPair(["join","--target-client",client,"--target-session",id],invitation:code)
+            return
+        }
         model.confirming = true
         defer {model.confirming = false}
         let panel = NSOpenPanel()
@@ -3844,6 +3910,64 @@ private extension PanelView {
         panel.message = "请选择 Git 项目。核对校验码后，对方分享的笔记将在下一次唤醒时交给该 AI。仅连接可信同事。"
         guard panel.runModal() == .OK, let path = panel.url?.path else {return}
         model.startPair(["join","--target-repo",path,"--target-client",client],invitation:code)
+    }
+    func startBinding(ids:[String] = []) {
+        let code=ids.isEmpty ? NSPasteboard.general.string(forType:.string)?.trimmingCharacters(in:.whitespacesAndNewlines) : nil
+        if ids.isEmpty && code?.hasPrefix("mp2:") != true {model.notice("请先复制长期绑定码",success:false);return}
+        model.confirming=true;defer{model.confirming=false}
+        let alert=NSAlert()
+        alert.messageText=ids.isEmpty ? "绑定同事的知识库" : "授权持续查询这 "+String(ids.count)+" 张笔记？"
+        alert.informativeText=ids.isEmpty ? "输入分享人的备注名。提问会发给对方的胶囊。请通过私聊核对校验码。":"有效期 30 天。对方可多次查询这些笔记的全部内容。胶囊运行时在局域网监听，随时可撤权。请输入同事备注名。"
+        let name=NSTextField(frame:NSRect(x:0,y:0,width:260,height:26))
+        name.placeholderString="同事备注名，建议使用唯一昵称"
+        alert.accessoryView=name;alert.window.initialFirstResponder=name
+        alert.addButton(withTitle:ids.isEmpty ? "连接" : "生成长期绑定码");alert.addButton(withTitle:"取消")
+        guard alert.runModal() == .alertFirstButtonReturn else {return}
+        let value=name.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !value.isEmpty,!value.hasPrefix("-"),value.count<=32 else {model.notice("请填写 1–32 字备注名",success:false);return}
+        model.startPair([ids.isEmpty ? "connect":"invite",value]+ids.flatMap{["--card",$0]},invitation:code)
+        if !ids.isEmpty {clearCollaboration()}
+    }
+    func colleagueRow(_ c:Colleague)->some View {
+        let host=c.side=="host"
+        let state=c.expired ? "已过期" : (host ? (model.serving.contains(c.id) ? "分享中":"未监听，请刷新") : "可发起提问")
+        return card {
+            VStack(alignment:.leading,spacing:7){
+                HStack {
+                    Text(c.label).fontWeight(.semibold)
+                    Spacer()
+                    Text(state).foregroundStyle(muted)
+                }
+                Text((host ? "我授权的笔记":"对方授权的知识库")+" · 到期 "+Date(timeIntervalSince1970:c.until/1000).formatted(date:.abbreviated,time:.omitted)).foregroundStyle(muted)
+                if host {Text(c.notes.joined(separator:" · ")).fixedSize(horizontal:false,vertical:true)}
+                HStack {
+                    if !host && !c.expired {
+                        Button("复制提问提示"){model.copy("请用 memory_ask_peer 向授权同事提问，peer_id 填 "+c.id+"。只发送下方问题，按证据回答，资料不足请说明。问题：")}.foregroundStyle(mint)
+                    }
+                    Spacer()
+                    Button(host ? "撤销授权":"解除绑定"){model.removeColleague(c)}.foregroundStyle(.orange)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+        }
+    }
+    func recipientTitle(_ row:Session) -> String {
+        let suffix = (row.session_id ?? "").suffix(6)
+        return "\(row.client.capitalized) · \(row.title.prefix(24)) · \(suffix)"
+    }
+    var recipientMenu: some View {
+        Menu("用剪贴板连接码接收") {
+            Text("直接送到最近会话 · 无需项目")
+            ForEach(recentRecipients) { row in
+                Button(recipientTitle(row)) {
+                    receivePair(row.client,session:row)
+                }
+            }
+            Divider()
+            Text("按项目接收")
+            ForEach(["codex","claude","antigravity","hermes","opencode"],id:\.self) { client in
+                Button(client.capitalized) {receivePair(client)}
+            }
+        }.fixedSize()
     }
     var directPairCard: some View {
         card {
@@ -3855,7 +3979,7 @@ private extension PanelView {
                     if !model.pairPIN.isEmpty { Text(model.pairPIN).font(.title2.monospaced()).foregroundStyle(mint) }
                     HStack(spacing:16) {
                         if model.sendingNotes && !model.pairPIN.isEmpty {
-                            Button("校验码一致，发送") {model.sendPair()}.foregroundStyle(mint)
+                            Button(model.lastingPair ? "校验码一致，授权":"校验码一致，发送") {model.sendPair()}.foregroundStyle(mint)
                         } else if !model.pairCode.isEmpty && model.pairState.hasPrefix("连接码") {
                             Button("复制连接码") {model.copyInvitation()}.foregroundStyle(mint)
                         }
@@ -3864,11 +3988,7 @@ private extension PanelView {
                 } else {
                     HStack(spacing:16) {
                         Button("选笔记分享") {reviewPeer(.rehearsal)}.foregroundStyle(mint)
-                        Menu("用剪贴板连接码接收") {
-                            ForEach(["codex","claude","antigravity","hermes","opencode"],id:\.self) { client in
-                                Button(client.capitalized) {receivePair(client)}
-                            }
-                        }.fixedSize()
+                        recipientMenu
                     }
                 }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
@@ -3885,6 +4005,9 @@ private extension PanelView {
             } else {
                 scroll {
                     directPairCard
+                    section("长期协作 · 30 天","分享方先选笔记并预览，再生成长期绑定码。反向共享需单独授权。")
+                    if !model.pairing { Button("用剪贴板绑定码连接同事"){startBinding()}.foregroundStyle(mint) }
+                    ForEach(model.colleagues) { c in colleagueRow(c) }
                     card {
                         VStack(alignment:.leading,spacing:9) {
                             Label("接收协作上下文",systemImage:"doc.on.clipboard").foregroundStyle(mint)
@@ -4022,6 +4145,7 @@ private extension PanelView {
                     }
                 } else {
                     if p.demo && !model.pairing {
+                        Button("允许同事持续查询 · 30 天"){startBinding(ids:review.map(\.id))}.foregroundStyle(mint)
                         Button("生成一次性连接码 · 最多 14 KB") {
                             model.startPair(["offer"] + review.flatMap { ["--card",$0.id] })
                             clearCollaboration()
