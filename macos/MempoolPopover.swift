@@ -3384,7 +3384,7 @@ private extension View {
 
 private struct WindowGrip: NSViewRepresentable {
     final class DragView: NSView {
-        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+        override func mouseDown(with event: NSEvent) { if window?.isMovable == true { window?.performDrag(with: event) } }
     }
     func makeNSView(context: Context) -> DragView { DragView() }
     func updateNSView(_ view: DragView, context: Context) {}
@@ -3453,22 +3453,47 @@ private struct IslandPlacement: Codable, Equatable {
     }
 }
 
+// The panel only changes size at the boundaries of a transition. Sample the
+// two axes independently so a shared screen edge stays put even on overshoot.
 private struct HUDMorph {
-    let from, to: CGRect
-    let start, duration: TimeInterval
-    let scale: CGFloat
+    let frames: [CGRect]
+    let envelope: CGRect
+    let duration: TimeInterval
 
-    func frame(at time: TimeInterval) -> CGRect {
-        let progress = (time - start) / duration
-        if progress <= 0 { return from }
-        if progress >= 1 { return to }
-        let t = 1 - pow(1 - progress, 3)
-        // Round the edges independently so a docked edge never drifts by a pixel.
-        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
-            ((a + (b - a) * t) * scale).rounded() / scale
+    init(from: CGRect, to: CGRect, within bounds: CGRect) {
+        let rate = 120.0
+        func progress(_ time: Double, growing: Bool, horizontal: Bool) -> CGFloat {
+            // Damped response from rest. Closing is critically damped.
+            let period = growing ? (horizontal ? 0.44 : 0.38) : (horizontal ? 0.30 : 0.26)
+            let t = time * 2 * Double.pi / period
+            if !growing { return 1 - (1 + t) * exp(-t) }
+            let damping = horizontal ? 0.75 : 0.78
+            let frequency = sqrt(1 - damping * damping)
+            return 1 - exp(-damping * t) * (cos(t * frequency) + damping / frequency * sin(t * frequency))
         }
-        let x = mix(from.minX, to.minX), y = mix(from.minY, to.minY)
-        return CGRect(x: x, y: y, width: mix(from.maxX, to.maxX) - x, height: mix(from.maxY, to.maxY) - y)
+        var samples = [from]
+        var area = from.union(to)
+        // Keep the last sample exact, including on non-Retina displays.
+        for tick in 1...Int(rate) {
+            let time = Double(tick) / rate
+            let x = progress(time, growing: to.width > from.width, horizontal: true)
+            let y = progress(time, growing: to.height > from.height, horizontal: false)
+            func mix(_ a: CGFloat, _ b: CGFloat, _ fraction: CGFloat) -> CGFloat {
+                a + (b - a) * fraction
+            }
+            let left = mix(from.minX, to.minX, x), right = mix(from.maxX, to.maxX, x)
+            let bottom = mix(from.minY, to.minY, y), top = mix(from.maxY, to.maxY, y)
+            let rect = CGRect(x: left, y: bottom, width: right-left, height: top-bottom).intersection(bounds)
+            let error = max(abs(left-to.minX), abs(right-to.maxX), abs(bottom-to.minY), abs(top-to.maxY))
+            // Do not stop at the first crossing of an underdamped spring.
+            if time >= 0.40 && error < 0.25 { break }
+            samples.append(rect)
+            area = area.union(rect)
+        }
+        samples.append(to)
+        frames = samples
+        envelope = area.integral
+        duration = Double(samples.count - 1) / rate
     }
 }
 
@@ -3477,18 +3502,29 @@ private struct SavedPlacement: Codable {
     let placement: IslandPlacement
 }
 
-private struct IslandOutline: InsettableShape {
-    var edge: IslandPlacement.Edge
-    var inset: CGFloat = 0
-    func inset(by amount: CGFloat) -> Self { Self(edge:edge,inset:inset + amount) }
-    func path(in rect: CGRect) -> Path {
-        let box = rect.insetBy(dx: inset, dy: inset)
-        let corner: CGFloat = rect.width <= 42 ? 11 : rect.height <= 34 ? 17 : 27
-        let top = edge == .top, bottom = edge == .bottom
-        return UnevenRoundedRectangle(topLeadingRadius:top || edge == .left ? 0 : corner,
-            bottomLeadingRadius:bottom || edge == .left ? 0 : corner,
-            bottomTrailingRadius:bottom || edge == .right ? 0 : corner,
-            topTrailingRadius:top || edge == .right ? 0 : corner, style:.continuous).path(in:box)
+private enum IslandOutline {
+    // All keyframes must have identical path elements, including square corners.
+    // Coordinates are unflipped, like the AppKit window and its content view.
+    static func path(in box: CGRect, edge: IslandPlacement.Edge) -> CGPath {
+        let radius = min(27, box.height / 2, box.width / 2, 11 + max(0, box.width - 32) / 2)
+        let bl = edge == .bottom || edge == .left ? 0 : radius
+        let br = edge == .bottom || edge == .right ? 0 : radius
+        let tr = edge == .top || edge == .right ? 0 : radius
+        let tl = edge == .top || edge == .left ? 0 : radius
+        let l = box.minX, r = box.maxX, b = box.minY, t = box.maxY
+        let k: CGFloat = 0.44771525
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x:l+bl, y:b))
+        path.addLine(to: CGPoint(x:r-br, y:b))
+        path.addCurve(to: CGPoint(x:r, y:b+br), control1: CGPoint(x:r-br*k, y:b), control2: CGPoint(x:r, y:b+br*k))
+        path.addLine(to: CGPoint(x:r, y:t-tr))
+        path.addCurve(to: CGPoint(x:r-tr, y:t), control1: CGPoint(x:r, y:t-tr*k), control2: CGPoint(x:r-tr*k, y:t))
+        path.addLine(to: CGPoint(x:l+tl, y:t))
+        path.addCurve(to: CGPoint(x:l, y:t-tl), control1: CGPoint(x:l+tl*k, y:t), control2: CGPoint(x:l, y:t-tl*k))
+        path.addLine(to: CGPoint(x:l, y:b+bl))
+        path.addCurve(to: CGPoint(x:l+bl, y:b), control1: CGPoint(x:l, y:b+bl*k), control2: CGPoint(x:l+bl*k, y:b))
+        path.closeSubpath()
+        return path
     }
 }
 
@@ -3692,36 +3728,24 @@ private struct DockStrip: View {
 
 private struct IslandView: View {
     @ObservedObject var model: PanelModel
-    private var origin:UnitPoint {
-        switch model.edge {
-        case .right:return .trailing
-        case .left:return .leading
-        case .bottom:return .bottom
-        case .top:return .top
-        case .free:return .center
-        }
-    }
     let expand: () -> Void
     let collapse: () -> Void
 
     var body: some View {
-        ZStack(alignment: Alignment(horizontal: model.edge == .left ? .leading : model.edge == .right ? .trailing : .center,vertical:model.edge == .bottom ? .bottom : model.edge == .top ? .top : .center)) {
+        Group {
             if model.expanded {
                 PanelView(model: model, isPinned: true, collapse: collapse, pin: {})
-                    .transition(.opacity.combined(with: .scale(scale:0.985,anchor:origin)))
-            } else if let turn=model.finish {
-                TurnReceipt(model:model,turn:turn,expand:expand).id(turn.start).transition(.opacity)
+            } else if let turn = model.finish {
+                TurnReceipt(model:model,turn:turn,expand:expand).id(turn.start)
             } else {
                 TimelineView(.periodic(from: model.launched, by: 2)) { tick in
                     compactBar(at: tick.date)
                 }.frame(width: model.capsuleSize.width, height: model.capsuleSize.height)
-                 .transition(.opacity)
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: Alignment(horizontal:model.edge == .left ? .leading : model.edge == .right ? .trailing : .center,vertical:model.edge == .bottom ? .bottom : model.edge == .top ? .top : .center))
-         .background(surface)
-         .clipShape(IslandOutline(edge:model.edge))
-         .overlay { IslandOutline(edge:model.edge).strokeBorder(rule,lineWidth:0.65).allowsHitTesting(false) }
-         .preferredColorScheme(model.scheme).tint(mint)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surface)
+        .preferredColorScheme(model.scheme).tint(mint)
     }
     @ViewBuilder private func compactBar(at date: Date) -> some View {
         if model.usesStrip {
@@ -3738,26 +3762,135 @@ private struct IslandView: View {
 private final class HUDTrackingView: NSView {
     var hover: ((Bool) -> Void)?
     private var tracking: NSTrackingArea?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        // The visible-rect tracking area follows the view throughout a resize.
-        guard tracking == nil else { return }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
+    private var host: NSView!
+    private let outline = CAShapeLayer()
+    private let border = CAShapeLayer()
+    private let contentMask = CALayer()
+    private var generation = 0
+    private(set) var destination: CGRect?
 
     override func mouseEntered(with event: NSEvent) { hover?(true) }
     override func mouseExited(with event: NSEvent) { hover?(false) }
 
     func display<Content: View>(_ content: Content) {
-        let host = NSHostingView(rootView: content)
-        host.sizingOptions = []
-        host.frame = bounds
-        host.autoresizingMask = [.width, .height]
-        addSubview(host)
+        autoresizesSubviews = false
+        wantsLayer = true
+        let view = NSHostingView(rootView: content)
+        view.sizingOptions = []
+        view.wantsLayer = true
+        view.autoresizingMask = []
+        addSubview(view)
+        host = view
+        contentMask.backgroundColor = NSColor.black.cgColor
+        view.layer?.mask = contentMask
+        layer?.mask = outline
+        border.fillColor = nil
+        border.lineWidth = 1.3 // The mask clips the outside half of the stroke.
+        border.zPosition = 1
+        layer?.addSublayer(border)
+        updateColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor(surface).cgColor
+            border.strokeColor = NSColor(rule).cgColor
+        }
+    }
+
+    private var visiblePath: CGPath? { outline.presentation()?.path ?? outline.path }
+
+    var visibleFrame: CGRect? {
+        guard let window, destination != nil, let box = visiblePath?.boundingBoxOfPath else { return nil }
+        return window.convertToScreen(box)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        if destination != nil && !host.frame.contains(local) { return nil }
+        if let visiblePath, !visiblePath.contains(local) { return nil }
+        return super.hitTest(point)
+    }
+
+    // The hosting view always gets its final size. The surrounding canvas
+    // includes the overshoot, but only the target rectangle tracks hover.
+    private func place(_ panel: NSWindow, in canvas: CGRect, target: CGRect, edge: IslandPlacement.Edge) {
+        if panel.frame != canvas { panel.setFrame(canvas, display: false) }
+        let local = panel.convertFromScreen(target)
+        host.frame = local
+        contentMask.frame = host.bounds
+        outline.frame = bounds
+        border.frame = bounds
+        let path = IslandOutline.path(in: local, edge: edge)
+        outline.path = path
+        border.path = path
+        let scale = panel.backingScaleFactor
+        outline.contentsScale = scale
+        border.contentsScale = scale
+        if tracking?.rect != local {
+            if let tracking { removeTrackingArea(tracking) }
+            let area = NSTrackingArea(rect: local, options: [.mouseEnteredAndExited, .activeAlways],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            tracking = area
+        }
+        layoutSubtreeIfNeeded()
+    }
+
+    func present(_ panel: NSWindow, target: CGRect, edge: IslandPlacement.Edge,
+                 motion: HUDMorph?, completion: @escaping () -> Void) {
+        generation += 1
+        let token = generation
+        destination = target
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outline.removeAnimation(forKey: "shape")
+        border.removeAnimation(forKey: "shape")
+        contentMask.removeAnimation(forKey: "arrival")
+        place(panel, in: motion?.envelope ?? target, target: target, edge: edge)
+        guard let motion else {
+            CATransaction.commit()
+            destination = nil
+            completion()
+            return
+        }
+
+        let shape = CAKeyframeAnimation(keyPath: "path")
+        let origin = panel.frame.origin
+        shape.values = motion.frames.map {
+            IslandOutline.path(in: $0.offsetBy(dx: -origin.x, dy: -origin.y), edge: edge)
+        }
+        shape.duration = motion.duration
+        shape.calculationMode = .linear
+        let arrival = CAKeyframeAnimation(keyPath: "opacity")
+        arrival.values = [0, 0, 1]
+        let closing = target.height <= compactHUDSize.height || target.width <= 32
+        arrival.keyTimes = [0, closing ? 0.65 : 0.35, 1]
+        arrival.timingFunctions = [CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .easeOut)]
+        arrival.duration = min(closing ? 0.40 : 0.45, motion.duration)
+
+        CATransaction.setCompletionBlock { [weak self, weak panel] in
+            guard let self, let panel, self.generation == token else { return }
+            // A reversal invalidates the old completion before removing its animations.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.place(panel, in: target, target: target, edge: edge)
+            CATransaction.commit()
+            self.destination = nil
+            completion()
+        }
+        outline.add(shape, forKey: "shape")
+        border.add(shape, forKey: "shape")
+        if motion.frames.first?.size != target.size {
+            contentMask.add(arrival, forKey: "arrival")
+        }
+        CATransaction.commit()
+        CATransaction.flush()
     }
 }
 
@@ -3812,8 +3945,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var dockObserver: AnyCancellable?
     private var panel: HUDPanel?
     private var expanded: Bool { model.expanded }
-    private var morphLink: CADisplayLink?
-    private var morph: HUDMorph?
     private var hoverTimer: Timer?
     private var refreshTimer: Timer?
     private var lastLibraryRefresh = Date()
@@ -3831,7 +3962,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func display(_ screen:NSScreen) -> UInt32 {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
     }
-    private var resizing = false
+    private var resizing: Bool { tracking.destination != nil }
     private let positionFile: URL = {
         let home = ProcessInfo.processInfo.environment["MEMPOOL_HOME"] ??
             FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agent-mempool-community").path
@@ -3928,13 +4059,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         w.backgroundColor = .clear
         w.contentView = tracking
         tracking.hover = { [weak self] inside in self?.schedule(inside) }
-        w.hasShadow = true
+        w.animationBehavior = .none
         w.compactClick = { [weak self] in self?.showHUD(expanded:true) }
         w.moveBar = { [weak self] frame, released in
             guard let self else { return }
             if !self.moving {
                 self.hoverTimer?.invalidate()
-                self.stopMorph()
                 self.snap = self.saved.edge
                 self.moving = true
             }
@@ -3969,7 +4099,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func schedule(_ inside: Bool) {
-        guard !resizing, !moving else { return }
+        guard !moving else { return }
         hoverTimer?.invalidate()
         if model.finish != nil {
             model.expireFinish(after:inside ? nil : 1.5)
@@ -3977,7 +4107,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         hoverTimer = Timer.scheduledTimer(withTimeInterval: inside ? (model.finish == nil ? 0.2 : 0.4) : 0.4, repeats: false) { [weak self] _ in
             guard let self, let panel = self.panel, !self.moving, NSEvent.pressedMouseButtons & 1 == 0 else { return }
-            let hovered = panel.frame.contains(NSEvent.mouseLocation)
+            let hovered = (self.tracking.destination ?? panel.frame).contains(NSEvent.mouseLocation)
             guard hovered == inside else { return }
             if !inside && (self.model.pinned || self.model.editing || self.model.confirming || self.model.pairing) {
                 self.schedule(false)
@@ -3995,63 +4125,33 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if expanded {model.clearFinish(layout:false)}
         let targetSize = expanded ? expandedHUDSize : (model.finish != nil ? model.finishSize : nil)
         let size = targetSize ?? capsuleSize
-        guard let panel, force || !panel.isVisible || self.expanded != expanded || panel.frame.size != size else { return }
+        guard let panel else { return }
+        let current = tracking.destination ?? panel.frame
+        guard force || !panel.isVisible || self.expanded != expanded || current.size != size else { return }
         hoverTimer?.invalidate()
-        stopMorph()
-        let animated = animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        withAnimation(animated ? .easeOut(duration:expanded ? 0.22 : 0.15) : nil) {
-            model.expanded = expanded
-        }
-        if !expanded { model.pinned = false; panel.makeFirstResponder(nil); panel.resignKey() }
+        let from = tracking.visibleFrame ?? panel.frame
         let screen = NSScreen.screens.first { display($0) == displayID } ?? NSScreen.main
         let bounds = screen?.visibleFrame ?? NSRect(origin:.zero,size:size)
-        panel.isMovable = !model.dockTop && model.finish == nil
         var frame = placement.frame(in:bounds,barSize:capsuleSize,panel:targetSize)
         frame.origin = CGPoint(x:frame.minX.rounded(),y:frame.minY.rounded())
+        let animateShape = animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            && from != frame && bounds.contains(from) && from.intersects(frame)
+        let motion = animateShape ? HUDMorph(from: from, to: frame, within: bounds) : nil
+        if model.expanded != expanded { model.expanded = expanded }
+        if !expanded { model.pinned = false; panel.makeFirstResponder(nil); panel.resignKey() }
+        panel.isMovable = false
         panel.hasShadow = expanded || placement.edge == .free
-        resizing = true
-        if animated, let screen, panel.frame != frame {
-            let duration = model.finish != nil ? 0.40 : expanded ? 0.31 : 0.23
-            morph = HUDMorph(from: panel.frame, to: frame, start: CACurrentMediaTime(),
-                             duration: duration, scale: screen.backingScaleFactor)
-            let link = screen.displayLink(target: self, selector: #selector(advanceMorph(_:)))
-            let peak = Float(screen.maximumFramesPerSecond)
-            if peak > 0 {
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, peak), maximum: peak, preferred: peak)
+        tracking.present(panel, target: frame, edge: placement.edge, motion: motion) { [weak self, weak panel] in
+            guard let self, let panel else { return }
+            panel.isMovable = !self.model.dockTop && self.model.finish == nil
+            panel.invalidateShadow()
+            let inside = frame.contains(NSEvent.mouseLocation)
+            if self.hoverTimer?.isValid != true {
+                if expanded && !inside { self.schedule(false) }
+                if (!animate || self.model.finish != nil) && inside { self.schedule(true) }
             }
-            morphLink = link
-            link.add(to: .main, forMode: .common)
-        } else {
-            panel.setFrame(frame, display: true)
-            resizing = false
-            if expanded && !frame.contains(NSEvent.mouseLocation) {schedule(false)}
-            if (!animate || model.finish != nil) && frame.contains(NSEvent.mouseLocation) {schedule(true)}
         }
         panel.orderFrontRegardless()
-    }
-
-    private func stopMorph() {
-        morphLink?.invalidate()
-        morphLink = nil
-        morph = nil
-        resizing = false
-    }
-
-    @objc private func advanceMorph(_ link: CADisplayLink) {
-        guard link === morphLink else { return }
-        guard let panel, let morph else { stopMorph(); return }
-        let frame = morph.frame(at: link.targetTimestamp)
-        if frame != morph.to {
-            // Let AppKit coalesce intermediate redraws with SwiftUI's display pass.
-            if frame != panel.frame { panel.setFrame(frame, display: false) }
-            return
-        }
-        panel.setFrame(frame, display: true)
-        stopMorph()
-        panel.invalidateShadow()
-        let inside = frame.contains(NSEvent.mouseLocation)
-        if expanded && !inside { schedule(false) }
-        if model.finish != nil && inside { schedule(true) }
     }
 
     @objc private func screensChanged() {

@@ -4,7 +4,20 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 out="$root/macos/.build"
 mkdir -p "$out"
 export CLANG_MODULE_CACHE_PATH="$out/module-cache"
-/usr/bin/swiftc -parse-as-library -O "$root/macos/MempoolPopover.swift" -o "$out/MempoolPopover"
+build_menubar() {
+  /usr/bin/swiftc "$@" -parse-as-library -O "$root/macos/MempoolPopover.swift" -o "$out/MempoolPopover"
+}
+# Some standalone macOS 27 Command Line Tools lack the SwiftUI @State macro.
+# Respect explicit SDK choices and leave full Xcode builds alone.
+tools=/Library/Developer/CommandLineTools
+compat_sdk="$tools/SDKs/MacOSX26.sdk"
+if [ -z "${SDKROOT:-}" ] && [ -z "${DEVELOPER_DIR:-}" ] && [ -d "$compat_sdk" ] &&
+   [ "$(xcode-select -p)" = "$tools" ] && [ "$(xcrun --show-sdk-version | cut -d. -f1)" = 27 ] &&
+   [ ! -f "$tools/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" ]; then
+  build_menubar -sdk "$compat_sdk" -target "$(uname -m)-apple-macosx15.0"
+else
+  build_menubar
+fi
 if [ "${1:-}" = "--run" ]; then
   export MEMPOOL_NODE="$(command -v node)"
   export MEMPOOL_CLI="$root/dist/cli.js"

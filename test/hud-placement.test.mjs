@@ -45,28 +45,57 @@ for bounds in [CGRect(x:0,y:25,width:1280,height:700),CGRect(x:-1920,y:-210,widt
 `)
 })
 
-test('HUD morph follows timestamps across refresh rates, frame skips and reversals',darwin,t=>{
-  checkSwift(t,section('private struct HUDMorph {','private struct SavedPlacement:')+`
-let bar = CGRect(x:-32,y:110,width:32,height:161)
-let panel = CGRect(x:-460,y:-55,width:460,height:580)
-for scale: CGFloat in [1,2] {
-    let motion = HUDMorph(from:bar,to:panel,start:10,duration:0.31,scale:scale)
-    assert(motion.frame(at:9.99) == bar)
-    for rate in [60,120] {
-        var last = bar
-        for tick in 0...rate/3 {
-            let frame = motion.frame(at:10 + Double(tick)/Double(rate))
-            assert(frame.maxX == bar.maxX && frame.width >= last.width && frame.height >= last.height)
-            assert((frame.minY * scale).rounded() == frame.minY * scale)
-            last = frame
+test('HUD spring reserves all frames and reverses from the presented shape on every edge',darwin,t=>{
+  checkSwift(t,section('private let expandedHUDSize','private enum HUDTab:')+
+    section('private struct IslandPlacement:', '// Codex Pacer v4.10.0, IslandView')+`
+func checkMotion() {
+    let bounds = CGRect(x:-1920, y:-210, width:1920, height:1040)
+    for edge:IslandPlacement.Edge in [.free, .left, .right, .top, .bottom] {
+        for x in [0.0, 0.5, 1.0] {
+            for y in [0.0, 0.5, 1.0] {
+                let p = IslandPlacement(edge:edge, x:x, y:y)
+                let size = p.vertical ? CGSize(width:32,height:161) : CGSize(width:248,height:34)
+                let bar = p.frame(in:bounds,barSize:size,panel:nil)
+                let panel = p.frame(in:bounds,barSize:size,panel:expandedHUDSize)
+                let receipt = p.frame(in:bounds,barSize:size,panel:CGSize(width:580,height:112))
+                for (start, end) in [(bar,panel), (bar,receipt), (receipt,panel), (panel,bar)] {
+                    let motion = HUDMorph(from:start, to:end, within:bounds)
+                    assert(motion.frames.first == start && motion.frames.last == end)
+                    assert(motion.duration >= 0.4 && motion.duration < 0.75)
+                    assert(bounds.contains(motion.envelope))
+                    for frame in motion.frames {
+                        assert(motion.envelope.contains(frame) && !frame.isEmpty)
+                        if edge == .top { assert(frame.maxY == bounds.maxY) }
+                        if edge == .bottom { assert(frame.minY == bounds.minY) }
+                        if edge == .left { assert(frame.minX == bounds.minX) }
+                        if edge == .right { assert(frame.maxX == bounds.maxX) }
+                    }
+                    let middle = motion.frames[12]
+                    let reverse = HUDMorph(from:middle, to:start, within:bounds)
+                    assert(reverse.frames.first == middle && reverse.frames.last == start)
+                }
+            }
         }
-        assert(last == panel)
     }
-    let mid = motion.frame(at:10.155)
-    assert(abs(mid.width - (bar.width + (panel.width - bar.width) * 0.875)) <= 0.5/scale)
-    let reverse = HUDMorph(from:mid,to:bar,start:10.155,duration:0.23,scale:scale)
-    assert(reverse.frame(at:10.155) == mid && reverse.frame(at:10.5) == bar)
+    let bar = CGRect(x:-900,y:700,width:248,height:34)
+    let panel = CGRect(x:-1006,y:154,width:460,height:580)
+    let open = HUDMorph(from:bar,to:panel,within:bounds)
+    assert((4...6).contains(open.frames[1].height - bar.height))
+    assert(open.frames[2].height - bar.height > 2 * (open.frames[1].height - bar.height))
+    assert(open.envelope.height > panel.height && open.envelope.height <= panel.height + 12)
+    let close = HUDMorph(from:panel,to:bar,within:bounds)
+    assert(zip(close.frames,close.frames.dropFirst()).allSatisfy { $0.width >= $1.width && $0.height >= $1.height })
+    for frame in open.frames {
+        let path = IslandOutline.path(in:frame,edge:.top)
+        assert(path.boundingBoxOfPath == frame)
+        assert(path.contains(CGPoint(x:frame.minX+1,y:frame.maxY-1)))
+        assert(!path.contains(CGPoint(x:frame.minX+1,y:frame.minY+1)))
+        var curves = 0
+        path.applyWithBlock { if $0.pointee.type == .addCurveToPoint { curves += 1 } }
+        assert(curves == 4)
+    }
 }
+checkMotion()
 `)
 })
 
