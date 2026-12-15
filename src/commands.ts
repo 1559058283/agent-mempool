@@ -187,4 +187,9 @@ async function run() {
   if (cmd==='boot') return wakeup(r,item,values.query)
   throw Error(help)
 }
-try {console.log(await run())} catch (e) { console.error(redact(e instanceof Error ? e.message : String(e)));process.exitCode=1 }
+try {console.log(await run())} catch (e) {
+  const reason=(e as {joinReason?:string})?.joinReason
+  if(reason && /^(TIMEOUT|REFUSED|WAIT|BUSY|STORE|CODE|HANDSHAKE)$/.test(reason)) console.log('FAILED '+reason)
+  console.error(redact(e instanceof Error ? e.message : String(e)))
+  process.exitCode=1
+}

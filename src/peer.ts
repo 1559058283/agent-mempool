@@ -42,7 +42,7 @@ export function lanHost(loopback:boolean){
   if(!host)throw Error('请连接局域网后重试')
   return host
 }
-async function offer(ids:string[],loopback:boolean,label?:string){
+async function offer(ids:string[],loopback:boolean,label?:string,persistent=false){
   const host=lanHost(loopback)
   const api=label?await import('./colleagues.js'):undefined
   const initial=api?JSON.stringify(api.scope(ids)):await packet(ids),key=randomBytes(32)
@@ -52,7 +52,7 @@ async function offer(ids:string[],loopback:boolean,label?:string){
     const sockets=new Set<import('node:net').Socket>()
     let used=false,done=false
     const server=tls.createServer({...protocol,dhparam:'auto',handshakeTimeout:5000,
-      pskCallback:(_,id)=>id===(label?'mempool-bind':'mempool')?key:null},socket=>{
+      pskCallback:(_,id)=>id===(persistent?'mempool-persistent':label?'mempool-bind':'mempool')?key:null},socket=>{
       if(used||done)return socket.destroy()
       used=true
       server.close()
@@ -67,7 +67,7 @@ async function offer(ids:string[],loopback:boolean,label?:string){
             const ack=readLine(socket,32)
             socket.write('BIND\n')
             if(await ack!=='BOUND'||done)return finish(false)
-            api.bind(socket,label,'host',host,port,JSON.parse(initial))
+            api.bind(socket,label,'host',host,port,JSON.parse(initial),persistent)
             return finish(true)
           }
           const reply=readLine(socket,32)
@@ -76,14 +76,14 @@ async function offer(ids:string[],loopback:boolean,label?:string){
         }catch{finish(false)}
       })
     })
-    const timer=setTimeout(()=>finish(false),300000)
+    const timer=setTimeout(()=>finish(false),900000)
     function finish(ok:boolean){
       if(done)return
       done=true;clearTimeout(timer);input.close();process.stdin.pause()
       if(server.listening)server.close()
       for(const socket of sockets)socket.destroy()
       key.fill(0)
-      if(ok)resolve(label?'BOUND':'SENT')
+      if(ok)resolve(persistent?'PERSISTENT':label?'BOUND':'SENT')
       else reject(failed())
     }
     input.once('close',()=>finish(false))
@@ -95,15 +95,18 @@ async function offer(ids:string[],loopback:boolean,label?:string){
       const addr=server.address()
       if(!addr||typeof addr==='string')return finish(false)
       port=addr.port
-      console.log((label?'LINK mp2:':'LINK mp1:')+host+':'+addr.port+':'+key.toString('base64url'))
+      console.log((persistent?'LINK mp3:':label?'LINK mp2:':'LINK mp1:')+host+':'+addr.port+':'+key.toString('base64url'))
     })
   })
 }
+function joinFailure(reason:string){
+  return Object.assign(failed(),{joinReason:reason})
+}
 export async function peer(action:string,ids:string[]=[],repo?:string,client?:string,loopback=false,session?:string){
   if(process.env.MEMPOOL_COLLAB==='0')throw Error('协作插件已关闭')
-  const pairing=action==='invite'||action==='connect'
+  const pairing=action==='invite'||action==='invite-persistent'||action==='connect'
   const label=pairing?(await import('./colleagues.js')).nickname(repo??''):undefined
-  if(action==='invite')return offer(ids,loopback,label)
+  if(action==='invite'||action==='invite-persistent')return offer(ids,loopback,label,action==='invite-persistent')
   if(action==='offer')return offer(ids,loopback)
   if(!pairing&&(action!=='join'||Boolean(repo)===Boolean(session)||!client||!['codex','claude','antigravity','hermes','opencode'].includes(client)))throw failed()
   const input=createInterface({input:process.stdin})
@@ -111,26 +114,36 @@ export async function peer(action:string,ids:string[]=[],repo?:string,client?:st
     input.once('line',resolve);input.once('close',()=>reject(failed()))
   })
   input.close();process.stdin.pause()
-  if(!code.startsWith(pairing?'mp2:':'mp1:'))throw failed()
-  const m=/^mp[12]:([\d.]+):([1-9]\d{3,4}):([\w-]{43})$/.exec(code)
-  if(!m||!(privateIP(m[1])||loopback&&m[1]==='127.0.0.1')||+m[2]<1024||+m[2]>65535)throw failed()
+  const persistent=code.startsWith('mp3:')
+  if(pairing ? !persistent&&!code.startsWith('mp2:') : !code.startsWith('mp1:'))throw joinFailure('CODE')
+  const m=/^mp[123]:([\d.]+):([1-9]\d{3,4}):([\w-]{43})$/.exec(code)
+  if(!m||!(privateIP(m[1])||loopback&&m[1]==='127.0.0.1')||+m[2]<1024||+m[2]>65535)throw joinFailure('CODE')
   // Only the PSK cipher is negotiated. The random invitation authenticates both ends.
   const socket=tls.connect({...protocol,host:m[1],port:+m[2],rejectUnauthorized:false,
-    pskCallback:()=>({identity:pairing?'mempool-bind':'mempool',psk:Buffer.from(m[3],'base64url')})})
-  socket.on('error',()=>socket.destroy())
-  socket.setTimeout(7000,()=>socket.destroy())
+    pskCallback:()=>({identity:persistent?'mempool-persistent':pairing?'mempool-bind':'mempool',psk:Buffer.from(m[3],'base64url')})})
+  let reason='HANDSHAKE'
+  const timer=setTimeout(()=>{reason='TIMEOUT';socket.destroy()},7000)
+  socket.once('close',()=>clearTimeout(timer))
+  socket.on('error',(e:NodeJS.ErrnoException)=>{
+    if(e.code==='ECONNREFUSED')reason='REFUSED'
+    if(['EHOSTUNREACH','ENETUNREACH','ETIMEDOUT'].includes(e.code??''))reason='TIMEOUT'
+    socket.destroy()
+  })
   socket.once('secureConnect',()=>{
-    socket.setTimeout(300000)
+    clearTimeout(timer)
+    reason='WAIT'
+    socket.setTimeout(900000,()=>socket.destroy())
     console.log('VERIFY '+verify(socket))
   })
   try{
     const line=await readLine(socket,90000)
+    reason="STORE"
     if(label){
       if(line!=='BIND')throw failed()
       const api=await import('./colleagues.js')
-      api.bind(socket,label,'guest',m[1],+m[2],[])
+      api.bind(socket,label,'guest',m[1],+m[2],[],persistent)
       socket.end('BOUND\n')
-      return 'BOUND'
+      return persistent?'PERSISTENT':'BOUND'
     }
     const text:unknown=JSON.parse(line)
     if(typeof text!=='string'||!text.startsWith(contextHeader+'\n')||Buffer.byteLength(text)>14000)throw failed()
@@ -142,5 +155,9 @@ export async function peer(action:string,ids:string[]=[],repo?:string,client?:st
     await inject(repo!,[],[],redact(text),undefined,false,{client})
     socket.end('RECEIVED\n')
     return 'RECEIVED'
-  }catch{socket.destroy();throw failed()}
+  }catch(error){
+    socket.destroy()
+    const busy=(error as NodeJS.ErrnoException).code==='EEXIST'||(error as Error).message?.includes('已有待接收')
+    throw joinFailure(busy?'BUSY':reason)
+  }
 }

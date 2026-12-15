@@ -11,7 +11,7 @@ import {once} from 'node:events'
 const cli=fileURLToPath(new URL('../dist/cli.js',import.meta.url))
 const mod=new URL('../dist/colleagues.js',import.meta.url).href
 const peer=new URL('../dist/peer.js',import.meta.url).href
-test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤回、过期与禁用', {timeout:45000},async t=>{
+test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤回、过期与禁用', {timeout:90000},async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'trusted-'))
   const children=[]
   t.after(()=>{for(const p of children)if(p.exitCode===null)p.kill();fs.rmSync(root,{recursive:true,force:true})})
@@ -37,20 +37,23 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
     const {result}=JSON.parse(output)
     return result.isError?'DENIED':result.content[0].text
   }
-  async function pair(person,title){
+  async function pair(person,title,persistent=false){
     const id=cards.find(c=>c.title===title).id
-    const host=start('host',`console.log(await peer('invite',['${id}'],'${person}',undefined,true))`)
+    const host=start('host',`console.log(await peer('${persistent?'invite-persistent':'invite'}',['${id}'],'${person}',undefined,true))`)
     const code=(await host.read()).slice(5)
-    assert.match(code,/^mp2:/)
+    assert.match(code,persistent?/^mp3:/:/^mp2:/)
     const join=()=>start(person,"console.log(await peer('connect',[],'author',undefined,true))")
     const guest=join();guest.send(code)
     const pin=await host.read();assert.match(pin,/^VERIFY /);assert.equal(await guest.read(),pin)
     assert.deepEqual(list(person),[])
     host.send(pin.replace('VERIFY','SEND'))
-    assert.equal(await guest.read(),'BOUND');assert.equal(await host.read(),'BOUND')
+    const success=persistent?'PERSISTENT':'BOUND'
+    assert.equal(await guest.read(),success);assert.equal(await host.read(),success)
     const grant=list('host').find(x=>x.label===person)
     const remote=JSON.parse(mcp(person,'memory_peers').content[0].text)[0]
     assert.equal(remote.label,'author')
+    assert.equal(grant.until===0,persistent)
+    assert.equal(remote.until===0,persistent)
     assert.doesNotMatch(JSON.stringify([list(person),grant,remote]),/secret|127\.0|projects\/|FakeSensitive/)
     const serve=async()=>{
       const p=start('host',`await servePeer('${grant.id}',true)`)
@@ -61,7 +64,7 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
     const replay=join();replay.send(code);assert.equal(await replay.read(),'FAILED')
     return {id:remote.id,grant:grant.id,server,serve}
   }
-  const alice=await pair('alice','Orchid'),bob=await pair('bob','Cedar')
+  const alice=await pair('alice','Orchid'),bob=await pair('bob','Cedar',true)
   assert.equal(mcp('host','memory_peers').content[0].text,'[]')
   assert.equal(mcp('alice','memory_peers',{}, {MEMPOOL_COLLAB:'0'}).isError,true)
   assert.equal(ask('bob',alice.id,'Orchid'),'DENIED')
@@ -75,6 +78,9 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
   assert.match(ask('alice',alice.id,'Orchid'),/DeltaRouter/)
   write('Orchid','Orchid now uses NewRoute')
   assert.doesNotMatch(ask('alice',alice.id,'Orchid'),/DeltaRouter|NewRoute/)
+  await bob.server.stop()
+  bob.server=await bob.serve()
+  assert.match(ask('bob',bob.id,'Cedar'),/OtherRoute/)
   mem('host',['colleague','remove',bob.grant])
   assert.equal(ask('bob',bob.id,'Cedar'),'DENIED')
   const f=path.join(root,'alice','colleagues',alice.id+'.json')
@@ -100,4 +106,17 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
     assert.match(read('right'),/OtherRoute/)
     assert.doesNotMatch(read('right'),/OtherRoute/)
   }
+})
+
+test('胶囊输入无效连接码时给出明确原因，不回显码或产生投放',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'invalid-code-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  for(const args of [['peer','join','--target-client','codex','--target-session','demo'],['colleague','connect','demo']]){
+    assert.throws(()=>execFileSync(process.execPath,[cli,...args],{cwd:root,input:'mp1:incomplete-private-code\n',encoding:'utf8',stdio:'pipe',env:{HOME:root,MEMPOOL_HOME:root,PATH:process.env.PATH}}),e=>{
+      assert.equal(e.stdout.trim(),'FAILED CODE')
+      assert.doesNotMatch(e.stderr,/private-code/)
+      return true
+    })
+  }
+  assert.deepEqual(fs.readdirSync(root),[])
 })

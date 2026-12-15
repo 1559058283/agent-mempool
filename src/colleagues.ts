@@ -9,7 +9,7 @@ import {str,tool,type Plugin} from './mcp-plugin.js'
 import {protocol,privateIP,readLine,peer,lanHost} from './peer.js'
 
 type Scope={path:string,hash:string,title:string}
-type Binding={id:string,label:string,host:string,port:number,secret:string,until:number,side:'host'|'guest',cards:Scope[]}
+type Binding={persistent?:boolean,id:string,label:string,host:string,port:number,secret:string,until:number,side:'host'|'guest',cards:Scope[]}
 const denied=()=>Error('连接不可用，请核对授权、双方网络和分享方胶囊')
 const enabled=()=>{if(process.env.MEMPOOL_COLLAB==='0') throw Error('协作插件已关闭')}
 const file=(id:string)=>{
@@ -20,13 +20,13 @@ function get(id:string){
   const path=file(id)
   if(!fs.lstatSync(path,{throwIfNoEntry:false})?.isFile())throw denied()
   const row:Binding=JSON.parse(fs.readFileSync(path,'utf8'))
-  if(row.id!==id || !Number.isFinite(row.until) || !/^[\w-]{43}$/.test(row.secret))throw denied()
+  if(row.id!==id || !Number.isFinite(row.until) || (row.until===0 && row.persistent!==true) || !/^[\w-]{43}$/.test(row.secret))throw denied()
   return row
 }
 function live(id:string,side:Binding['side']){
   enabled()
   const row=get(id)
-  if(row.side!==side||row.until<=Date.now())throw denied()
+  if(row.side!==side||(row.until!==0 && row.until<=Date.now()))throw denied()
   return row
 }
 function valid(c:Scope){
@@ -40,7 +40,7 @@ function roster(){
     if(!name.endsWith('.json'))return []
     try{
       const {id,label,until,side,cards}=get(name.slice(0,-5))
-      return [{id,label,until,side,expired:until<=Date.now(),notes:cards.map(c=>valid(c)?c.title:'已失效，需重新授权')}]
+      return [{id,label,until,side,expired:until!==0 && until<=Date.now(),notes:cards.map(c=>valid(c)?c.title:'已失效，需重新授权')}]
     }catch{return []}
   })
 }
@@ -51,10 +51,10 @@ export function nickname(value:string){
 export function scope(ids:string[]):Scope[]{
   return selected(ids).map(({path,hash,title})=>({path,hash,title}))
 }
-export function bind(socket:tls.TLSSocket,label:string,side:Binding['side'],host:string,port:number,cards:Scope[]){
+export function bind(socket:tls.TLSSocket,label:string,side:Binding['side'],host:string,port:number,cards:Scope[],persistent=false){
   const id=randomUUID()
   const secret=socket.exportKeyingMaterial(32,'mempool-read-v2',Buffer.alloc(0)).toString('base64url')
-  const record:Binding={id,label:nickname(label),host,port,side,cards,secret,until:Date.now()+30*86400000}
+  const record:Binding={id,label:nickname(label),host,port,side,cards,secret,persistent,until:persistent?0:Date.now()+30*86400000}
   create(file(id),JSON.stringify(record))
   return id
 }
@@ -120,7 +120,7 @@ export async function colleague(action:string,value:string,ids:string[]=[]){
   if(action==='list')return JSON.stringify(roster())
   if(action==='serve'){await servePeer(value);return 'STOPPED'}
   if(action==='remove'){get(value);fs.unlinkSync(file(value));return 'REMOVED'}
-  if(action==='invite'||action==='connect')return peer(action,ids,nickname(value))
+  if(action==='invite'||action==='invite-persistent'||action==='connect')return peer(action,ids,nickname(value))
   throw denied()
 }
 export function peerTools(loopback=false):Plugin{
