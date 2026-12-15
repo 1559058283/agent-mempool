@@ -42,10 +42,10 @@ export function lanHost(loopback:boolean){
   if(!host)throw Error('请连接局域网后重试')
   return host
 }
-async function offer(ids:string[],loopback:boolean,label?:string,persistent=false){
+async function offer(ids:string[],loopback:boolean,label?:string,persistent=false,allNotes=false){
   const host=lanHost(loopback)
   const api=label?await import('./colleagues.js'):undefined
-  const initial=api?JSON.stringify(api.scope(ids)):await packet(ids),key=randomBytes(32)
+  const initial=api?JSON.stringify(allNotes?[]:api.scope(ids)):await packet(ids),key=randomBytes(32)
   let port=0
   return new Promise<string>((resolve,reject)=>{
     const input=createInterface({input:process.stdin})
@@ -62,12 +62,12 @@ async function offer(ids:string[],loopback:boolean,label?:string,persistent=fals
       console.log('VERIFY '+pin)
       input.once('line',async line=>{
         try{
-          if(line!=='SEND '+pin||(api?JSON.stringify(api.scope(ids)):await packet(ids))!==initial||done)return finish(false)
+          if(line!=='SEND '+pin||(api?JSON.stringify(allNotes?[]:api.scope(ids)):await packet(ids))!==initial||done)return finish(false)
           if(api&&label){
             const ack=readLine(socket,32)
             socket.write('BIND\n')
             if(await ack!=='BOUND'||done)return finish(false)
-            api.bind(socket,label,'host',host,port,JSON.parse(initial),persistent)
+            api.bind(socket,label,'host',host,port,JSON.parse(initial),persistent,allNotes)
             return finish(true)
           }
           const reply=readLine(socket,32)
@@ -104,8 +104,9 @@ function joinFailure(reason:string){
 }
 export async function peer(action:string,ids:string[]=[],repo?:string,client?:string,loopback=false,session?:string){
   if(process.env.MEMPOOL_COLLAB==='0')throw Error('协作插件已关闭')
-  const pairing=action==='invite'||action==='invite-persistent'||action==='connect'
+  const pairing=action==='invite-all'||action==='invite'||action==='invite-persistent'||action==='connect'
   const label=pairing?(await import('./colleagues.js')).nickname(repo??''):undefined
+  if(action==='invite-all')return offer([],loopback,label,true,true)
   if(action==='invite'||action==='invite-persistent')return offer(ids,loopback,label,action==='invite-persistent')
   if(action==='offer')return offer(ids,loopback)
   if(!pairing&&(action!=='join'||Boolean(repo)===Boolean(session)||!client||!['codex','claude','antigravity','hermes','opencode'].includes(client)))throw failed()

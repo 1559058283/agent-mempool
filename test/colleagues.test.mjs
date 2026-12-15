@@ -11,7 +11,7 @@ import {once} from 'node:events'
 const cli=fileURLToPath(new URL('../dist/cli.js',import.meta.url))
 const mod=new URL('../dist/colleagues.js',import.meta.url).href
 const peer=new URL('../dist/peer.js',import.meta.url).href
-test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤回、过期与禁用', {timeout:90000},async t=>{
+test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤回、过期与禁用', {timeout:150000},async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'trusted-'))
   const children=[]
   t.after(()=>{for(const p of children)if(p.exitCode===null)p.kill();fs.rmSync(root,{recursive:true,force:true})})
@@ -32,7 +32,7 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
   }
   const mcp=(side,name,args={},extra={})=>JSON.parse(mem(side,['mcp'],JSON.stringify({id:1,jsonrpc:'2.0',method:'tools/call',params:{name,arguments:args}})+'\n',extra)).result
   const ask=(side,id,q)=>{
-    const input=JSON.stringify({id:1,jsonrpc:'2.0',method:'tools/call',params:{name:'memory_ask_peer',arguments:{peer_id:id,question:q}}})+'\n'
+    const input=JSON.stringify({id:1,jsonrpc:'2.0',method:'tools/call',params:id===null?{name:'memory_backend_lookup',arguments:{topic:q}}:{name:q===undefined?'memory_peer_catalog':'memory_ask_peer',arguments:{peer_id:id,question:q}}})+'\n'
     const output=execFileSync(process.execPath,['--input-type=module','-e',`import {serve} from '${new URL('../dist/mcp.js',import.meta.url).href}';await serve(undefined,true)`],{env:env(side),cwd:root,input,encoding:'utf8'})
     const {result}=JSON.parse(output)
     return result.isError?'DENIED':result.content[0].text
@@ -68,6 +68,10 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
   assert.equal(mcp('host','memory_peers').content[0].text,'[]')
   assert.equal(mcp('alice','memory_peers',{}, {MEMPOOL_COLLAB:'0'}).isError,true)
   assert.equal(ask('bob',alice.id,'Orchid'),'DENIED')
+  assert.deepEqual(JSON.parse(ask('alice',alice.id)),{titles:['Orchid']})
+  assert.deepEqual(JSON.parse(ask('bob',bob.id)),{titles:['Cedar']})
+  assert.equal(ask('bob',alice.id),'DENIED')
+  assert.equal(mcp('alice','memory_peer_catalog',{peer_id:alice.id},{MEMPOOL_COLLAB:'0'}).isError,true)
   const first=ask('alice',alice.id,'Orchid')
   assert.match(first,/DeltaRouter/);assert.doesNotMatch(first,/FakeSensitive|OtherRoute/)
   assert.doesNotMatch(ask('alice',alice.id,'Cedar'),/OtherRoute/)
@@ -77,11 +81,33 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
   const restarted=await alice.serve()
   assert.match(ask('alice',alice.id,'Orchid'),/DeltaRouter/)
   write('Orchid','Orchid now uses NewRoute')
+  assert.deepEqual(JSON.parse(ask('alice',alice.id)),{titles:[]})
   assert.doesNotMatch(ask('alice',alice.id,'Orchid'),/DeltaRouter|NewRoute/)
+  assert.match(ask('alice',null,'Cedar'),/未开启/)
+  mem('host',['colleague','scope-all',alice.grant])
+  write('订单数据库字段','订单数据库字段使用 OrderSchema')
+  write('Discard','Discard secret')
+  fs.writeFileSync(path.join(dir,'Discard.md'),'---\ntitle: Discard\nstatus: deprecated\n---\nDiscard secret')
+  const all=JSON.parse(ask('alice',alice.id)).titles
+  assert.deepEqual(all.sort(),['Cedar','Orchid','订单数据库字段'].sort())
+  assert.match(ask('alice',alice.id,'Orchid'),/NewRoute/)
+  assert.deepEqual(JSON.parse(ask('bob',bob.id)).titles,['Cedar'])
+  mem('alice',['colleague','backend-on',alice.id])
+  assert.match(ask('alice',null,'订单数据库字段 123456789 Cookie: HiddenCanary'),/OrderSchema/)
+  assert.match(ask('alice',null,'天气预报'),/无匹配/)
+  const log=list('host').find(c=>c.id===alice.grant).history
+  assert.ok(log.some(e=>e.hits.includes('订单数据库字段')))
+  assert.doesNotMatch(JSON.stringify(log),/123456789|HiddenCanary|FakeSensitive|NewRoute|OrderSchema/)
+  mem('alice',['colleague','backend-off',alice.id])
+  assert.match(ask('alice',null,'订单数据库字段'),/未开启/)
+  mem('host',['colleague','scope-selected',alice.grant])
+  assert.deepEqual(JSON.parse(ask('alice',alice.id)),{titles:[]})
+  assert.doesNotMatch(ask('alice',alice.id,'Cedar'),/OtherRoute/)
   await bob.server.stop()
   bob.server=await bob.serve()
   assert.match(ask('bob',bob.id,'Cedar'),/OtherRoute/)
   mem('host',['colleague','remove',bob.grant])
+  assert.equal(ask('bob',bob.id),'DENIED')
   assert.equal(ask('bob',bob.id,'Cedar'),'DENIED')
   const f=path.join(root,'alice','colleagues',alice.id+'.json')
   assert.equal(fs.statSync(f).mode&0o777,0o600)

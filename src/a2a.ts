@@ -53,7 +53,7 @@ export function card(path:string) {
   const title=redact(String(meta.title||'项目笔记')).split('\n')[0].slice(0,80)
   return {path,hash:createHash('sha256').update(front+body).digest('hex'),title,lines:cleanLines(body)}
 }
-function catalog(filter='') {
+export function catalog(filter='') {
   const entries=(parts:string[])=>{
     const dir=local(...parts)
     return fs.existsSync(dir)?fs.readdirSync(dir,{withFileTypes:true}).filter(d=>!d.isSymbolicLink()&&!d.name.startsWith('.')&&d.name!=='_global'):[]

@@ -729,11 +729,19 @@ private struct MigrationDelivery: Decodable {
     let title: String
     let file, resume, reference, instruction, coverage, archivePath: String?
 }
+private struct PeerQuery:Decodable,Identifiable {
+    let id,query:String
+    let at:Double
+    let hits:[String]
+}
 private struct Colleague:Decodable,Identifiable {
+    let allNotes:Bool?
+    let history:[PeerQuery]?
     let id,label,side:String
     let until:Double
     let notes:[String]
     let expired:Bool
+    let backendDefault:Bool?
 }
 private final class PanelModel: ObservableObject {
     @Published var release = ""
@@ -742,7 +750,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.1" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.2" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     func checkUpdate() {
         guard !updating else {return}
@@ -817,7 +825,7 @@ private final class PanelModel: ObservableObject {
     }
     func startPair(_ args:[String], invitation:String? = nil) {
         guard linkWorker == nil else {return}
-        lastingPair=["invite","invite-persistent","connect"].contains(args.first ?? "")
+        lastingPair=["invite","invite-all","invite-persistent","connect"].contains(args.first ?? "")
         let p = Mem.command([lastingPair ? "colleague":"peer"] + args), input = Pipe(), output = Pipe()
         linkWorker = p; linkInput = input; sendingNotes = invitation == nil
         pairState = invitation == nil ? "正在生成连接码…" : "正在连接同事的胶囊，预计 7 秒内显示校验码…"
@@ -893,6 +901,36 @@ private final class PanelModel: ObservableObject {
                 }
             } catch {}
             if listeners[id]===p {listeners.removeValue(forKey:id);serving.remove(id)}
+        }
+    }
+    func toggleAllNotes(_ row:Colleague) {
+        let restrict=row.allNotes == true
+        confirming=true;defer{confirming=false}
+        let alert=NSAlert()
+        alert.messageText=restrict ? "停止分享全部笔记？" : "允许「"+row.label+"」查询全部项目笔记？"
+        alert.informativeText=restrict ? "恢复到最初选中的笔记。若最初没有选笔记，将不再提供内容。" : "包括所有项目现在和今后新增、更新的有效笔记。请确认有权共享这些资料。原始会话、书签和数据库不会开放。"
+        alert.addButton(withTitle:restrict ? "收回全部授权":"授权全部项目笔记")
+        alert.addButton(withTitle:"取消")
+        alert.window.defaultButtonCell=alert.buttons.last?.cell as? NSButtonCell
+        guard alert.runModal() == .alertFirstButtonReturn else {return}
+        Mem.run(["colleague",restrict ? "scope-selected":"scope-all",row.id]) { [weak self] result in
+            if case .failure=result {self?.notice("授权未变更，请刷新后重试",success:false)}
+            self?.refreshColleagues()
+        }
+    }
+    func backendLookup(_ row:Colleague) {
+        let disable=row.backendDefault == true
+        if !disable {
+            confirming=true; defer {confirming=false}
+            let alert=NSAlert()
+            alert.messageText="后端问题优先查「"+row.label+"」分享的笔记？"
+            alert.informativeText="仅在支持 MCP 的 AI 识别出后端知识问题时使用。自动检索只发送对方已有的笔记标题，不转发会话或执行查库。将替换之前的默认同事。"
+            alert.addButton(withTitle:"设为默认");alert.addButton(withTitle:"取消")
+            guard alert.runModal() == .alertFirstButtonReturn else {return}
+        }
+        Mem.run(["colleague",disable ? "backend-off":"backend-on",row.id]) { [weak self] result in
+            if case .failure=result {self?.notice("设置失败，请刷新后重试",success:false)}
+            self?.refreshColleagues()
         }
     }
     func removeColleague(_ row:Colleague) {
@@ -3941,12 +3979,13 @@ private extension PanelView {
         model.startPair(["join","--target-repo",path,"--target-client",client],invitation:invitation)
         incomingCode="";searching=false
     }
-    func startBinding(ids:[String], persistent:Bool) {
-        guard !ids.isEmpty else {return}
+    func startBinding(ids:[String], persistent:Bool, all:Bool=false) {
+        guard all || !ids.isEmpty else {return}
         model.confirming=true;defer{model.confirming=false}
         let alert=NSAlert()
-        alert.messageText="授权持续查询这 "+String(ids.count)+" 张笔记？"
+        alert.messageText=all ? "长期授权全部项目笔记？" : "授权持续查询这 "+String(ids.count)+" 张笔记？"
         alert.informativeText=(persistent ? "持续有效，直到你撤销。":"有效期 30 天。")+"对方可多次查询这些笔记的全部内容。胶囊运行时在局域网监听，随时可撤权。请输入同事备注名。"
+        if all {alert.informativeText="包括所有项目现在和今后新增、修改的有效笔记，直到撤销。请确认有权共享。对方可查询全部内容。请输入同事备注名。"}
         let name=NSTextField(frame:NSRect(x:0,y:0,width:260,height:26))
         name.placeholderString="同事备注名，建议使用唯一昵称"
         alert.accessoryView=name;alert.window.initialFirstResponder=name
@@ -3954,12 +3993,29 @@ private extension PanelView {
         guard alert.runModal() == .alertFirstButtonReturn else {return}
         let value=name.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !value.isEmpty,!value.hasPrefix("-"),value.count<=32 else {model.notice("请填写 1–32 字备注名",success:false);return}
-        model.startPair([persistent ? "invite-persistent":"invite",value]+ids.flatMap{["--card",$0]})
+        model.startPair([all ? "invite-all" : persistent ? "invite-persistent":"invite",value]+ids.flatMap{["--card",$0]})
         if !ids.isEmpty {clearCollaboration()}
     }
     func bindingExpiry(_ c:Colleague) -> String {
         if c.until == 0 { return "直到撤销" }
         return "到期 "+Date(timeIntervalSince1970:c.until/1000).formatted(date:.abbreviated,time:.omitted)
+    }
+    func sharingDetails(_ c:Colleague)->some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text(c.allNotes == true ? "全部项目笔记 · 含后续更新" : (c.notes.isEmpty ? "未授权笔记" : c.notes.joined(separator:" · "))).fixedSize(horizontal:false,vertical:true)
+            if !c.expired {
+                Button(c.allNotes == true ? "仅保留原选笔记":"授权全部项目笔记"){model.toggleAllNotes(c)}.foregroundStyle(mint)
+            }
+            DisclosureGroup("查询记录 · 最近 "+String(c.history?.count ?? 0)+" 条") {
+                VStack(alignment:.leading,spacing:8) {
+                    Button("刷新记录"){model.refreshColleagues()}.foregroundStyle(mint)
+                    ForEach(c.history ?? []) { item in
+                        Text(Date(timeIntervalSince1970:item.at/1000).formatted(date:.abbreviated,time:.shortened)+" · "+item.query)
+                        Text(item.hits.isEmpty ? "无命中" : item.hits.joined(separator:" · ")).foregroundStyle(muted)
+                    }
+                }.font(.caption).frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }
     }
     func colleagueRow(_ c:Colleague)->some View {
         let host=c.side=="host"
@@ -3972,10 +4028,15 @@ private extension PanelView {
                     Text(state).foregroundStyle(muted)
                 }
                 Text((host ? "我授权的笔记":"对方授权的知识库")+" · "+bindingExpiry(c)).foregroundStyle(muted)
-                if host {Text(c.notes.joined(separator:" · ")).fixedSize(horizontal:false,vertical:true)}
+                if !host && !c.expired {
+                    Button {model.backendLookup(c)} label: {
+                        Label(c.backendDefault == true ? "后端问题自动查 · 已开启" : "后端问题自动查 · 开启",systemImage:c.backendDefault == true ? "checkmark.circle.fill" : "circle")
+                    }.foregroundStyle(mint)
+                }
+                if host {sharingDetails(c)} else {Text("分享方可查看查询时间、脱敏关键词和命中标题").font(.caption).foregroundStyle(muted)}
                 HStack {
                     if !host && !c.expired {
-                        Button("复制提问提示"){model.copy("请用 memory_ask_peer 向授权同事提问，peer_id 填 "+c.id+"。只发送下方问题，按证据回答，资料不足请说明。问题：")}.foregroundStyle(mint)
+                        Text("在 AI 里说「看看"+c.label+"分享了什么」").foregroundStyle(mint).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                     }
                     Spacer()
                     Button(host ? "撤销授权":"解除绑定"){model.removeColleague(c)}.foregroundStyle(.orange)
@@ -4020,6 +4081,7 @@ private extension PanelView {
                 } else {
                     if invitation.hasPrefix("mp2:") || invitation.hasPrefix("mp3:") {
                         Text(invitation.hasPrefix("mp3:") ? "长期绑定 · 直到撤销，可查询授权笔记" : "长期绑定 · 30 天，可查询授权笔记").foregroundStyle(muted)
+                        Text("分享方可查看查询记录").font(.caption).foregroundStyle(muted)
                         TextField("分享人备注名",text:$senderAlias).textFieldStyle(.plain).padding(8).islandCard()
                     } else {
                         Text("一次分享 · 直接送到会话，无需选项目").foregroundStyle(muted)
@@ -4070,7 +4132,8 @@ private extension PanelView {
             } else {
                 scroll {
                     directPairCard
-                    section("长期协作","分享方先选笔记并预览，再生成长期绑定码。反向共享需单独授权。")
+                    section("长期协作","已绑定可直接改授权范围。查询时间、脱敏关键词与命中标题会保存在分享方本机。")
+                    if !model.pairing {Button("新建全部笔记授权"){startBinding(ids:[],persistent:true,all:true)}.foregroundStyle(mint)}
 
                     ForEach(model.colleagues) { c in colleagueRow(c) }
                     card {

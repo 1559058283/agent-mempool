@@ -32,6 +32,9 @@ cp -R dist config integrations package.json macos/Codex-Pacer-LICENSE.txt "$res/
 cp -R node_modules/yaml "$res/node_modules/"
 node -p 'process.execPath' > "$res/node-path"
 cp scripts/update.sh "$res/"
+mkdir -p "$res/scripts"
+cp scripts/install-peer-skill.sh "$res/scripts/"
+cp -R skills "$res/"
 cp scripts/launch.sh "$bin/mempool"
 chmod 700 "$bin/mempool" "$bin/MempoolPopover"
 cat > "$stage/Contents/Info.plist" <<'PLIST'
