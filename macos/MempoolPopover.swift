@@ -394,6 +394,182 @@ private struct ControlResult: Decodable {
     let control: Controls
 }
 
+private struct DreamTimer {
+    static func due(_ now: Date, calendar: Calendar = .current, night: Bool, hour: Int, idle: Bool, minutes: Int, inactive: Double, last: Date?, lastNight: Date?) -> String? {
+        let today = calendar.startOfDay(for:now)
+        if night && calendar.component(.hour,from:now) >= hour && (lastNight ?? .distantPast) < today { return "夜间" }
+        if idle && inactive >= Double(minutes*60) && now.timeIntervalSince(last ?? .distantPast) >= 3600 { return "空闲" }
+        return nil
+    }
+}
+private let dreamPrefs = UserDefaults(suiteName:"org.mempool.community.hud")!
+private let defaultFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Projects").path
+private struct AutoReport: Decodable {
+    let projects, available, processed, added, skipped: Int
+}
+private final class DreamClock: ObservableObject {
+    @Published var night = dreamPrefs.bool(forKey:"nightOn") { didSet { dreamPrefs.set(night,forKey:"nightOn") } }
+    @Published var idle = dreamPrefs.bool(forKey:"idleOn") { didSet { dreamPrefs.set(idle,forKey:"idleOn") } }
+    @Published var hour = dreamPrefs.object(forKey:"nightHour") as? Int ?? 3 { didSet { dreamPrefs.set(hour,forKey:"nightHour") } }
+    @Published var minutes = dreamPrefs.object(forKey:"idleMinutes") as? Int ?? 30 { didSet { dreamPrefs.set(minutes,forKey:"idleMinutes") } }
+    @Published var minimum = dreamPrefs.object(forKey:"minimum") as? Int ?? 3 { didSet { dreamPrefs.set(minimum,forKey:"minimum") } }
+    @Published var folder = dreamPrefs.string(forKey:"folder") ?? defaultFolder { didSet { dreamPrefs.set(folder,forKey:"folder") } }
+    @Published var running = false
+    @Published var status = dreamPrefs.string(forKey:"dreamStatus") ?? "还没有整理记录"
+    private var timer: Timer?
+    func start(_ model: PanelModel) {
+        timer = Timer.scheduledTimer(withTimeInterval:60,repeats:true) { [weak self,weak model] _ in
+            if let model { self?.check(model) }
+        }
+        timer?.tolerance = 8
+        check(model)
+    }
+    private func check(_ model: PanelModel) {
+        guard (night || idle) && !running && !model.busy else {return}
+        let now = Date()
+        let inactive = idle ? ([CGEventType.keyDown,.mouseMoved,.leftMouseDown,.rightMouseDown,.scrollWheel,.leftMouseDragged,.flagsChanged].map { CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:$0) }.min() ?? 0) : 0
+        guard let reason = DreamTimer.due(now,night:night,hour:hour,idle:idle,minutes:minutes,inactive:inactive,
+            last:dreamPrefs.object(forKey:"lastDream") as? Date,lastNight:dreamPrefs.object(forKey:"lastNight") as? Date) else {return}
+        if reason == "夜间" { dreamPrefs.set(now,forKey:"lastNight") }
+        run(model,reason:reason)
+    }
+    func run(_ model:PanelModel,reason:String="手动") {
+        guard !running else {return}
+        running = true
+        dreamPrefs.set(Date(),forKey:"lastDream")
+        let threshold = reason == "手动" ? 1 : minimum
+        Mem.run(["dream","auto","--min-sessions",String(threshold)]) { result in
+            self.running = false
+            let message:String
+            if let data = try? result.get(), let r = try? JSONDecoder().decode(AutoReport.self,from:data) {
+                if r.projects == 0 {message = "没有找到 Git 项目，请选择项目的上级目录"}
+                else if r.available == 0 {message = "暂无新增归档，可在记忆页导入会话"}
+                else if r.available < threshold {message = "已有 \(r.available) 份新归档，满 \(threshold) 份后整理"}
+                else if r.processed == 0 {message = r.skipped > 0 ? "部分归档不可读，请检查目录权限" : "请先审核已有的建议"}
+                else { message = "已整理 \(r.processed) 份，新增 \(r.added) 条建议" + (r.skipped > 0 ? "，跳过 \(r.skipped) 项" : "") }
+                if r.added > 0 { model.refresh();model.notice("新增 \(r.added) 条记忆建议，去记忆页查看") }
+            } else {message = "整理未完成，请检查目录或稍后重试"}
+            self.status = Date().formatted(date:.abbreviated,time:.shortened)+" · "+reason+" · "+message
+            dreamPrefs.set(self.status,forKey:"dreamStatus")
+        }
+    }
+}
+
+private struct MempoolSettings: View {
+    @ObservedObject var model: PanelModel
+    @ObservedObject var clock: DreamClock
+    @State var page: Int
+    let navigate: (Int)->Void
+    let accent = Color(red:0.37,green:0.87,blue:0.77)
+    let items = ["开始使用","自动整理","偏好设置"]
+    let symbols = ["sparkles","moon.stars","slider.horizontal.3"]
+    var body: some View {
+        HStack(spacing:0) {
+            VStack(alignment:.leading,spacing:6) {
+                Label("Mempool",systemImage:"brain.head.profile").font(.system(size:16,weight:.bold)).padding(.bottom,22).padding(.leading,8)
+                ForEach(0..<3,id:\.self) { i in
+                    Button {page=i} label:{
+                        HStack(spacing:9) {
+                            Image(systemName:symbols[i]).frame(width:18)
+                            Text(items[i]);Spacer()
+                        }.padding(10).background(page==i ? accent.opacity(0.13) : .clear,in:RoundedRectangle(cornerRadius:9))
+                    }.foregroundStyle(page==i ? accent : Color.secondary).buttonStyle(.plain)
+                }
+                Spacer()
+                Label("自动保存",systemImage:"checkmark.circle").font(.caption).foregroundStyle(.secondary).padding(.leading,8)
+            }.padding(.horizontal,12).padding(.vertical,24).frame(width:162).background(.white.opacity(0.035))
+            Divider()
+            VStack(alignment:.leading,spacing:16) {
+                Text(items[page]).font(.system(size:23,weight:.bold))
+                if page==0 {welcome} else if page==1 {schedule} else {preferences}
+                Spacer(minLength:0)
+            }.padding(24).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        }.frame(width:676,height:540).background(Color(red:0.075,green:0.082,blue:0.095))
+        .tint(accent).toggleStyle(.switch).controlSize(.small).environment(\.colorScheme,.dark)
+    }
+    func group<Content:View>(@ViewBuilder _ content:()->Content)->some View {
+        VStack(alignment:.leading,spacing:13){content()}.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+            .background(.white.opacity(0.048),in:RoundedRectangle(cornerRadius:14))
+            .overlay(RoundedRectangle(cornerRadius:14).stroke(.white.opacity(0.07)))
+    }
+    func hint(_ s:String)->some View {Text(s).font(.system(size:12)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).lineSpacing(3)}
+    func step(_ icon:String,_ title:String,_ info:String)->some View {
+        HStack(alignment:.top,spacing:14) {
+            Image(systemName:icon).font(.system(size:17)).foregroundStyle(accent).frame(width:34,height:34).background(accent.opacity(0.1),in:RoundedRectangle(cornerRadius:10))
+            VStack(alignment:.leading,spacing:5){Text(title).fontWeight(.semibold);hint(info)}
+        }
+    }
+    var welcome:some View {
+        Group {
+            hint("把一次排查里的经验，留给下一次对话。")
+            group {
+                step("folder","选择项目位置","选择存放多个 Git 项目的文件夹。只整理这些项目已导入的本地归档。")
+                folderPicker
+                Divider()
+                step("tray.and.arrow.down","导入一条会话","在胶囊「记忆」页选择 AI，预览后导入。内置全文检索，无需安装 Xerj。")
+                Divider()
+                step("moon.stars","审核后再保存","自动整理会摘录可能有用的原句。在「记忆」页核对证据，选择写入或丢弃。")
+            }
+            HStack { Button("设置自动整理") {page=1}.buttonStyle(.borderedProminent);Button("打开记忆页"){navigate(0)} }
+            hint("和同事分享时，双方打开「协作 → 胶囊直连」。只发你预览、选中并确认的笔记。")
+        }
+    }
+    var folderPicker:some View {
+        HStack {
+            Image(systemName:"folder").foregroundStyle(accent)
+            Text(clock.folder).lineLimit(1).truncationMode(.middle).help(clock.folder)
+            Spacer()
+            Button("选择目录…") {
+                let panel=NSOpenPanel()
+                panel.canChooseFiles=false;panel.canChooseDirectories=true
+                panel.prompt="选择项目上级目录"
+                if panel.runModal() == .OK,let url=panel.url {clock.folder=url.path}
+            }.disabled(clock.running)
+        }
+    }
+    var schedule:some View {
+        Group {
+            hint("仅在胶囊运行时生效。全程本地摘录，不调用模型，不自动批准。")
+            group {
+                folderPicker
+                if !FileManager.default.fileExists(atPath:clock.folder) {Text("请先选择有效的项目目录").foregroundStyle(.orange)}
+                Divider()
+                HStack {Toggle("每晚整理",isOn:$clock.night);Spacer()
+                    Picker("时间",selection:$clock.hour){ForEach(0..<24,id:\.self){Text(String(format:"%02d:00",$0))}}.labelsHidden().frame(width:95)}
+                HStack {Toggle("电脑空闲时整理",isOn:$clock.idle);Spacer()
+                    Picker("空闲时长",selection:$clock.minutes){ForEach([5,15,30,60],id:\.self){Text("\($0) 分钟")}}.labelsHidden().frame(width:95)}
+                HStack {Text("最少新增归档");Spacer()
+                    Picker("份数",selection:$clock.minimum){ForEach([1,3,5,10],id:\.self){Text("\($0) 份")}}.labelsHidden().frame(width:95)}
+                hint("夜间错过可在当天唤醒后补跑。空闲每小时最多检查一次，已整理的归档不会重复投递。")
+            }
+            group {
+                HStack {Label("最近一次",systemImage:"clock").foregroundStyle(accent);Spacer()
+                    if clock.running {ProgressView().controlSize(.small)}
+                    Button(clock.running ? "整理中…" : "立即整理"){clock.run(model)}.disabled(clock.running).help("忽略最低份数，只处理新增归档")}
+                hint(clock.running ? "正在检查新增归档和证据…" : clock.status)
+                if let n=model.data?.dreams?.count,n>0 { Button("查看 \(n) 条待审建议"){navigate(3)} }
+            }
+        }
+    }
+    var preferences:some View {
+        Group {
+            group {
+                Text("胶囊外观").fontWeight(.semibold)
+                Toggle("吸附屏幕顶部中央",isOn:$model.dockTop)
+                Toggle("自由悬浮时竖排",isOn:$model.vertical)
+            }
+            group {
+                Text("会话与记忆").fontWeight(.semibold)
+                Toggle("打开会话时带上记忆",isOn:Binding(get:{model.controls.auto_inject},set:{model.set("auto_inject",$0)}))
+                Toggle("退出会话时自动整理",isOn:Binding(get:{model.controls.auto_pack_on_exit},set:{model.set("auto_pack_on_exit",$0)}))
+                Toggle("打开旧任务时自动补整理",isOn:Binding(get:{model.controls.mcp_lazy_pack},set:{model.set("mcp_lazy_pack",$0)}))
+                hint("这些开关依赖已接入的 Hook 或 MCP。后两项可能调用配置的模型并产生费用，与本地自动整理分开。")
+            }.disabled(model.busy)
+            HStack {Button("交接与导入记录"){navigate(1)};Button("恢复已忽略的会话"){navigate(2)}}
+        }
+    }
+}
+
 private enum Mem {
     static func command(_ args:[String]) -> Process {
         let env = ProcessInfo.processInfo.environment
@@ -404,6 +580,11 @@ private enum Mem {
         } else {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             process.arguments = ["mem"] + args
+        }
+        if args.first == "dream", let path = dreamPrefs.string(forKey:"folder") {
+            var environment = env
+            environment["MEMPOOL_DREAM_WORKSPACE"] = path
+            process.environment = environment
         }
         return process
     }
@@ -468,6 +649,8 @@ private struct MigrationDelivery: Decodable {
     let file, resume, reference, instruction, coverage, archivePath: String?
 }
 private final class PanelModel: ObservableObject {
+    var openSettings: (() -> Void)?
+    @Published var settingsDestination: Int?
     let launched = Date()
     @Published var tab = HUDTab.usage
     @Published var peers: [CollaborationPeer] = []
@@ -1280,7 +1463,6 @@ private struct PanelView: View {
     @Environment(\.accessibilityReduceMotion) private var reducePageMotion
     @State private var grokUsed = ""
     @State private var hoverTab: HUDTab?
-    @State private var settingsOpen = false
     @State private var isPinnedOpen = false
     @State private var trail: [Page] = []
     @State private var query = ""
@@ -1333,10 +1515,10 @@ private struct PanelView: View {
     private var chosenDestination: Project? { routeProjects.first { $0.path == chosenProject } }
     private var holdsOpen: Bool {
         if model.tab == .collaboration && peer != nil { return true }
-        guard model.tab == .memory else { return settingsOpen || model.busy }
+        guard model.tab == .memory else { return model.busy }
         switch page {
         case .preview, .send, .dreams: return true
-        default: return settingsOpen || clearItem != nil || model.busy
+        default: return clearItem != nil || model.busy
         }
     }
 
@@ -1350,7 +1532,13 @@ private struct PanelView: View {
                 if model.tab != .usage { header; hairline }
                 Group {
                     switch model.tab {
-                    case .memory: memoryView
+                    case .memory: memoryView.onReceive(model.$settingsDestination.compactMap { $0 }) { destination in
+                        navigate(.home)
+                        if destination == 1 {navigate(.maintenance)}
+                        if destination == 2 {navigate(.ignored)}
+                        if destination == 3 {navigate(.dreams)}
+                        DispatchQueue.main.async { model.settingsDestination = nil }
+                    }
                     case .collaboration: collaborationView
                     case .usage: usageView.onAppear { model.checkMuse() }
                     case .favorites: linksView
@@ -1446,8 +1634,7 @@ private struct PanelView: View {
                 icon("arrow.clockwise", model.tab == .memory ? "重新扫描本机 AI" : "刷新") {
                     if model.tab == .collaboration { model.refreshPeers() } else if model.tab == .memory || model.tab == .favorites { model.refresh() } else { model.refreshMeter() }
                 }
-                icon("gearshape", "设置") { settingsOpen.toggle() }
-                    .popover(isPresented: $settingsOpen, arrowEdge: .trailing) { settingsView }
+                icon("gearshape", "设置") { model.openSettings?() }
             }
         }.padding(.vertical, 10).frame(width: 48).background(Color.black.opacity(0.14))
     }
@@ -1595,8 +1782,7 @@ private struct PanelView: View {
             icon(isPinnedOpen ? "pin.fill" : "pin",isPinnedOpen ? "取消固定" : "固定展开") {
                 if isPinned { isPinnedOpen.toggle(); model.pinned = isPinnedOpen } else { pin() }
             }
-            icon("gearshape","设置") { settingsOpen.toggle() }
-                .popover(isPresented:$settingsOpen,arrowEdge:.bottom) { settingsView }
+            icon("gearshape","设置") { model.openSettings?() }
             Menu {
                 Button("刷新额度") { model.refreshMeter(); model.checkMuse(force:true) }
                 Divider()
@@ -1875,7 +2061,6 @@ private struct PanelView: View {
     }
 
     private func back() {
-        if settingsOpen { settingsOpen = false; return }
         if searching && model.tab != .usage && !query.isEmpty { query = ""; return }
         if searching { searching = false; return }
         if model.tab == .collaboration && peer != nil {
@@ -1909,7 +2094,6 @@ private struct PanelView: View {
             if model.tab != .favorites { query = "" }
             model.tab = .favorites
         }
-        if settingsOpen { settingsOpen = false }
         if isPinned { NSApp.windows.first { $0 is HUDPanel }?.makeKey() }
         DispatchQueue.main.async { searching = true }
     }
@@ -2426,33 +2610,6 @@ private struct PanelView: View {
         }
     }
 
-    private func preference(_ title: String, isOn: Binding<Bool>) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Toggle(title,isOn:isOn).labelsHidden()
-        }
-    }
-
-    private var settingsView: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            section("胶囊外观")
-            preference("吸附屏幕顶部中央",isOn:$model.dockTop)
-            preference("自由悬浮时竖排",isOn:$model.vertical)
-            hairline
-            section("记忆偏好")
-            preference("打开会话时带上记忆", isOn: Binding(get: { model.controls.auto_inject }, set: { model.set("auto_inject", $0) }))
-            preference("退出会话时自动整理", isOn: Binding(get: { model.controls.auto_pack_on_exit }, set: { model.set("auto_pack_on_exit", $0) }))
-            preference("打开旧任务时自动补整理", isOn: Binding(get: { model.controls.mcp_lazy_pack }, set: { model.set("mcp_lazy_pack", $0) }))
-            hairline
-            Button("交接与导入记录") { settingsOpen = false; model.tab = .memory; navigate(.maintenance) }
-            Button("恢复已忽略的会话") { settingsOpen = false; model.tab = .memory; navigate(.ignored) }
-            if model.busy { ProgressView().controlSize(.mini) }
-        }.font(.system(size: 12,weight:.medium,design:.rounded)).padding(16).frame(width: 260)
-         .toggleStyle(.switch).controlSize(.small).tint(mint).buttonStyle(InteractivePillButtonStyle())
-         .foregroundStyle(textColor).background(ink).environment(\.colorScheme,.dark)
-    }
-
     private var ignoredView: some View {
         scroll {
             let rows = (model.data?.sessions ?? []).filter(\.ignored)
@@ -2956,6 +3113,29 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         return URL(fileURLWithPath: home).appendingPathComponent("hud-position.json")
     }()
 
+    private var preferencesWindow: NSWindow?
+    private let clock = DreamClock()
+    private func settings(_ welcome:Bool = false) {
+        if preferencesWindow == nil {
+            let view = MempoolSettings(model:model,clock:clock,page:welcome ? 0 : 1) { [weak self] destination in
+                guard let self else {return}
+                self.preferencesWindow?.close()
+                self.model.tab = .memory
+                self.showHUD(expanded:true,force:true)
+                self.model.settingsDestination = destination
+                self.model.refresh()
+            }
+            let window = NSWindow(contentViewController:NSHostingController(rootView:view))
+            window.title = "Mempool · 设置"
+            window.styleMask = [.titled,.closable,.miniaturizable]
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width:676,height:540))
+            window.center()
+            preferencesWindow = window
+        }
+        NSApp.activate(ignoringOtherApps:true)
+        preferencesWindow?.makeKeyAndOrderFront(nil)
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         popover.behavior = .transient
@@ -2984,8 +3164,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 }
             }
         }
+        model.openSettings = { [weak self] in self?.settings() }
         model.refreshMeter()
         openHUD()
+        clock.start(model)
+        let firstLaunch = !dreamPrefs.bool(forKey:"welcomeSeen")
+        if firstLaunch || CommandLine.arguments.contains("--settings") {
+            dreamPrefs.set(true,forKey:"welcomeSeen")
+            settings(firstLaunch && !CommandLine.arguments.contains("--settings"))
+        }
         dockObserver = model.$dockTop.combineLatest(model.$vertical).dropFirst().receive(on:RunLoop.main).sink { [weak self] _ in
             guard let self else { return }
             self.showHUD(expanded:self.expanded,force:true)

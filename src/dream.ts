@@ -286,8 +286,67 @@ async function decide(id:string,approve:boolean,reason?:string) {
     return {id,status}
   })
 }
+// Offline extractive review. Separate observations from the human approval cursor.
+async function autoDream(min:number) {
+  if(!Number.isSafeInteger(min)||min<1||min>100)throw Error('新增归档数量应为 1–100')
+  const state=local('dream-auto.json')
+  return locked(state,async()=>{
+    const seen=readJSON<Record<string,string>>(state,{})
+    const cursor=readJSON<Cursor>(cursorFile(),{})
+    const jobs:{repo:Repo,rel:string,stamp:string}[]=[]
+    const root=workspace()
+    let projects=0,skipped=0
+    for(const d of fs.readdirSync(root,{withFileTypes:true})) {
+      if(!d.isDirectory()||d.name.startsWith('.')||d.name.includes('密码仓')||!fs.existsSync(path.join(root,d.name,'.git')))continue
+      try{
+        const repo=dreamRepo(d.name)
+        projects++
+        for(const rel of archives(repo)){
+          const stamp=archiveStamp(rel)
+          if(seen[rel]!==stamp && !(cursor[rel]?.complete&&cursor[rel].stamp===stamp))jobs.push({repo,rel,stamp})
+        }
+      }catch{skipped++}
+    }
+    const stats={projects,available:jobs.length,processed:0,added:0,skipped}
+    if(!projects||jobs.length<min)return stats
+    // Limit each background pass. Do not consume later archives when the queue is full.
+    const capacity=Math.max(0,12-pendingDreams().length)
+    const proposals:unknown[]=[]
+    const batch=jobs.sort((a,b)=>Number(b.stamp.split(':')[1])-Number(a.stamp.split(':')[1])).slice(0,24)
+    for(const {repo,rel,stamp} of batch){
+      if(proposals.length>=capacity)break
+      try {
+        const lines=archiveLines(rel)
+        const covered=priorRanges(cursor[rel],stamp,lines)
+        let best=-1,score=0
+        for(let i=0;i<lines.length;i++){
+          const line=lines[i]
+          if(line.length<12||line.length>600||/[?？]|待确认|猜测|可能|假如|疑似|尚未验证|未证实|示例|假设|请帮我|probably|maybe/i.test(line))continue
+          if(!/禁止|不得|必须|根因|已修复|已验证|root cause|must not|confirmed/i.test(line))continue
+          const rank=signalScore(line)
+          if(rank<4||rank<=score||covered.some(([a,b])=>a<=i+1&&i+1<=b))continue
+          score=rank;best=i
+        }
+        if(archiveStamp(rel)!==stamp){stats.skipped++;continue}
+        if(best>=0) {
+          const body=redact(lines[best].trim())
+          const rule=/禁止|不得|必须|must not/i.test(body)
+          proposals.push({repo:repo.root,action:'ADD_RULE',title:body.replace(/^(用户|助手)[：:]\s*/,'').slice(0,58)||'归档摘录',
+            body,confidence:0.5,memory_type:rule?'rule':'episode',
+            reason:'本机自动摘录，尚未验证。请对照原文确认适用范围。',evidence:[{archive_ref:rel+':L'+(best+1)+'-L'+(best+1)}]})
+        }
+        seen[rel]=stamp;stats.processed++
+      }catch{stats.skipped++}
+    }
+    if(proposals.length)stats.added=(await stage(proposals)).added.length
+    if(stats.processed)save(state,seen)
+    return stats
+  })
+}
+
 export async function dream(args:string[],opts:{repo?:string,file?:string,all?:boolean,reason?:string,'min-sessions'?:string}) {
   const [op,id]=args
+  if(op==='auto')return autoDream(Number(opts['min-sessions']??3))
   if(op==='list')return drafts()
   if(op==='approve'||op==='reject')return decide(id,op==='approve',opts.reason)
   if(op==='stage') {

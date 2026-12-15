@@ -18,6 +18,7 @@ mem migrate-session --session <路径> --to <AI> [--repo <项目>] [--scope home
 mem import-session --target <AI> --repo <项目> --session <路径> [--scope home|project]
 mem import-sessions --client <id> --session <path>... [--target-client <id> --target-repo <path>]
 mem export [--out <path>] [--repo <path>]
+mem dream auto [--min-sessions <N>]
 mem dream prepare [--repo <path> | --all] | stage --file <proposals.json> | list | approve <id> | reject <id> [--reason <text>] | run [--min-sessions <n>]
 mem a2a accept --target-repo <目录> --target-client <应用> （从标准输入接收已确认的上下文）
 mem a2a preview | simulate --card <编号>... （试问从标准输入读取）
@@ -86,7 +87,7 @@ async function run() {
   if(cmd==='panel-muse') return JSON.stringify({...await (await import('./muse-quota.js')).museQuota(),grok_state:(await import('./external-meter.js')).grokDesktop()})
   if(cmd==='panel-activity') return JSON.stringify(await (await import('./usage.js')).usage())
   if(cmd==='dream') {
-    const marker=['run','prepare'].includes(positionals[0])?local('activity','dream-'+process.pid):undefined
+    const marker=['run','prepare','auto'].includes(positionals[0])?local('activity','dream-'+process.pid):undefined
     if(marker) create(marker,'')
     try {return JSON.stringify(await (await import('./dream.js')).dream(positionals,values),null,2)}
     finally {if(marker) fs.unlinkSync(marker)}

@@ -13,7 +13,7 @@
 适用 macOS 15+，需要 Git、Node.js 20+（推荐 24）、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。Node.js 可从 [官网下载](https://nodejs.org/)。
 
 ```bash
-git clone -q --depth 1 --branch v0.1.0 https://github.com/1559058283/agent-mempool.git "$HOME/agent-mempool-community" && bash "$HOME/agent-mempool-community/install.sh"
+git clone -q --depth 1 --branch v0.2.0 https://github.com/1559058283/agent-mempool.git "$HOME/agent-mempool-community" && bash "$HOME/agent-mempool-community/install.sh"
 ```
 
 安装器通过 npm 安装锁定依赖，在本机编译 Swift，首次运行可能要几分钟。无需 GitHub 账号、机器人账号或模型密钥。启动后看屏幕边缘的黑色胶囊，或点菜单栏的大脑图标。再次打开用 Finder → 个人主目录 → 应用程序 → **Mempool Community**。不会自动设置开机启动。
@@ -29,6 +29,21 @@ git clone -q --depth 1 --branch v0.1.0 https://github.com/1559058283/agent-mempo
 | 交给别的 AI | 选择会话和目标。部分客户端支持原生会话，其他目标使用上下文包。长会话可能只载入最近内容 |
 | 收藏常用地址 | 「常用」手动从会话找链接，确认后收录。点击用默认浏览器打开 |
 | 接收同事分享 | 打开「协作 → 胶囊直连」。也可用「从剪贴板接收」预览完整摘录 |
+
+## 自动整理 · Dreaming
+
+打开胶囊上的齿轮。首次启动会显示「开始使用」，按顺序选择项目上级目录、在「记忆」导入会话，再回到「自动整理」。
+
+| 选项 | 工作方式 |
+| --- | --- |
+| 每晚整理 | 按本机时间，默认 03:00。睡眠期间不会唤醒电脑，当天恢复运行后补查一次 |
+| 电脑空闲时整理 | 默认连续 30 分钟没有键鼠操作，空闲期间每小时最多检查一次 |
+| 最少新增归档 | 默认 3 份，两个触发条件共用处理记录。「立即整理」可从 1 份开始 |
+| 最近一次 | 显示运行时间、触发方式、处理数量或未处理原因。待审建议可直接打开 |
+
+新安装默认关闭两个定时开关。设置自动保存，退出胶囊后暂停。仅检查所选目录的直接子 Git 项目和已导入的本地归档，首次运行会包含既有归档。每次最多处理 24 份，每份最多保留一条高信号原句，待审满 12 条后暂停。通过后才写入项目笔记。
+
+本地摘录不调用模型，不依赖 Xerj。建议是附带行号的历史原话，可能过时。请核对证据后决定是否保留。手动 CLI 可运行 `mem dream auto --min-sessions 1`，项目上级目录可通过环境变量 `MEMPOOL_DREAM_WORKSPACE` 指定。原有 `dream run` 和独立的会话总结开关可能调用配置的模型，与本功能分开。
 
 ## 两台 Mac 直接分享笔记
 
