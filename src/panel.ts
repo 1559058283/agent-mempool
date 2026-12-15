@@ -1,0 +1,173 @@
+import {scheduleXerj} from './xerj-sync.js'
+import os from 'node:os'
+import {ignoredSessions,sessionKey} from './session-selection.js'
+import fs from 'node:fs'
+import path from 'node:path'
+import {parseDocument} from 'yaml'
+import {sessionContent,sessionSources} from './session-sources.js'
+import {archivePaths,archiveVersion} from './session-archive.js'
+import {discoverAgents} from './discover-agents.js'
+import {importHistory,indexedTitles,savedMemories} from './import-library.js'
+import {pendingInjection} from './inject.js'
+import {control} from './control.js'
+import {localSettings,home,local,locked,readProgress,redactLocal,replace,workingRepo,type Repo} from './store.js'
+import {knowledgePaths} from './recall.js'
+
+function files(dir:string) {
+  return fs.existsSync(dir)?fs.readdirSync(dir,{withFileTypes:true}).filter(e=>!e.name.startsWith('.')):[]
+}
+type PanelSession={
+  client:string,title:string,ignored:boolean,session_id:string|null,can_pack:boolean,
+  repo:string|null,cwd:string|null,root:string|null,file:string,size_mb:number,mtime:string,
+  state?:string,preview?:string,archived?:boolean,archive_path?:string
+}
+export async function panelData(filter?:string,all=false,showIgnored=false,library=false) {
+  const settings=localSettings()
+  const whitelist=settings.repo_whitelist
+  if(whitelist!==undefined && (!Array.isArray(whitelist)||whitelist.some(x=>typeof x!=='string'))) throw Error('repo_whitelist 须为字符串列表')
+  const ignored=ignoredSessions()
+  const clean=redactLocal
+  const titles=indexedTitles()
+  const byCwd=new Map<string,Repo|undefined>()
+  const found=new Map<string,Repo>()
+  const selected=filter===undefined?undefined:workingRepo(path.resolve(filter))
+  if(filter!==undefined && !selected) throw Error('--repo 须指向本地 Git 仓库')
+  if(selected) found.set(selected.root,selected)
+  const candidates=sessionSources(all)
+  const sessions:PanelSession[]=[]
+  const agents=(['codex','claude','antigravity','opencode','vanish'] as const).map(client=>({client,state:'idle',active:0,discovered:0}))
+  const newCounts=new Map<string,number>()
+  const observed=new Map<string,number>()
+  const now=Date.now()
+  for(const candidate of candidates) {
+    const {client,file,mtime,size}=candidate
+    let hidden:boolean
+    try {hidden=ignored.has(sessionKey(file))} catch {continue}
+    if(hidden && !showIgnored) continue
+    let meta
+    try {meta=sessionContent(candidate,true)} catch {continue}
+    if(!meta) continue
+    const first=meta.turns.find(t=>t.role==='user')
+    if(!first && !meta.turns.length && (library || !candidate.title)) continue
+    const cwd=typeof meta.cwd==='string' && path.isAbsolute(meta.cwd) ? meta.cwd : null
+    if(!all && !cwd) continue
+    if(cwd && !byCwd.has(cwd)) byCwd.set(cwd,workingRepo(cwd))
+    const r=cwd?byCwd.get(cwd):undefined
+    if(selected && r?.root!==selected.root) continue
+    const archived=all && archiveVersion(candidate,r)
+    if(!hidden && !archived && meta.turns.length) newCounts.set(client,(newCounts.get(client) ?? 0)+1)
+    if(!library && all && (observed.get(client) ?? 0)>=30) continue
+    if(!library && !candidate.generic && !hidden && whitelist?.length && (!r || !whitelist.includes(r.name) && !whitelist.includes(r.root) ||
+        !meta.turns.some(turn=>turn.role==='assistant') && (first?.text.trim().length ?? 0)<24)) continue
+    if(r && !hidden) found.set(r.root,r)
+    const group=library?client+':'+(hidden?'ignored':archived?'saved':'new'):client
+    if(library && (observed.get(group) ?? 0)>=100) continue
+    const age=now-mtime
+    const state=age<300000?'active':age<7200000?'recent':'idle'
+    const agent=agents.find(a=>a.client===client)
+    if(agent) {
+      agent.discovered++
+      if(state==='active' && !hidden) agent.active++
+      if(!hidden && (agent.state==='idle'||state==='active')) agent.state=state
+    }
+    observed.set(group,(observed.get(group) ?? 0)+1)
+    const indexed=meta.id?titles.get(meta.id):undefined
+    const row={client,title:clean(indexed || candidate.title || first?.text || path.basename(file)).replace(/\s+/g,' ').slice(0,100),
+      ignored:hidden,session_id:meta.id ?? null,
+      can_pack:!hidden && Boolean(r && cwd && first && meta.turns.some(turn=>turn.role==='assistant') && ['codex','claude'].includes(client)),
+      repo:r?.name ?? null,cwd,root:r?.root ?? null,file,size_mb:Math.round(size/1048576*100)/100,mtime:new Date(mtime).toISOString()}
+    sessions.push(all?{...row,state,preview:clean(first?.text ?? '').replace(/\s+/g,' ').slice(0,200),archived,...(library&&archived?{archive_path:path.relative(home,archivePaths(candidate,r).output)}:{})}:row)
+    if(!all && sessions.length===30) break
+  }
+  let destinations:Repo[]=[]
+  if(library) {
+    const workspace=process.env.MEMPOOL_WORKSPACE || path.join(os.homedir(),'Projects')
+    const configured=settings.repo_whitelist as string[]|undefined
+    const preferred=configured ?? []
+    const localRepos=(preferred.length?preferred.map(item=>path.resolve(workspace,item)):
+      files(workspace).filter(entry=>entry.isDirectory()).map(entry=>path.join(workspace,entry.name)))
+      .flatMap(dir=>{
+        const r=workingRepo(dir)
+        return r && r.root===dir?[r]:[]
+      })
+    const matched=[...found.values()].filter(r=>!preferred.length||preferred.includes(r.name)||preferred.includes(r.root))
+    const seen=new Set<string>()
+    destinations=(localRepos.length||matched.length?[...localRepos,...matched]:[...found.values()])
+      .filter(r=>{
+        if(seen.has(r.id)) return false
+        seen.add(r.id)
+        return true
+      })
+    for(const r of destinations) found.set(r.root,r)
+  }
+  const repos=[...found.values()].map(r=>{
+    const prev=process.cwd()
+    process.chdir(r.root)
+    try {
+      const topics=[r.id,r.fullId].flatMap(id=>{
+        const parts=['active',r.name,id]
+        return files(local(...parts)).filter(e=>e.isDirectory()&&e.name.startsWith('topics-')).flatMap(e=>{
+          const file=local(...parts,e.name,'topics.md')
+          if(!fs.existsSync(file)) return []
+          return [{path:path.relative(home,file),summary:clean(readProgress(file).body).slice(0,2000),time:fs.statSync(file).mtimeMs}]
+        })
+      }).sort((a,b)=>b.time-a.time).map(({path,summary})=>({path,summary}))
+      const cards=knowledgePaths(r).flatMap(parts=>{
+        const dir=[...parts,'changes']
+        return files(local(...dir)).filter(e=>e.isFile()&&e.name.endsWith('.md')).flatMap(e=>{
+          try {
+            const file=local(...dir,e.name)
+            const {meta}=readProgress(file)
+            if(!['active','deprecated','superseded'].includes(meta.status)) return []
+            return [{path:path.relative(home,file),title:clean(String(meta.title || e.name)),status:meta.status as string}]
+          } catch {return []}
+        })
+      })
+      return {path:r.root,name:r.name,topics,cards}
+    } finally {process.chdir(prev)}
+  })
+  const bookmarks=all?(await import('./bookmarks.js')).bookmarks():[]
+  const apps=all?(await discoverAgents(candidates.map(candidate=>candidate.client),destinations.map(r=>r.root))).map(app=>{
+      const rows=sessions.filter(session=>session.client===app.client)
+      const count=newCounts.get(app.client) ?? 0
+      return {...app,count,section:app.kind==='heuristic'?'candidate':count?'available':'other',
+        active:rows.filter(row=>!row.ignored&&row.state==='active').length}
+    }):[]
+  const libraryData=library?{
+    dreams:(await import('./dream.js')).pendingDreams(),
+    history:importHistory(),
+    saved:savedMemories(),
+    destinations:destinations.map(r=>({path:r.root,name:r.name})),
+    pending:[...new Map([...found.values()].map(r=>[r.id,r])).values()].flatMap(r=>{
+      try {
+        const pending=pendingInjection(r)
+        return pending.map(item=>({path:r.root,project:r.name,...item}))
+      } catch {return []}
+    })
+  }:{}
+  return {...libraryData,control:control(settings),sessions:all?sessions:sessions.slice(0,30),repos,...(all?{agents,apps,bookmarks,...await (await import('./usage.js')).usage(undefined,Date.now(),candidates)}:{})}
+}
+
+export function cardFile(relative:string|undefined) {
+  const parts=relative?.split('/') ?? []
+  if(![4,5].includes(parts.length) || parts[0]!=='projects'||parts.at(-2)!=='changes'||!parts.at(-1)?.endsWith('.md')||
+    parts.some(part=>!part || part.startsWith('.'))) throw Error('无效的温池卡片路径或状态')
+  const file=local(...parts)
+  if(!fs.lstatSync(file).isFile()) throw Error('卡片须为普通文件')
+  return file
+}
+
+export async function cardStatus(relative:string|undefined,status:string|undefined) {
+  if(!['active','deprecated'].includes(status ?? '')) throw Error('无效卡片状态')
+  const file=cardFile(relative)
+  return locked(file,()=>{
+    const {front,body}=readProgress(file)
+    if(!front) throw Error('卡片缺少 YAML 元数据')
+    const doc=parseDocument(front.split(/\r?\n/).slice(1,-2).join('\n'))
+    if(doc.errors.length || !['active','deprecated','superseded'].includes(String(doc.get('status')))) throw Error('无效卡片状态')
+    doc.set('status',status)
+    replace(file,'---\n'+String(doc)+'---\n'+body)
+    scheduleXerj('projects')
+    return JSON.stringify({path:relative,status})
+  })
+}
