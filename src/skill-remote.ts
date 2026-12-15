@@ -22,6 +22,13 @@ export function unpack(pack:Pack,name:string,root:string){
   }
 }
 
+// Only public GitHub downloads. Respect explicit environment settings and never change global Git.
+export function localProxy(settings:string){
+  const port=Number(settings.match(/^\s*HTTPSPort : (\d+)\s*$/m)?.[1])
+  return /^\s*HTTPSEnable : 1\s*$/m.test(settings)&&/^\s*HTTPSProxy : 127\.0\.0\.1\s*$/m.test(settings)&&port>0&&port<=65535
+    ? ['--proxy','http://127.0.0.1:'+port] : []
+}
+
 export function download(file:string,sha:string,ref='main'){
   const repo='1559058283/agent-mempool'
   const endpoint='repos/'+repo+'/contents/'+file+'?ref='+ref
@@ -32,6 +39,12 @@ export function download(file:string,sha:string,ref='main'){
     ['/usr/bin/curl',['-qfsS','--proto','=https','--connect-timeout','4','--max-time','15','-H',accept,
       'https://api.github.com/'+endpoint]]
   ]
+  if(process.platform==='darwin'&&!Object.keys(process.env).some(k=>/^(https|all|no)_proxy$/i.test(k))){
+    try{
+      const proxy=localProxy(execFileSync('/usr/sbin/scutil',['--proxy'],{encoding:'utf8',timeout:1500,stdio:['ignore','pipe','ignore']}))
+      if(proxy.length)calls.unshift(['/usr/bin/curl',['-qfsS',...proxy,...calls[0][1].slice(1)]])
+    }catch{}
+  }
   for(const bin of ['/opt/homebrew/bin/gh','/usr/local/bin/gh']){
     if(fs.existsSync(bin))calls.push([bin,['api','--hostname','github.com','-H',accept,endpoint]])
   }

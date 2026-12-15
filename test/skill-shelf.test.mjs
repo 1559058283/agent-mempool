@@ -133,3 +133,11 @@ syncBuiltinESMExports()`)
   assert.ok(!fs.existsSync(path.join(home,'calls')))
   for(const name of ['demo','next'])assert.ok(fs.existsSync(path.join(home,'.codex/skills',name,'SKILL.md')))
 })
+
+test('仅使用已启用的 Mac 回环 HTTPS 代理',async()=>{
+  const {localProxy}=await import('../dist/skill-remote.js')
+  const value='  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n  HTTPSPort : 7890\n'
+  assert.deepEqual(localProxy(value),['--proxy','http://127.0.0.1:7890'])
+  for(const invalid of [value.replace('127.0.0.1','example.invalid'),value.replace('7890','99999'),value.replace('Enable : 1','Enable : 0')])
+    assert.deepEqual(localProxy(invalid),[])
+})
