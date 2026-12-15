@@ -1,4 +1,6 @@
 import AppKit
+import Observation
+import QuartzCore
 import SwiftUI
 import Combine
 import CryptoKit
@@ -131,12 +133,24 @@ private struct WalletSample: Decodable, Equatable {
     let at: Date
     let total: Double
     var amount: String { "¥" + total.formatted(.number.precision(.fractionLength(2))) }
-    var stale: Bool { Date().timeIntervalSince(at) > 600 }
+    func isStale(at now: Date) -> Bool { now.timeIntervalSince(at) > 600 }
+}
+
+private struct WalletReading: Equatable {
+    let latest: WalletSample?
+    let hourly: [Double]
 
     private struct History: Decodable { let samples: [WalletSample] }
-    static func hourly(_ data: Data?, now: Date = Date()) -> [Double] {
+    init(_ data: Data?, now: Date = Date()) {
         guard let data, data.count <= 65536,
-              let history = try? JSONDecoder().decode(History.self, from: data) else { return [] }
+              let history = try? JSONDecoder().decode(History.self, from: data) else {
+            latest = nil
+            hourly = []
+            return
+        }
+        if let last = history.samples.last, last.total.isFinite, last.total >= 0, last.at <= now {
+            latest = last
+        } else { latest = nil }
         var result = Array(repeating: 0.0, count: 24)
         let calendar = Calendar.current
         for (a,b) in zip(history.samples,history.samples.dropFirst()) {
@@ -144,14 +158,7 @@ private struct WalletSample: Decodable, Equatable {
                   calendar.isDate(a.at,inSameDayAs:now), a.total > b.total, b.total >= 0 else { continue }
             result[calendar.component(.hour,from:b.at)] += a.total - b.total
         }
-        return result
-    }
-
-    static func latest(_ data: Data?, now: Date = Date()) -> Self? {
-        guard let data, data.count <= 65536,
-              let last = (try? JSONDecoder().decode(History.self, from: data))?.samples.last,
-              last.total.isFinite, last.total >= 0, last.at <= now else { return nil }
-        return last
+        hourly = result
     }
 }
 
@@ -212,6 +219,23 @@ private struct UsageTotal: Decodable {
     let total_tokens: Int
     let estimated_usd: Double?
 }
+private struct MeterDecoder {
+    private var previous: Data?
+    private let decoder = JSONDecoder()
+
+    mutating func changedReading(_ line: Data) -> Meter? {
+        guard line != previous, let value = try? decoder.decode(Meter.self, from: line) else { return nil }
+        previous = line
+        return value
+    }
+}
+
+// Track live values separately so a running task doesn't invalidate unrelated tabs.
+@Observable private final class LiveReadings {
+    var meter: Meter?
+    var wallet = WalletReading(nil)
+}
+
 private struct Transfer: Equatable {
     let id = UUID()
     let from, to, project: String
@@ -671,8 +695,17 @@ private enum Mem {
     }
 
     static func run(_ args: [String], cwd: String? = nil, input: String? = nil, completion: @escaping (Result<Data, Error>) -> Void) {
+        execute(args, cwd: cwd, input: input, transform: { $0 }, completion: completion)
+    }
+
+    static func load<T: Decodable>(_ args: [String], as type: T.Type, completion: @escaping (Result<T, Error>) -> Void) {
+        execute(args, transform: { try JSONDecoder().decode(type, from: $0) }, completion: completion)
+    }
+
+    private static func execute<T>(_ args: [String], cwd: String? = nil, input: String? = nil,
+                                   transform: @escaping (Data) throws -> T, completion: @escaping (Result<T, Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result<Data, Error> {
+            let result = Result<T, Error> {
                 let process = command(args)
                 if let cwd { process.currentDirectoryURL = URL(fileURLWithPath: cwd) }
                 let output = Pipe()
@@ -699,7 +732,7 @@ private enum Mem {
                     throw NSError(domain: "Agent Mempool", code: Int(process.terminationStatus),
                                   userInfo: [NSLocalizedDescriptionKey: message])
                 }
-                return data
+                return try transform(data)
             }
             DispatchQueue.main.async { completion(result) }
         }
@@ -875,9 +908,9 @@ private final class PanelModel: ObservableObject {
     func refreshColleagues() {
         friendVersion += 1
         let v=friendVersion
-        Mem.run(["colleague","list"]) { [weak self] result in
+        Mem.load(["colleague","list"], as: [Colleague].self) { [weak self] result in
             guard let self, v==self.friendVersion else {return}
-            guard let rows=try? JSONDecoder().decode([Colleague].self,from:result.get()) else {
+            guard let rows = try? result.get() else {
                 self.pairState="无法读取长期授权，请检查协作插件。"; return
             }
             self.colleagues=rows
@@ -951,10 +984,10 @@ private final class PanelModel: ObservableObject {
         refreshColleagues()
         peerVersion += 1
         let version = peerVersion
-        Mem.run(["a2a","panel"]) { [weak self] result in
+        Mem.load(["a2a","panel"], as: [CollaborationPeer].self) { [weak self] result in
             guard let self, version == self.peerVersion else { return }
             do {
-                self.peers = try JSONDecoder().decode([CollaborationPeer].self,from:result.get())
+                self.peers = try result.get()
                 self.peerError = false
             } catch { self.peerError = true; self.peers = [] }
         }
@@ -970,8 +1003,8 @@ private final class PanelModel: ObservableObject {
         guard !checkingMuse, force || Date().timeIntervalSince(checkedMuseAt) >= 300 else { return }
         checkedMuseAt = Date()
         checkingMuse = true
-        Mem.run(["panel-muse"]) { result in
-            self.muse = try? JSONDecoder().decode(MuseReading.self, from: result.get())
+        Mem.load(["panel-muse"], as: MuseReading.self) { result in
+            self.muse = try? result.get()
             self.checkingMuse = false
         }
     }
@@ -1002,8 +1035,11 @@ private final class PanelModel: ObservableObject {
     }
     private let preferences: UserDefaults
     @Published private(set) var visibleProviders: [String]
-    @Published var wallet: WalletSample?
-    @Published private(set) var walletHourly:[Double] = []
+    private let walletQueue = DispatchQueue(label: "mempool.wallet", qos: .utility)
+    private let readings = LiveReadings()
+    var meter: Meter? { readings.meter }
+    var wallet: WalletSample? { readings.wallet.latest }
+    var walletHourly: [Double] { readings.wallet.hourly }
     @Published var clicks: [String:Int]
     func openBookmark(_ link: Bookmark) {
         guard let url = URL(string: link.url), ["https","http"].contains(url.scheme?.lowercased() ?? ""),
@@ -1089,15 +1125,7 @@ private final class PanelModel: ObservableObject {
     }
     @Published var readThrough:Double = 0
     var taskRows:[CompactMeter.Row] { meter?.compact?.rows(after:readThrough) ?? [] }
-    var sideLayout:Bool { tab == .usage && (edge == .left || edge == .right) }
     @Published var showsQuotaDetail = false
-    var panelSize: NSSize {
-        guard tab == .usage else { return expandedHUDSize }
-        let rows = min(3,taskRows.count)
-        let extra:CGFloat = (rows > 0 ? CGFloat(rows)*56 + 42 : 0) + CGFloat(min(5,shownExtras.count))*36
-        return NSSize(width:sideLayout ? 436 : 425,
-                      height:min(580,(sideLayout ? 226 : 248) + extra + (visibleProviders.count>3 ? 166 : 0) + (showsQuotaDetail ? 144 : 0)))
-    }
     func quota(for provider: String) -> QuotaSnapshot? {
         if provider == "grok", let sample = grokSample, Date().timeIntervalSince1970*1000-sample.observed_at < 3600000 { return sample }
         if provider == "muse", let sample = muse?.snapshot {
@@ -1135,14 +1163,13 @@ private final class PanelModel: ObservableObject {
     var finishSize: CGSize { CGSize(width:580,height:otherFinishes>0 ? 112 : 86) }
     private var finishWork: DispatchWorkItem?
     private var notified = Set<String>()
-    @Published var meter: Meter? {
-        didSet {
-            let arrivals = (meter?.compact?.ends ?? []).filter {
-                $0.at > launched.timeIntervalSince1970 * 1000 && notified.insert("\($0.client)-\($0.thread ?? "")-\($0.start)").inserted
-            }
-            if let latest = arrivals.max(by:{$0.at < $1.at}), showFinishes && !expanded && !pinned && !confirming {
-                presentFinish(latest,count:arrivals.count)
-            }
+    private func applyMeter(_ value: Meter) {
+        readings.meter = value
+        let arrivals = (value.compact?.ends ?? []).filter {
+            $0.at > launched.timeIntervalSince1970 * 1000 && notified.insert("\($0.client)-\($0.thread ?? "")-\($0.start)").inserted
+        }
+        if let latest = arrivals.max(by:{$0.at < $1.at}), showFinishes && !expanded && !pinned && !confirming {
+            presentFinish(latest,count:arrivals.count)
         }
     }
     func previewFinish() {
@@ -1222,11 +1249,14 @@ private final class PanelModel: ObservableObject {
     private var meterWorker: Process?
     private var requests: FileHandle?
     func refreshMeter() {
-        let history = UserDefaults(suiteName: "com.codexpacer.app")?.data(forKey: "deepseekBalanceHistory")
-        let hourly = WalletSample.hourly(history)
-        if hourly != walletHourly { walletHourly = hourly }
-        let sample = WalletSample.latest(history)
-        if sample != wallet { wallet = sample }
+        walletQueue.async { [weak self] in
+            let history = UserDefaults(suiteName: "com.codexpacer.app")?.data(forKey: "deepseekBalanceHistory")
+            let reading = WalletReading(history)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.readings.wallet != reading else { return }
+                self.readings.wallet = reading
+            }
+        }
         guard !checking else { return }
         if meterWorker?.isRunning != true {
             let process = Mem.command(["panel-activity","--stdio"])
@@ -1240,17 +1270,18 @@ private final class PanelModel: ObservableObject {
             DispatchQueue.global(qos:.utility).async { [weak self] in
                 // stdio is a stream: replies can arrive split across reads.
                 var buffer = Data()
+                var decoder = MeterDecoder()
                 while true {
                     let chunk = output.fileHandleForReading.availableData
                     if chunk.isEmpty { break }
                     buffer.append(chunk)
                     while let end = buffer.firstIndex(of:10) {
-                        let value = try? JSONDecoder().decode(Meter.self,from:buffer[..<end])
+                        let value = decoder.changedReading(buffer[..<end])
                         buffer.removeSubrange(...end)
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.meterWorker === process else { return }
                             self.checking = false
-                            if let value { self.meter = value }
+                            if let value { self.applyMeter(value) }
                         }
                     }
                 }
@@ -1268,24 +1299,22 @@ private final class PanelModel: ObservableObject {
         loading = true
         refreshPeers()
         if data == nil {
-            Mem.run(["discover-agents"]) { [weak self] result in
-                if let bytes = try? result.get(), let apps = try? JSONDecoder().decode([AgentApp].self, from: bytes) {
-                    self?.detected = apps
-                }
+            Mem.load(["discover-agents"], as: [AgentApp].self) { [weak self] result in
+                if let apps = try? result.get() { self?.detected = apps }
             }
         }
-        Mem.run(["panel-data", "--all-agents", "--show-ignored", "--library"]) { [weak self] result in
+        Mem.load(["panel-data", "--all-agents", "--show-ignored", "--library"], as: PanelData.self) { [weak self] result in
             guard let self else { return }
             self.loading = false
             do {
-                let decoded = try JSONDecoder().decode(PanelData.self, from: result.get())
+                let decoded = try result.get()
                 self.data = decoded
                 // A slow library scan can finish after a newer live flow update.
                 if self.meter == nil {
-                    self.meter = Meter(compact:decoded.compact, routes:decoded.routes,
+                    self.applyMeter(Meter(compact:decoded.compact, routes:decoded.routes,
                                        antigravity_quota:decoded.antigravity_quota, claude_quota:decoded.claude_quota,
                                        codex_quota:decoded.codex_quota, today_usage:decoded.today_usage,
-                                       active_progress:decoded.active_progress)
+                                       active_progress:decoded.active_progress))
                 }
                 if !self.busy { self.controls = decoded.control }
             } catch {
@@ -1689,9 +1718,9 @@ private extension QuotaSnapshot.Window {
     var detail: String {
         label + "剩余 " + percent + (resets_at.map { " · " + Date(timeIntervalSince1970: $0).formatted() + " 重置" } ?? "")
     }
-    var countdown: String? {
+    func countdown(at now: Date) -> String? {
         resets_at.map {
-            let minutes = max(0, Int(ceil(($0 - Date().timeIntervalSince1970) / 60)))
+            let minutes = max(0, Int(ceil(($0 - now.timeIntervalSince1970) / 60)))
             if minutes >= 1440 { return "\(minutes / 1440)天 \(minutes % 1440 / 60)小时" }
             if minutes >= 60 { return "\(minutes / 60)小时 \(minutes % 60)分" }
             return "\(minutes)分钟"
@@ -1778,6 +1807,7 @@ private struct DeepSeekDialFace: View {
 private struct ProviderDial: View {
     let id: String
     let snapshot: QuotaSnapshot?
+    let now: Date
     var body: some View {
         let windows = (snapshot?.windows ?? []).sorted { $0.minutes < $1.minutes }
         ZStack {
@@ -1799,7 +1829,7 @@ private struct ProviderDial: View {
                 Circle().strokeBorder(hudContrast.opacity(0.13), lineWidth: 1.5)
                 ProviderMark(id: id, size: 24).foregroundStyle(muted)
             }
-        }.frame(width: 104, height: 104)
+        }
     }
 
     private func pressing(_ window: QuotaSnapshot.Window) -> Bool {
@@ -1816,7 +1846,7 @@ private struct ProviderDial: View {
                     .foregroundStyle(pressing(window) ? amber : textColor)
                 Text("%").font(.system(size: 9, weight: .semibold)).foregroundStyle(muted)
             }
-            if let countdown = window.countdown { Text(countdown).font(.system(size: 9,weight:.medium)).foregroundStyle(hudContrast.opacity(0.5)).frame(height:11).lineLimit(1).minimumScaleFactor(0.8) }
+            if let countdown = window.countdown(at: now) { Text(countdown).font(.system(size: 9,weight:.medium)).foregroundStyle(hudContrast.opacity(0.5)).frame(height:11).lineLimit(1).minimumScaleFactor(0.8) }
         }.monospacedDigit()
     }
 
@@ -1861,7 +1891,6 @@ private struct PanelView: View {
     @State private var reviewingLinks = false
     @State private var taskPage = 0
     @State private var taskDirection: CGFloat = 1
-    @State private var railHover = false
     @Environment(\.accessibilityReduceMotion) private var reducePageMotion
     @State private var grokUsed = ""
     @State private var hoverTab: HUDTab?
@@ -1929,12 +1958,11 @@ private struct PanelView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if !model.sideLayout {
-                sidebar
-                Rectangle().fill(rule).frame(width: 0.5)
-            } else if model.edge == .left { sideRail }
+            sidebar
+            Rectangle().fill(rule).frame(width: 0.5)
             VStack(spacing: 0) {
-                if model.tab != .usage { header; hairline }
+                header
+                hairline
                 Group {
                     switch model.tab {
                     case .memory: memoryView.onReceive(model.$settingsDestination.compactMap { $0 }) { destination in
@@ -1948,14 +1976,13 @@ private struct PanelView: View {
                     case .usage: usageView.onAppear { model.checkMuse() }
                     case .favorites: linksView
                     }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                if model.tab != .usage { footer }
+                }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                footer
             }
-            if model.sideLayout && model.edge == .right { sideRail }
         }
         .buttonStyle(InteractivePillButtonStyle())
-        .background(model.tab == .usage ? surface : islandBase)
-        .frame(width: model.panelSize.width, height: model.panelSize.height)
+        .background(islandBase)
+        .frame(width: expandedHUDSize.width, height: expandedHUDSize.height)
         .font(.system(size: 13, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(textColor)
         .overlay(alignment: .top) {
             if let message = model.feedback {
@@ -1989,27 +2016,6 @@ private struct PanelView: View {
         }
     }
 
-    private var sideRail: some View {
-        TimelineView(.periodic(from:model.launched,by:6)) { tick in
-            DockStrip(model:model,date:tick.date,open:true)
-        }.frame(width:32).frame(maxHeight:.infinity)
-        .overlay { WindowGrip().allowsHitTesting(isPinned) }
-        .overlay {
-            if railHover {
-                VStack(spacing:3) {
-                    ForEach(HUDTab.visible,id:\.self) { tab in
-                        Button {
-                            searching = false; query = ""; railHover = false; model.tab = tab
-                        } label: {
-                            Image(systemName:tab.symbol).font(.system(size:13)).foregroundStyle(model.tab == tab ? mint : muted)
-                                .frame(width:28,height:26).contentShape(Rectangle())
-                        }.help(tab.rawValue).accessibilityLabel(tab.rawValue)
-                    }
-                }.background(surface,in:Capsule())
-            }
-        }.contentShape(Rectangle()).onHover { railHover = $0 }
-    }
-
     private var sidebar: some View {
         VStack(spacing: 6) {
             ForEach(HUDTab.visible, id: \.self) { tab in
@@ -2021,6 +2027,7 @@ private struct PanelView: View {
                 } label: {
                     VStack(spacing: 5) {
                         Image(systemName: tab.symbol).font(.system(size: 16, weight: .medium))
+                            .frame(width: 24, height: 20)
                         Text(tab.rawValue).font(.system(size: 10, weight: .semibold))
                     }.frame(width: 40, height: 48).contentShape(Rectangle())
                     .foregroundStyle(selected ? mint : hudContrast.opacity(hoverTab == tab ? 0.92 : 0.60))
@@ -2035,12 +2042,15 @@ private struct PanelView: View {
                     .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
             Spacer(minLength:0)
-            if model.tab != .usage {
-                icon("arrow.clockwise", model.tab == .memory ? "重新扫描本机 AI" : "刷新") {
-                    if model.tab == .collaboration { model.refresh() } else if model.tab == .memory || model.tab == .favorites { model.refresh() } else { model.refreshMeter() }
+            icon("arrow.clockwise", model.tab == .usage ? "刷新额度" : model.tab == .memory ? "重新扫描本机 AI" : "刷新") {
+                if model.tab == .usage {
+                    model.refreshMeter()
+                    model.checkMuse(force: true)
+                } else {
+                    model.refresh()
                 }
-                icon("gearshape", "设置") { model.openSettings?() }
             }
+            icon("gearshape", "设置") { model.openSettings?() }
         }.padding(.vertical, 10).frame(width: 48).background(hudContrast.opacity(0.03))
     }
 
@@ -2097,32 +2107,33 @@ private struct PanelView: View {
     private var usageView: some View {
         let rows = model.taskRows
         return VStack(spacing:0) {
-            if !model.sideLayout {
-                TimelineView(.periodic(from:model.launched,by:6)) { tick in PacerStrip(model:model,date:tick.date) }
-                    .overlay { WindowGrip().allowsHitTesting(isPinned && !model.dockTop) }
-            }
+            TimelineView(.periodic(from:model.launched,by:6)) { tick in PacerStrip(model:model,date:tick.date) }
+                .overlay { WindowGrip().allowsHitTesting(isPinned && !model.dockTop) }
             pacerHeader(rows.isEmpty ? "额度与余额" : "任务",count:rows.isEmpty ? nil : rows.count)
             ScrollView {
                 VStack(spacing:0) {
                     if !rows.isEmpty {
                         taskPages(rows)
                         hairline.padding(.vertical,10)
-                        Text("额度与余额").font(.system(size:11,weight:.semibold)).foregroundStyle(muted)
-                            .frame(maxWidth:.infinity,alignment:.leading).padding(.bottom,8)
+                        section("额度与余额").padding(.bottom,12)
                     }
-                    VStack(spacing:14) {
-                        let columns = model.visibleProviders.count == 4 ? 2 : 3
-                        ForEach(Array(stride(from:0,to:model.visibleProviders.count,by:columns)),id:\.self) { start in
-                            HStack(alignment:.top,spacing:16) {
-                                ForEach(Array(model.visibleProviders.enumerated().dropFirst(start).prefix(columns)),id:\.element) { i,id in
-                                    providerColumn(id,at:i).frame(maxWidth:115)
+                    // Countdown labels and expiring readings advance even when the meter stays idle.
+                    TimelineView(.periodic(from: model.launched, by: 6)) { tick in
+                        VStack(spacing:14) {
+                            let columns = model.visibleProviders.count == 4 ? 2 : 3
+                            ForEach(Array(stride(from:0,to:model.visibleProviders.count,by:columns)),id:\.self) { start in
+                                // Leave room for the macOS scrollbar beside three 112 pt dials.
+                                HStack(alignment:.top,spacing:12) {
+                                    ForEach(Array(model.visibleProviders.enumerated().dropFirst(start).prefix(columns)),id:\.element) { i,id in
+                                        providerColumn(id,at:i,now:tick.date).frame(maxWidth:115)
+                                    }
                                 }
                             }
+                        }.frame(maxWidth:.infinity)
+                        if model.showsQuotaDetail {
+                            hairline.padding(.top,10)
+                            quotaDetail
                         }
-                    }.frame(maxWidth:.infinity)
-                    if model.showsQuotaDetail {
-                        hairline.padding(.top,10)
-                        quotaDetail
                     }
                     if model.shownCount==0 { Button("选择要显示的工具"){model.openSettings?()} }
                     ForEach(model.shownExtras,id:\.self) { id in
@@ -2132,9 +2143,9 @@ private struct PanelView: View {
                             Text(model.displayStatus(id)).foregroundStyle(muted)
                         }.font(.system(size:12)).frame(height:34).overlay(alignment:.top){hairline}
                     }
-                }.padding(.horizontal,15).padding(.bottom,12)
+                }.padding(.horizontal,16).padding(.bottom,12)
             }.scrollIndicators(.hidden)
-        }.padding(.top,model.sideLayout ? 8 : 0).background(surface).contentTransition(.numericText())
+        }.contentTransition(.numericText())
           .onChange(of:rows.count) { taskPage = min(taskPage,max(0,(rows.count-1)/3)) }
     }
 
@@ -2175,9 +2186,7 @@ private struct PanelView: View {
 
     private func pacerHeader(_ title:String,count:Int?) -> some View {
         HStack(spacing:0) {
-            Text(title).font(.system(size:11,weight:.semibold))
-            if let count { Text(String(count)).font(.system(size:11,weight:.medium)).padding(.leading,6) }
-            Spacer(minLength:2)
+            section(title + (count.map { " · " + String($0) } ?? ""))
             if let count, count > 3 {
                 let last = (count-1)/3
                 HStack(spacing:2) {
@@ -2197,13 +2206,7 @@ private struct PanelView: View {
                 model.readThrough = Date().timeIntervalSince1970*1000
                 taskPage = 0
             }.disabled(!model.taskRows.contains(where: { $0.done }))
-            icon(isPinnedOpen ? "pin.fill" : "pin",isPinnedOpen ? "取消固定" : "固定展开") {
-                if isPinned { isPinnedOpen.toggle(); model.pinned = isPinnedOpen } else { pin() }
-            }
-            icon("gearshape","设置") { model.openSettings?() }
             Menu {
-                Button("刷新额度") { model.refreshMeter(); model.checkMuse(force:true) }
-                Divider()
                 ForEach(PanelModel.providers,id:\.self) { id in
                     Button(model.name(id) + " · " + extraStatus(id)) {
                         model.provider = id; model.showsQuotaDetail = true
@@ -2219,7 +2222,7 @@ private struct PanelView: View {
                         }
                     }
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("更多额度与今日用量")
-        }.foregroundStyle(muted).padding(.horizontal,14).frame(height:28).padding(.bottom,3)
+        }.foregroundStyle(muted).padding(.horizontal,16).frame(height:36).padding(.bottom,6)
     }
 
     private func openService(_ id:String) {
@@ -2284,10 +2287,10 @@ private struct PanelView: View {
          .help(task.canOpen ? "打开原会话" : "该应用未提供会话链接")
     }
 
-    private func providerColumn(_ id: String, at index: Int) -> some View {
+    private func providerColumn(_ id: String, at index: Int, now: Date) -> some View {
         let snapshot = model.quota(for: id)
         return VStack(spacing: 7) {
-            dialButton(id, snapshot)
+            dialButton(id, snapshot, now: now)
             providerMenu(id, at: index)
             if id == "antigravity", let groups = model.meter?.antigravity_quota?.buckets, groups.count > 1 {
                 Menu {
@@ -2307,7 +2310,7 @@ private struct PanelView: View {
                 Text(model.meter == nil ? "读取中" : extraStatus(id))
             } else if id == "grok" { Text("手动记录").foregroundStyle(muted)
             }
-        }.font(.system(size: 10)).foregroundStyle(textColor)
+        }.font(.system(size: 11)).foregroundStyle(textColor)
          .frame(maxWidth: .infinity)
     }
 
@@ -2322,10 +2325,10 @@ private struct PanelView: View {
             } label: { HStack(spacing:3) { Text(id == "claude" ? "Claude" : model.name(id)); Image(systemName:"chevron.down").font(.system(size:8)) } }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .help("更换这里显示的服务").accessibilityLabel("更换第" + String(index + 1) + "个服务")
-        }.font(.system(size: 11, weight: .semibold))
+        }.font(.system(size: 12, weight: .semibold))
     }
 
-    private func dialButton(_ id: String, _ snapshot: QuotaSnapshot?) -> some View {
+    private func dialButton(_ id: String, _ snapshot: QuotaSnapshot?, now: Date) -> some View {
         let value: String
         let hint: String
         if id == "deepseek" {
@@ -2339,25 +2342,25 @@ private struct PanelView: View {
             model.showsQuotaDetail = model.provider != id || !model.showsQuotaDetail
             model.provider = id
         } label: {
-            walletOrQuotaDial(id, snapshot)
+            walletOrQuotaDial(id, snapshot, now: now).frame(width: 112, height: 112)
         }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel(Text(model.name(id) + "详情"))
          .accessibilityValue(Text(value)).help(Text(hint))
     }
 
-    @ViewBuilder private func walletOrQuotaDial(_ id: String, _ snapshot: QuotaSnapshot?) -> some View {
+    @ViewBuilder private func walletOrQuotaDial(_ id: String, _ snapshot: QuotaSnapshot?, now: Date) -> some View {
         if id == "deepseek", let balance = model.wallet {
             ZStack {
-                let clock = Calendar.current.dateComponents([.hour,.minute], from: Date())
+                let clock = Calendar.current.dateComponents([.hour,.minute], from: now)
                 DeepSeekDialFace(hourly:model.walletHourly,peak:[],now:Double(clock.hour ?? 0)*15 + Double(clock.minute ?? 0)/4)
                 VStack(spacing: 4) {
                     (Text("¥").font(.system(size:10)) +
                      Text(String(balance.amount.dropFirst().dropLast(3))).font(.system(size:22,weight:.bold,design:.rounded)) +
                      Text(String(balance.amount.suffix(3))).font(.system(size:12,weight:.semibold,design:.rounded)))
                         .minimumScaleFactor(0.6).lineLimit(1)
-                    Text(balance.stale ? "上次余额" : "账户余额").font(.system(size: 9)).foregroundStyle(muted)
+                    Text(balance.isStale(at: now) ? "上次余额" : "账户余额").font(.system(size: 9)).foregroundStyle(muted)
                 }.padding(.horizontal, 8)
-            }.frame(width: 104, height: 104)
-        } else { ProviderDial(id: id, snapshot: snapshot) }
+            }
+        } else { ProviderDial(id: id, snapshot: snapshot, now: now) }
     }
 
     private var quotaDetail: some View {
@@ -3184,6 +3187,25 @@ private struct IslandPlacement: Codable, Equatable {
     }
 }
 
+private struct HUDMorph {
+    let from, to: CGRect
+    let start, duration: TimeInterval
+    let scale: CGFloat
+
+    func frame(at time: TimeInterval) -> CGRect {
+        let progress = (time - start) / duration
+        if progress <= 0 { return from }
+        if progress >= 1 { return to }
+        let t = 1 - pow(1 - progress, 3)
+        // Round the edges independently so a docked edge never drifts by a pixel.
+        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
+            ((a + (b - a) * t) * scale).rounded() / scale
+        }
+        let x = mix(from.minX, to.minX), y = mix(from.minY, to.minY)
+        return CGRect(x: x, y: y, width: mix(from.maxX, to.maxX) - x, height: mix(from.maxY, to.maxY) - y)
+    }
+}
+
 private struct SavedPlacement: Codable {
     let screen: UInt32
     let placement: IslandPlacement
@@ -3353,7 +3375,6 @@ private struct PacerStrip: View {
 private struct DockStrip: View {
     @ObservedObject var model:PanelModel
     let date:Date
-    let open:Bool
     var body:some View {
         let loaded = model.visibleProviders.filter { id in
             id != "grok" && (model.quota(for:id) != nil || (id == "deepseek" && model.wallet != nil))
@@ -3398,7 +3419,7 @@ private struct DockStrip: View {
                         .frame(width:30).lineLimit(1).minimumScaleFactor(0.58)
                     Text(id == "deepseek" ? "¥" : "%").font(.system(size:9))
                 }.foregroundStyle(pacerColor(id))
-            }.padding(.vertical,open ? 14 : 8).font(.system(size:11,weight:.semibold)).monospacedDigit().frame(width:32)
+            }.padding(.vertical,8).font(.system(size:11,weight:.semibold)).monospacedDigit().frame(width:32)
              .foregroundStyle(textColor).contentShape(Rectangle())
     }
 }
@@ -3438,7 +3459,7 @@ private struct IslandView: View {
     }
     @ViewBuilder private func compactBar(at date: Date) -> some View {
         if model.usesStrip {
-            DockStrip(model:model,date:date,open:false).onTapGesture(perform:expand)
+            DockStrip(model:model,date:date).onTapGesture(perform:expand)
         } else {
             PacerStrip(model:model,date:date)
                 .contentShape(Rectangle()).onTapGesture(perform:expand)
@@ -3454,7 +3475,8 @@ private final class HUDTrackingView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
+        // The visible-rect tracking area follows the view throughout a resize.
+        guard tracking == nil else { return }
         let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
@@ -3521,11 +3543,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let popover = NSPopover()
     private let tracking = HUDTrackingView()
     private var capsuleSize: NSSize { model.capsuleSize }
-    private var sizeObserver: AnyCancellable?
     private var dockObserver: AnyCancellable?
     private var panel: HUDPanel?
     private var expanded: Bool { model.expanded }
-    private var morphTimer: Timer?
+    private var morphLink: CADisplayLink?
+    private var morph: HUDMorph?
     private var hoverTimer: Timer?
     private var refreshTimer: Timer?
     private var lastLibraryRefresh = Date()
@@ -3576,17 +3598,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.applyTheme()
         popover.behavior = .transient
-        popover.contentSize = model.panelSize
+        popover.contentSize = expandedHUDSize
         popover.contentViewController = NSHostingController(rootView: PanelView(model: model, isPinned: false, collapse: { [weak self] in self?.popover.performClose(nil) }, pin: { [weak self] in self?.openHUD() }).glass(RoundedRectangle(cornerRadius: 20, style: .continuous)))
-        let taskRows = model.$meter.combineLatest(model.$readThrough).map { meter,cutoff in
-            min(3,meter?.compact?.rows(after:cutoff).count ?? 0)
-        }.removeDuplicates()
-        sizeObserver = model.$tab.combineLatest(model.$showsQuotaDetail, taskRows, model.$visibleProviders.combineLatest(model.$extraIDs))
-            .dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
-                guard let self else { return }
-                self.popover.contentSize = self.model.panelSize
-                if self.expanded { self.showHUD(expanded: true) }
-            }
         item.button?.image = NSImage(systemSymbolName: "brain.head.profile", accessibilityDescription: "Agent Mempool")
         item.button?.target = self
         item.button?.action = #selector(toggle)
@@ -3655,7 +3668,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             guard let self else { return }
             if !self.moving {
                 self.hoverTimer?.invalidate()
-                self.morphTimer?.invalidate(); self.resizing = false
+                self.stopMorph()
                 self.snap = self.saved.edge
                 self.moving = true
             }
@@ -3714,11 +3727,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let placement = model.dockTop ? IslandPlacement(edge:.top,x:0.5,y:0) : saved
         if model.edge != placement.edge { model.edge = placement.edge }
         if expanded {model.clearFinish(layout:false)}
-        let targetSize = expanded ? model.panelSize : (model.finish != nil ? model.finishSize : nil)
+        let targetSize = expanded ? expandedHUDSize : (model.finish != nil ? model.finishSize : nil)
         let size = targetSize ?? capsuleSize
         guard let panel, force || !panel.isVisible || self.expanded != expanded || panel.frame.size != size else { return }
         hoverTimer?.invalidate()
-        morphTimer?.invalidate()
+        stopMorph()
         let animated = animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         withAnimation(animated ? .easeOut(duration:expanded ? 0.22 : 0.15) : nil) {
             model.expanded = expanded
@@ -3731,30 +3744,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         frame.origin = CGPoint(x:frame.minX.rounded(),y:frame.minY.rounded())
         panel.hasShadow = expanded || placement.edge == .free
         resizing = true
-        if animated {
-            // Keep the actual hit region on the glass throughout the same damped spring as the content.
-            let from = panel.frame
-            let start = ProcessInfo.processInfo.systemUptime
+        if animated, let screen, panel.frame != frame {
             let duration = model.finish != nil ? 0.40 : expanded ? 0.31 : 0.23
-            let timer = Timer(timeInterval: 1/60, repeats: true) { [weak self, weak panel] timer in
-                guard let self, let panel else { timer.invalidate(); return }
-                let t = ProcessInfo.processInfo.systemUptime - start
-                let p = 1 - pow(1 - min(1,t/duration),3)
-                func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * p }
-                if t < duration {
-                    panel.setFrame(NSRect(x: mix(from.minX,frame.minX), y: mix(from.minY,frame.minY),
-                                          width: mix(from.width,frame.width), height: mix(from.height,frame.height)), display: true)
-                } else {
-                    timer.invalidate()
-                    panel.setFrame(frame, display: true)
-                    self.resizing = false
-                    panel.invalidateShadow()
-                    if expanded && !frame.contains(NSEvent.mouseLocation) { self.schedule(false) }
-                    if self.model.finish != nil && frame.contains(NSEvent.mouseLocation) {self.schedule(true)}
-                }
+            morph = HUDMorph(from: panel.frame, to: frame, start: CACurrentMediaTime(),
+                             duration: duration, scale: screen.backingScaleFactor)
+            let link = screen.displayLink(target: self, selector: #selector(advanceMorph(_:)))
+            let peak = Float(screen.maximumFramesPerSecond)
+            if peak > 0 {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, peak), maximum: peak, preferred: peak)
             }
-            morphTimer = timer
-            RunLoop.main.add(timer, forMode: .common)
+            morphLink = link
+            link.add(to: .main, forMode: .common)
         } else {
             panel.setFrame(frame, display: true)
             resizing = false
@@ -3762,6 +3762,30 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             if (!animate || model.finish != nil) && frame.contains(NSEvent.mouseLocation) {schedule(true)}
         }
         panel.orderFrontRegardless()
+    }
+
+    private func stopMorph() {
+        morphLink?.invalidate()
+        morphLink = nil
+        morph = nil
+        resizing = false
+    }
+
+    @objc private func advanceMorph(_ link: CADisplayLink) {
+        guard link === morphLink else { return }
+        guard let panel, let morph else { stopMorph(); return }
+        let frame = morph.frame(at: link.targetTimestamp)
+        if frame != morph.to {
+            // Let AppKit coalesce intermediate redraws with SwiftUI's display pass.
+            if frame != panel.frame { panel.setFrame(frame, display: false) }
+            return
+        }
+        panel.setFrame(frame, display: true)
+        stopMorph()
+        panel.invalidateShadow()
+        let inside = frame.contains(NSEvent.mouseLocation)
+        if expanded && !inside { schedule(false) }
+        if model.finish != nil && inside { schedule(true) }
     }
 
     @objc private func screensChanged() {

@@ -15,6 +15,7 @@ swap_app() (
       if [[ -e "$app" ]]; then mv "$app" "$stage" || return 1; fi
       mv "$backup/previous" "$app"
     fi
+    rmdir "$backup" 2>/dev/null || true
     rmdir "$lock" || true
   }
   trap rollback EXIT
@@ -22,9 +23,11 @@ swap_app() (
   moved=1
   mv "$app" "$backup/previous"
   mv "$stage" "$app"
-  start_checked "$app"
+  start_checked "$app" || exit 1
   moved=0
-  echo "旧版备份保留在 $backup/previous"
+  if ! rm -rf -- "${backup:?}/previous"; then
+    echo "新版已启动，但旧版未能完全清理：$backup/previous" >&2
+  fi
 )
 start_checked() {
   local executable="$1/Contents/MacOS/MempoolPopover" before pid
