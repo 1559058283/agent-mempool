@@ -8,7 +8,9 @@ function checkSwift(t,source) {
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
   const file=path.join(dir,'check.swift')
   fs.writeFileSync(file,'import AppKit\n'+source)
-  execFileSync('/usr/bin/swift',[file],{stdio:'pipe'})
+  const bin=path.join(dir,'check')
+  execFileSync('/usr/bin/swiftc',[...(source.includes('checkReadings()')?['-parse-as-library']:[]),file,'-o',bin],{stdio:'pipe'})
+  execFileSync(bin,[],{stdio:'pipe'})
 }
 const text=fs.readFileSync(new URL('../macos/MempoolPopover.swift',import.meta.url),'utf8')
 const section=(start,end)=>text.slice(text.indexOf(start),text.indexOf(end))
@@ -98,6 +100,6 @@ func checkReadings() {
     assert(WalletReading(data, now:now.addingTimeInterval(86400)).hourly.reduce(0,+) == 0)
     assert(WalletReading(Data(count:65537)) == WalletReading(nil))
 }
-checkReadings()
+@main struct Runner { static func main() { checkReadings() } }
 `)
 })

@@ -21,6 +21,7 @@
 !/integrations/sag2/
 !/integrations/sag2/search.py
 !/install.sh
+!/scripts/detach-legacy-skill.mjs
+
 !/skills/
-!/skills/mempool-peer/
-!/skills/mempool-peer/SKILL.md
+!/skills/*.bin

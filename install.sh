@@ -32,14 +32,13 @@ cp -R dist config integrations package.json macos/Codex-Pacer-LICENSE.txt "$res/
 cp -R node_modules/yaml "$res/node_modules/"
 node -p 'process.execPath' > "$res/node-path"
 cp scripts/update.sh "$res/"
-mkdir -p "$res/scripts"
-cp scripts/install-peer-skill.sh "$res/scripts/"
-cp -R skills "$res/"
 cp scripts/launch.sh "$bin/mempool"
 chmod 700 "$bin/mempool" "$bin/MempoolPopover"
 cat > "$stage/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
+<key>NSLocalNetworkUsageDescription</key><string>仅在主动搜索时发现附近的胶囊，核对后绑定同事。</string>
+<key>NSBonjourServices</key><array><string>_mp-near._tcp</string></array>
 <key>CFBundleIdentifier</key><string>org.mempool.community</string>
 <key>CFBundleName</key><string>Mempool Community</string>
 <key>CFBundleExecutable</key><string>mempool</string>
@@ -56,6 +55,7 @@ plutil -replace CFBundleVersion -string "$version" "$stage/Contents/Info.plist"
 plutil -lint "$stage/Contents/Info.plist"
 "$bin/mempool" --cli --help >/dev/null
 if [[ ${1:-} == --upgrade && -e "$app" ]]; then
+  node scripts/detach-legacy-skill.mjs
   source scripts/swap.sh
   swap_app "$app" "$stage"
   exit 0

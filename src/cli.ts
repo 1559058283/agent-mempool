@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 const [, , command, action, remote, input]=process.argv
-if(command==='hook') {
+if(command==='skill-shelf'){
+  try{console.log(JSON.stringify(await (await import('./skill-shelf.js')).skillShelf(action,remote)))}
+  catch{console.error('请检查来源、目录权限或同名安装。未执行团队脚本。');process.exitCode=1}
+}else if(command==='hook') {
   try {await (await import('./hooks.js')).hook(action,remote,input)} catch { /* hooks never interrupt host operations */ }
 } else if(command==='panel-activity'&&action==='--stdio') {
   const {createInterface}=await import('node:readline')

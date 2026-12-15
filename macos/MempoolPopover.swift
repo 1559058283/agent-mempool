@@ -4,6 +4,80 @@ import QuartzCore
 import SwiftUI
 import Combine
 import CryptoKit
+import Security
+
+private struct TeamAccessButton: View {
+    var cluster: String? = nil
+    let name: String
+    @State private var message = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Button(cluster == nil ? "保存 Token…" : name + "账号与密码…", action: save)
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func save() {
+        guard cluster != nil || name == "gitlab" || name == "paas" else { return }
+        let alert = NSAlert()
+        alert.messageText = name == "gitlab" ? "GitLab Token" : "PaaS 与 Pipeline 共用 Token"
+        alert.informativeText = "仅保存到本机钥匙串，替换此工具之前保存的团队 Token。不会联网。独立安装的旧版工具可能仍需单独配置。"
+        let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 310, height: 26))
+        input.placeholderString = "粘贴个人 Token，不含 Bearer 前缀"
+        let user = NSTextField(frame: NSRect(x: 0, y: 36, width: 310, height: 26))
+        if let cluster {
+            alert.messageText = "Archery · " + name + "环境"
+            alert.informativeText = "保存到本机钥匙串，将替换 " + cluster + " 的已存账号和密码。不会联网。"
+            user.placeholderString = "Archery 账号"
+            input.placeholderString = "密码"
+            let form = NSView(frame: NSRect(x: 0, y: 0, width: 310, height: 62))
+            form.addSubview(user)
+            form.addSubview(input)
+            user.nextKeyView = input
+            alert.accessoryView = form
+            alert.window.initialFirstResponder = user
+        } else {
+            alert.accessoryView = input
+            alert.window.initialFirstResponder = input
+        }
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "取消")
+        defer { input.stringValue = ""; user.stringValue = "" }
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let payload: Data
+        if cluster != nil {
+            let username = user.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !username.isEmpty, !input.stringValue.isEmpty,
+                  let encoded = try? JSONEncoder().encode(["username":username,"password":input.stringValue]) else {
+                message = "请填完整，原值未改"
+                return
+            }
+            payload = encoded
+        } else {
+            let value = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty, value.utf8.allSatisfy({ $0 > 32 && $0 < 127 }) else {
+                message = "请填写有效 Token，原值未改"
+                return
+            }
+            payload = Data(value.utf8)
+        }
+        let key: [String:Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: cluster.map { "tdai.archery." + $0 } ?? ("org.mempool.team.v1." + name),
+            kSecAttrAccount as String: cluster == nil ? "mempool" : "tdai-memory"
+        ]
+        let data = [kSecValueData as String: payload]
+        var attrs = key.merging(data) { _, new in new }
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        var status = SecItemAdd(attrs as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            status = SecItemUpdate(key as CFDictionary, data as CFDictionary)
+        }
+        message = status == errSecSuccess ? "已保存到本机钥匙串" : "未保存，请检查钥匙串权限"
+    }
+}
+
 
 private struct Controls: Codable {
     var auto_inject = false
@@ -492,8 +566,8 @@ private struct MempoolSettings: View {
             Toggle(title,isOn:binding).labelsHidden()
         }.frame(minHeight:26)
     }
-    let items = ["开始使用","外观与提醒","自动整理","会话与记忆","软件更新","用量显示"]
-    let symbols = ["sparkles","circle.lefthalf.filled","moon.stars","tray.full","arrow.down.circle","gauge.with.dots.needle.33percent"]
+    let items = ["开始使用","外观与提醒","自动整理","会话与记忆","软件更新","用量显示","插件与扩展"]
+    let symbols = ["sparkles","circle.lefthalf.filled","moon.stars","tray.full","arrow.down.circle","gauge.with.dots.needle.33percent","puzzlepiece.extension"]
     var body: some View {
         HStack(spacing:0) {
             VStack(alignment:.leading,spacing:6) {
@@ -512,7 +586,7 @@ private struct MempoolSettings: View {
             Divider()
             VStack(alignment:.leading,spacing:16) {
                 Text(items[page]).font(.system(size:23,weight:.bold)).id(page)
-                if page==0 {welcome} else if page==1 {appearance} else if page==2 {schedule} else if page==5 {quotaSettings} else if page==3 {preferences} else {
+                if page==0 {welcome} else if page==6 {pluginGuide} else if page==1 {appearance} else if page==2 {schedule} else if page==5 {quotaSettings} else if page==3 {preferences} else {
                     group {
                         Text("Mempool Community  ·  v"+model.version).font(.headline)
                         setting("启动时检查更新",$model.autoCheck)
@@ -546,19 +620,146 @@ private struct MempoolSettings: View {
             VStack(alignment:.leading,spacing:5){Text(title).fontWeight(.semibold);hint(info)}
         }
     }
-    var welcome:some View {
-        Group {
-            hint("把一次排查里的经验，留给下一次对话。")
-            group {
-                step("folder","选择项目位置","选择存放多个 Git 项目的文件夹。只整理这些项目已导入的本地归档。")
-                folderPicker
-                Divider()
-                step("tray.and.arrow.down","导入一条会话","在胶囊「记忆」页选择 AI，预览后导入。内置全文检索，无需安装 Xerj。")
-                Divider()
-                step("moon.stars","审核后再保存","自动整理会摘录可能有用的原句。在「记忆」页核对证据，选择写入或丢弃。")
+    struct Shelf:Decodable {
+        struct Skill:Decodable {let name,detail,state:String;let source:String?;let archery:[String:String]?}
+        let rows:[Skill]
+        let added:Int
+    }
+    @State private var tools=[Shelf.Skill]()
+    @State private var loadingTools=false
+    @State private var shelfHint=""
+    func shelf(_ action:String,_ value:String=""){
+        guard !loadingTools else{return}
+        loadingTools=true;shelfHint=""
+        Mem.run(["skill-shelf",action,value]) { result in
+            loadingTools=false
+            guard case let .success(data)=result,let list=try? JSONDecoder().decode(Shelf.self,from:data) else {
+                shelfHint="未完成。请确认本机 Git 有仓库读取权限，检查网络和同名安装。";return
             }
-            HStack(spacing:10) { Button {page=2} label:{ Label("设置自动整理",systemImage:"moon.stars") }.buttonStyle(ControlButton(primary:true));Button("打开记忆页"){navigate(0)} }
-            hint("和同事分享时，双方打开「协作 → 胶囊直连」。只发你预览、选中并确认的笔记。")
+            tools=list.rows
+            if action=="import" {shelfHint=list.added>0 ? "新增 \(list.added) 项，打开开关即可安装。" : "没有新增。请确认每个子目录都有 SKILL.md，同名项会保留。"}
+            else if action != "list" {shelfHint="已更新。请在 Codex 或 Claude Code 新会话中使用。"}
+        }
+    }
+    func addShelf(_ online:Bool){
+        if online {
+            let alert=NSAlert()
+            alert.messageText="连接团队 Skill 仓库"
+            alert.informativeText="仅输入可信的 HTTPS Git 仓库地址，不要填密码或 Token。下载后默认关闭。私有仓库可先自行克隆，再选本地文件夹。"
+            let field=NSTextField(frame:NSRect(x:0,y:0,width:350,height:26))
+            field.placeholderString="https://…/team-skills.git"
+            alert.accessoryView=field;alert.window.initialFirstResponder=field
+            alert.addButton(withTitle:"下载");alert.addButton(withTitle:"取消")
+            if alert.runModal() == .alertFirstButtonReturn {
+                let url=field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+                guard url.hasPrefix("https://"),!url.contains("@"),!url.contains("?"),!url.contains("#") else {shelfHint="请使用不含凭据、参数的 HTTPS 地址。";return}
+                shelf("import",url)
+            }
+        } else {
+            let panel=NSOpenPanel()
+            panel.message="选择可信的团队 Skill 包根目录，每个子目录放一份 SKILL.md"
+            panel.canChooseDirectories=true;panel.canChooseFiles=false;panel.allowsMultipleSelection=false
+            if panel.runModal() == .OK,let url=panel.url {shelf("import",url.path)}
+        }
+    }
+    var skillPicker:some View {
+        group {
+            HStack {
+                Label("团队 Skill",systemImage:"puzzlepiece.extension").font(.headline)
+                Spacer()
+                if loadingTools {ProgressView().controlSize(.small)}
+            }
+            hint("打开即安装到 Codex 和 Claude Code，新会话生效。关闭仅移除胶囊创建的链接。")
+            if !shelfHint.isEmpty {hint(shelfHint)}
+            ForEach(tools.filter { $0.state != "external" } + tools.filter { $0.state == "external" },id:\.name){ item in
+                Divider()
+                HStack(alignment:.top,spacing:12){
+                    VStack(alignment:.leading,spacing:5){
+                        Text(item.name).fontWeight(.medium)
+                        hint(item.detail)
+                        if let source=item.source { Text(source).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true) }
+                        if item.name == "gitlab" || item.name == "paas" {
+                            TeamAccessButton(name: item.name)
+                        } else if let clusters = item.archery, let test = clusters["test"], let prod = clusters["prod"] {
+                            HStack {
+                                TeamAccessButton(cluster: test, name: "测试")
+                                TeamAccessButton(cluster: prod, name: "正式")
+                            }
+                        }
+                    }
+                    Spacer()
+                    if item.state=="external" {Label("已有安装",systemImage:"checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)}
+                    else {
+                        Toggle(item.name,isOn:Binding(get:{item.state=="on"},set:{shelf($0 ? "on":"off",item.name)})).labelsHidden().toggleStyle(.switch).controlSize(.regular)
+                    }
+                }
+            }
+            Divider()
+            DisclosureGroup("高级 · 添加其他 Skill") {
+                HStack {
+                    Button("选文件夹"){addShelf(false)}
+                    Button("添加仓库"){addShelf(true)}
+                }.padding(.top,6)
+            }
+        }.disabled(loadingTools).onAppear {shelf("list")}
+    }
+    var welcome:some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:14) {
+                hint("本地记忆开箱可用。共享和团队工具都可以跳过，稍后在这里调整。")
+                skillPicker
+                group {
+                    step("tray.and.arrow.down","先试一条会话","在记忆页预览后再导入。搜索无需额外安装，自动整理可稍后设置。")
+                    HStack {Button("打开记忆页"){navigate(0)}.buttonStyle(ControlButton(primary:true));Button("自动整理"){page=2};Button("插件与扩展"){page=6}}
+                }
+                group {
+                    step("person.2","和附近的同事协作","双方搜索附近的胶囊，核对后连接。可在连接时开放全部项目笔记，默认不共享。")
+                    if ProcessInfo.processInfo.environment["MEMPOOL_COLLAB"] != "0" {
+                        Button("前往协作，搜索附近"){navigate(4)}
+                    } else {hint("请先在插件与扩展中启用协作。")}
+                }
+                group {
+                    step("folder","项目目录 · 可选","自动整理只处理这些项目已导入的归档，保存前可以审核。")
+                    folderPicker
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,6)
+        }
+    }
+    var pluginGuide: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:14) {
+                skillPicker
+                step("internaldrive","内置 · 无需另装","会话导入、项目笔记和 BM25 本地搜索可直接使用，无需模型密钥或搜索服务。")
+                let env = ProcessInfo.processInfo.environment
+                group {
+                    Text("本次启动的功能开关").font(.headline)
+                    feature("协作","collaboration",env["MEMPOOL_COLLAB"] != "0","双方确认后才能共享。跨 AI 提问还需连接 MCP。")
+                    feature("Muse 用量","muse",env["MEMPOOL_MUSE"] == "1","使用已安装并登录的 Muse CLI。")
+                    feature("扩展检索","search",env["MEMPOOL_LOCAL_SEARCH_ONLY"] != "1","按需配置 FTS5、MiniSearch、Xerj 或 SAG2。")
+                    feature("同步索引","xerj-sync",env["MEMPOOL_XERJ_SYNC"] == "1","将变更同步到独立运行的本机 Xerj。")
+                    feature("模型整理","llm",env["MEMPOOL_ENABLE_LLM"] == "1","需自备模型。内容可能发往外部并产生费用。")
+                    if let home=env["MEMPOOL_HOME"] {
+                        Button("在 Finder 中显示开关文件") {
+                            let url=URL(fileURLWithPath:home).appendingPathComponent("plugins")
+                            NSWorkspace.shared.selectFile(url.path,inFileViewerRootedAtPath:home)
+                        }
+                        hint("在 Finder 中用文本编辑打开 plugins。每行一个英文开关名，添加为开、删除为关。重启胶囊和 MCP 后生效。")
+                    }
+                    hint("开启仅代表允许使用。工具安装、登录和服务连通需单独确认。")
+                }
+                step("person.2","团队工具 · 单独安装","社区版不含公司交付流程。工单、MR、流水线、日志和数据库 Skill 由团队经内部渠道分发。")
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,6)
+        }
+    }
+    func feature(_ title:String,_ key:String,_ enabled:Bool,_ detail:String)->some View {
+        VStack(alignment:.leading,spacing:3) {
+            HStack {
+                Text(title).fontWeight(.medium)
+                Text(key).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Spacer()
+                Text(enabled ? "开启":"关闭").foregroundStyle(enabled ? accent:muted)
+            }
+            hint(detail)
         }
     }
     var folderPicker:some View {
@@ -776,6 +977,49 @@ private struct Colleague:Decodable,Identifiable {
     let expired:Bool
     let backendDefault:Bool?
 }
+private final class NearbyBrowser:NSObject,NetServiceDelegate,NetServiceBrowserDelegate {
+    let name="MP-"+UUID().uuidString.prefix(6)
+    var changed:([String:String])->Void = {_ in}
+    var failed:()->Void = {}
+    private var published:NetService?
+    private var browser:NetServiceBrowser?
+    private var services=[String:NetService]()
+    private var addresses=[String:String]() {didSet {changed(addresses)}}
+    func start(_ port:Int32) {
+        stop()
+        let service=NetService(domain:"local.",type:"_mp-near._tcp.",name:String(name),port:port)
+        published=service;service.delegate=self;service.publish(options:.noAutoRename)
+        let b=NetServiceBrowser();browser=b;b.delegate=self
+        b.searchForServices(ofType:"_mp-near._tcp.",inDomain:"local.")
+    }
+    func stop() {
+        browser?.delegate=nil;browser?.stop();browser=nil
+        published?.delegate=nil;published?.stop();published=nil
+        for s in services.values {s.delegate=nil;s.stop()}
+        services=[:];addresses=[:]
+    }
+    func netService(_ sender:NetService,didNotPublish errorDict:[String:NSNumber]) { if sender === published { failed() } }
+    func netServiceBrowser(_ b:NetServiceBrowser,didNotSearch errorDict:[String:NSNumber]) { if b === browser { failed() } }
+    func netServiceBrowser(_ b:NetServiceBrowser,didFind s:NetService,moreComing:Bool) {
+        guard b === browser,s.name != name,s.name.range(of:"^MP-[0-9A-F]{6}$",options:.regularExpression) != nil,services.count<48 else {return}
+        services[s.name]=s;s.delegate=self;s.resolve(withTimeout:6)
+    }
+    func netServiceBrowser(_ b:NetServiceBrowser,didRemove s:NetService,moreComing:Bool) {
+        if b === browser { services.removeValue(forKey:s.name)?.stop();addresses.removeValue(forKey:s.name) }
+    }
+    func netServiceDidResolveAddress(_ s:NetService) {
+        guard services[s.name] === s,s.port>=1024,s.port<=65535 else { return }
+        for data in s.addresses ?? [] where data.count >= MemoryLayout<sockaddr_in>.size {
+            let addr=data.withUnsafeBytes { $0.loadUnaligned(as:sockaddr_in.self) }
+            guard Int32(addr.sin_family)==AF_INET else {continue}
+            let ip=String(cString:inet_ntoa(addr.sin_addr))
+            if ip.range(of:#"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)"#,options:.regularExpression) != nil {
+                addresses[s.name]="\(ip) \(s.port) \(s.name)";return
+            }
+        }
+    }
+}
+
 private final class PanelModel: ObservableObject {
     @Published var release = ""
     @Published var updating = false
@@ -783,7 +1027,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.2" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.3" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     func checkUpdate() {
         guard !updating else {return}
@@ -833,6 +1077,10 @@ private final class PanelModel: ObservableObject {
     @Published var pairPIN = ""
     @Published var pairState = ""
     @Published var sendingNotes = false
+    let radar=NearbyBrowser()
+    @Published var nearbyActive=false
+    @Published var shareAllNearby=false
+    @Published var nearbyRows=[String:String]()
     private var linkWorker: Process?
     private var linkInput: Pipe?
     private var pasteCount: Int?
@@ -849,30 +1097,48 @@ private final class PanelModel: ObservableObject {
         if let n = pasteCount, NSPasteboard.general.changeCount == n { NSPasteboard.general.clearContents() }
         pasteCount = nil
         if let p = linkWorker, p.isRunning { p.terminate() }
+        radar.stop();nearbyActive=false;shareAllNearby=false
         linkWorker = nil; linkInput = nil; pairCode = ""; pairPIN = ""; pairState = message
     }
     func sendPair() {
-        guard sendingNotes, !pairPIN.isEmpty else { return }
-        try? linkInput?.fileHandleForWriting.write(contentsOf:Data("SEND \(pairPIN)\n".utf8))
+        guard sendingNotes || nearbyActive, !pairPIN.isEmpty else { return }
+        let action = nearbyActive && sendingNotes && shareAllNearby ? "SHARE-ALL" : "SEND"
+        try? linkInput?.fileHandleForWriting.write(contentsOf:Data("\(action) \(pairPIN)\n".utf8))
         pairPIN = ""; pairState = "等待对方确认接收…"
     }
     func startPair(_ args:[String], invitation:String? = nil) {
         guard linkWorker == nil else {return}
-        lastingPair=["invite","invite-all","invite-persistent","connect"].contains(args.first ?? "")
+        nearbyActive=args.first=="nearby" || args.first=="near-join"
+        lastingPair=nearbyActive || ["invite","invite-all","invite-persistent","connect"].contains(args.first ?? "")
         let p = Mem.command([lastingPair ? "colleague":"peer"] + args), input = Pipe(), output = Pipe()
         linkWorker = p; linkInput = input; sendingNotes = invitation == nil
         pairState = invitation == nil ? "正在生成连接码…" : "正在连接同事的胶囊，预计 7 秒内显示校验码…"
+        if nearbyActive {pairState = invitation==nil ? "正在启动附近搜索…" : "等待对方连接…"}
         p.standardInput = input; p.standardOutput = output; p.standardError = FileHandle.nullDevice
         do {
             try p.run()
             if let code = invitation { try input.fileHandleForWriting.write(contentsOf:Data((code+"\n").utf8)) }
         } catch { stopPair("连接启动失败"); return }
         Task {
-            var status = lastingPair ? "绑定未完成，请核对备注名、连接码和局域网。" : "未确认送达，请检查局域网、笔记大小和待领取的记忆。"
+            var status = nearbyActive ? "附近连接已结束。请检查局域网权限，或使用下方连接码。" : lastingPair ? "绑定未完成，请核对备注名、连接码和局域网。" : "未确认送达，请检查局域网、笔记大小和待领取的记忆。"
             do {
                 for try await line in output.fileHandleForReading.bytes.lines {
                     guard linkWorker === p else { return }
-                    if line.hasPrefix("FAILED ") {
+                    if line.hasPrefix("NEAR "),let port=Int32(line.split(separator:" ").last ?? "") {
+                        radar.changed={ [weak self] rows in self?.nearbyRows=rows }
+                        radar.failed={ [weak self] in self?.stopPair("无法搜索，请检查系统局域网权限或使用连接码。") }
+                        pairState="5 分钟内可被发现。双方保持此页打开，找不到时可停止并使用连接码。"
+                        radar.start(port)
+                    } else if line.hasPrefix("REQUEST ") {
+                        radar.stop()
+                        let parts=line.split(separator:" ")
+                        if parts.count==3 {
+                            pairPIN=String(parts[2])
+                            pairState="与 "+parts[1]+" 核对下方数字和字母。双方一致再接受，连接后默认不共享笔记。"
+                        }
+                    } else if line=="NEARBOUND-ALL" { status="已连接，已向这位同事开放全部项目笔记。可在长期协作中收回。" }
+                    else if line=="NEARBOUND" { status=sendingNotes ? "已绑定，暂未共享笔记。" : "已绑定，可查询对方授权的笔记。" }
+                    else if line.hasPrefix("FAILED ") {
                         switch line {
                         case "FAILED TIMEOUT": status="连接超时。核对双方网络是否互通，分享方是否允许入站连接。"
                         case "FAILED REFUSED": status="对方未在监听。请分享人保持胶囊打开，重新生成连接码。"
@@ -3579,9 +3845,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let view = MempoolSettings(model:model,clock:clock,page:CommandLine.arguments.contains("--quota-settings") ? 5 : (welcome ? 0 : 1)) { [weak self] destination in
                 guard let self else {return}
                 self.preferencesWindow?.close()
-                self.model.tab = .memory
+                self.model.tab = destination == 4 ? .collaboration : .memory
                 self.showHUD(expanded:true,force:true)
-                self.model.settingsDestination = destination
+                self.model.settingsDestination = destination == 4 ? nil : destination
                 self.model.refresh()
             }
             let window = NSWindow(contentViewController:NSHostingController(rootView:view))
@@ -3637,7 +3903,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let firstLaunch = !dreamPrefs.bool(forKey:"welcomeSeen")
         if (firstLaunch && !CommandLine.arguments.contains("--preview-finish")) || CommandLine.arguments.contains("--settings") {
             dreamPrefs.set(true,forKey:"welcomeSeen")
-            settings(firstLaunch && !CommandLine.arguments.contains("--settings"))
+            settings(firstLaunch || CommandLine.arguments.contains("--welcome"))
         }
         dockObserver = model.$dockTop.combineLatest(model.$vertical).dropFirst().receive(on:RunLoop.main).sink { [weak self] _ in
             guard let self else { return }
@@ -4028,7 +4294,7 @@ private extension PanelView {
         VStack(alignment:.leading,spacing:8) {
             Text(c.allNotes == true ? "全部项目笔记 · 含后续更新" : (c.notes.isEmpty ? "未授权笔记" : c.notes.joined(separator:" · "))).fixedSize(horizontal:false,vertical:true)
             if !c.expired {
-                Button(c.allNotes == true ? "仅保留原选笔记":"授权全部项目笔记"){model.toggleAllNotes(c)}.foregroundStyle(mint)
+                Button(c.allNotes == true ? (c.notes.isEmpty ? "停止共享全部笔记":"仅保留原选笔记"):"授权全部项目笔记"){model.toggleAllNotes(c)}.foregroundStyle(mint)
             }
             DisclosureGroup("查询记录 · 最近 "+String(c.history?.count ?? 0)+" 条") {
                 VStack(alignment:.leading,spacing:8) {
@@ -4043,7 +4309,7 @@ private extension PanelView {
     }
     func colleagueRow(_ c:Colleague)->some View {
         let host=c.side=="host"
-        let state=c.expired ? "已过期" : (host ? (model.serving.contains(c.id) ? "分享中":"未监听，请刷新") : "可发起提问")
+        let state=c.expired ? "已过期" : (host ? (c.notes.isEmpty && c.allNotes != true ? "已绑定 · 未共享" : model.serving.contains(c.id) ? "分享中":"未监听，请刷新") : "可发起提问")
         return card {
             VStack(alignment:.leading,spacing:7){
                 HStack {
@@ -4121,6 +4387,48 @@ private extension PanelView {
             if !value.isEmpty {model.pairState="";recipient=nil}
         }
     }
+    var nearbyCard:some View {
+        card {
+            VStack(alignment:.leading,spacing:10) {
+                HStack {
+                    Label("附近的胶囊",systemImage:"dot.radiowaves.left.and.right").fontWeight(.semibold)
+                    Spacer()
+                    if model.nearbyActive {Button("停止"){model.stopPair("已停止附近连接")}}
+                    else {Button("搜索附近"){model.startPair(["nearby",String(model.radar.name)])}.foregroundStyle(mint)}
+                }
+                if model.nearbyActive {
+                    Text("本机 · "+String(model.radar.name)).font(.caption.monospaced())
+                    Text(model.pairState).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                    if !model.pairPIN.isEmpty {
+                        Text(model.pairPIN).font(.title2.monospaced()).foregroundStyle(mint).textSelection(.enabled)
+                        if model.sendingNotes {
+                            Toggle("向这位同事开放全部项目笔记",isOn:$model.shareAllNearby)
+                                .toggleStyle(.switch).controlSize(.small).tint(mint)
+                            Text("允许持续查询所有项目现有和今后新增、更新的有效笔记，直到收回。仅限可分享资料，不含原始会话、书签或数据库。")
+                                .font(.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                        }
+                        HStack {
+                            Button(model.sendingNotes && model.shareAllNearby ? "一致，连接并共享全部" : "两边一致，接受连接"){model.sendPair()}.buttonStyle(InteractivePillButtonStyle(prominent:true))
+                            Button("拒绝"){model.stopPair("已拒绝连接")}
+                        }
+                    } else {
+                        ForEach(model.nearbyRows.keys.sorted(),id:\.self) { key in
+                            HStack {
+                                Text(key).monospacedDigit();Spacer()
+                                Button("连接"){
+                                    guard let endpoint=model.nearbyRows[key] else {return}
+                                    model.stopPair()
+                                    model.startPair(["near-join",String(model.radar.name)],invitation:endpoint)
+                                }.foregroundStyle(mint)
+                            }
+                        }
+                    }
+                } else {
+                    Text("双方点搜索，想查笔记的一方点连接。仅展示临时设备名，绑定后由分享人另行授权。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+        }
+    }
     var directPairCard: some View {
         card {
             VStack(alignment:.leading,spacing:10) {
@@ -4155,7 +4463,8 @@ private extension PanelView {
                 }
             } else {
                 scroll {
-                    directPairCard
+                    if !model.pairing || model.nearbyActive { nearbyCard }
+                    if !model.nearbyActive { directPairCard }
                     section("长期协作","已绑定可直接改授权范围。查询时间、脱敏关键词与命中标题会保存在分享方本机。")
                     if !model.pairing {Button("新建全部笔记授权"){startBinding(ids:[],persistent:true,all:true)}.foregroundStyle(mint)}
 

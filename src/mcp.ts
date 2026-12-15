@@ -9,7 +9,6 @@ import {callingAgent} from './discover-agents.js'
 import {consumeInjection} from './inject.js'
 import {cardStatus} from './panel.js'
 import {control} from './control.js'
-import {markdown,pack} from './phase2.js'
 
 import {registry,str,tool,type Plugin} from './mcp-plugin.js'
 
@@ -68,6 +67,7 @@ async function memoryCall(name:string,args:any) {
     }
     if(name==='memory_record_pitfall') {
       const file=local(...knowledgePaths(r)[0],'changes','pitfall-'+randomUUID()+'.md')
+      const {markdown}=await import('./phase2.js')
       create(file,markdown({title:redact(args.title),status:'active',code_ref:redact(args.code_ref),tags:(args.tags ?? []).map(redact)},redact(args.detail)))
       scheduleXerj('projects')
       return {path:path.relative(local(),file)}
@@ -82,10 +82,10 @@ async function memoryCall(name:string,args:any) {
     }
     const item=workItem(r,args.task_id)
     if(name==='memory_checkpoint') return await checkpoint(r,item.file,item.label,args.done,args.open,args.next)
-    if(args.auto_pack!==false && control().mcp_lazy_pack && config().llm?.providers?.length) {
+    if(process.env.MEMPOOL_ENABLE_LLM==='1' && args.auto_pack!==false && control().mcp_lazy_pack && config().llm?.providers?.length) {
       try {
         // Only the current binding can claim the newest transcript automatically.
-        if(item.file===workItem(r).file) await pack(r,item.file,item.task,{freshOnly:true,signal:AbortSignal.timeout(5000)})
+        if(item.file===workItem(r).file) await (await import('./phase2.js')).pack(r,item.file,item.task,{freshOnly:true,signal:AbortSignal.timeout(5000)})
       } catch { /* return the saved snapshot */ }
     }
     return await wakeup(r,item,args.query)
