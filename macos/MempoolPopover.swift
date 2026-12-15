@@ -468,8 +468,8 @@ private struct MempoolSettings: View {
             Toggle(title,isOn:binding).labelsHidden()
         }.frame(minHeight:26)
     }
-    let items = ["开始使用","外观与提醒","自动整理","会话与记忆","软件更新"]
-    let symbols = ["sparkles","circle.lefthalf.filled","moon.stars","tray.full","arrow.down.circle"]
+    let items = ["开始使用","外观与提醒","自动整理","会话与记忆","软件更新","用量显示"]
+    let symbols = ["sparkles","circle.lefthalf.filled","moon.stars","tray.full","arrow.down.circle","gauge.with.dots.needle.33percent"]
     var body: some View {
         HStack(spacing:0) {
             VStack(alignment:.leading,spacing:6) {
@@ -488,7 +488,7 @@ private struct MempoolSettings: View {
             Divider()
             VStack(alignment:.leading,spacing:16) {
                 Text(items[page]).font(.system(size:23,weight:.bold)).id(page)
-                if page==0 {welcome} else if page==1 {appearance} else if page==2 {schedule} else if page==3 {preferences} else {
+                if page==0 {welcome} else if page==1 {appearance} else if page==2 {schedule} else if page==5 {quotaSettings} else if page==3 {preferences} else {
                     group {
                         Text("Mempool Community  ·  v"+model.version).font(.headline)
                         setting("启动时检查更新",$model.autoCheck)
@@ -550,6 +550,42 @@ private struct MempoolSettings: View {
             }.disabled(clock.running)
         }
     }
+    private func quotaChoice(_ id:String)->some View {
+        HStack(spacing:12) {
+            ProviderMark(id:id,size:17,colorLogo:true).frame(width:22)
+            Text(model.name(id)).font(.system(size:13,weight:.medium)).lineLimit(1)
+            Spacer()
+            Text(model.displayStatus(id)).font(.system(size:11)).foregroundStyle(.secondary).lineLimit(1)
+            Toggle(model.name(id),isOn:Binding(get:{model.isShown(id)},set:{ model.setShown(id,$0) })).labelsHidden()
+        }.frame(height:34)
+    }
+    private func choiceList(_ title:String,_ ids:[String])->some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            VStack(spacing:4) {
+                ForEach(ids,id:\.self) { id in quotaChoice(id) }
+            }.padding(10).background(hudContrast.opacity(0.045),in:RoundedRectangle(cornerRadius:12))
+        }
+    }
+    private var quotaSettings:some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Text("本机识别 "+String(model.foundIDs.count)+" 个 · 显示 "+String(model.shownCount)+" 项").font(.headline)
+                Spacer()
+                Button(model.loading ? "扫描中…" : "重新扫描"){model.refresh();model.refreshMeter();model.checkMuse(force:true)}.disabled(model.loading)
+            }
+            hint("包含桌面应用、命令行工具和本地数据目录。开关只控制用量页，不会授权或导入对话。")
+            ScrollView {
+                VStack(alignment:.leading,spacing:14) {
+                    choiceList("额度与余额",model.dialChoices)
+                    if !model.otherIDs.isEmpty { choiceList("工具状态 · 暂无额度接口",model.otherIDs) }
+                    if !model.missingIDs.isEmpty {choiceList("其他可选服务",model.missingIDs)}
+                }.padding(.trailing,8)
+            }
+            hint("Grok Bot 登录状态可自动读取，周用量请点圆环手填。点击圆环下的名称可交换位置。")
+        }.onAppear {model.checkMuse()}
+    }
+
     var appearance:some View {
         Group {
             HStack(spacing:12) {
@@ -700,7 +736,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.1" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     func checkUpdate() {
         guard !updating else {return}
@@ -875,18 +911,66 @@ private final class PanelModel: ObservableObject {
         vertical = preferences.bool(forKey:"vertical")
         clicks = preferences.dictionary(forKey: "bookmarkClicks") as? [String:Int] ?? [:]
         let ids = preferences.stringArray(forKey: "quotaProviders") ?? []
-        visibleProviders = ids.count == 3 && Set(ids).count == 3 && ids.allSatisfy(Self.providers.contains)
-            ? ids : Self.defaultProviders
-        provider = visibleProviders[0]
+        var installed:[String] = []
+        for (id,app) in [("grok","Grok Bot.app"),("muse","Muse.app")] {
+            let path = "/Applications/" + app
+            if FileManager.default.fileExists(atPath:path) || FileManager.default.fileExists(atPath:NSHomeDirectory()+path) {
+                installed.append(id)
+            }
+        }
+        extraIDs = preferences.stringArray(forKey:"extraStatusIDs") ?? []
+        visibleProviders = preferences.stringArray(forKey:"quotaProviders") != nil && Set(ids).count == ids.count && ids.allSatisfy(Self.providers.contains)
+            ? ids : Self.defaultProviders + installed
+        provider = visibleProviders.first ?? "codex"
+    }
+    @Published var extraIDs:[String] = []
+    var foundIDs:[String] { agents.filter{$0.section != "candidate"}.map{$0.client} }
+    var otherIDs:[String] { foundIDs.filter{!Self.providers.contains($0)} }
+    var shownExtras:[String] { otherIDs.filter{extraIDs.contains($0)} }
+    var shownCount:Int { visibleProviders.count + shownExtras.count }
+    var dialChoices:[String] {
+        Self.providers.filter { foundIDs.contains($0) || visibleProviders.contains($0) || quota(for:$0) != nil || ($0=="deepseek" && wallet != nil) }
+    }
+    var missingIDs:[String] { Self.providers.filter{!dialChoices.contains($0)} }
+    func displayStatus(_ id:String)->String {
+        if Self.providers.contains(id) {return readingLabel(id)}
+        guard let app=agents.first(where:{$0.client==id}) else {return "未检测到"}
+        if app.active>0 {return "活跃会话 "+String(app.active)}
+        if app.connected {return "已配置 MCP"}
+        return app.count>0 ? "可导入 "+String(app.count)+" 条" : "已识别"
+    }
+    func isShown(_ id:String)->Bool { visibleProviders.contains(id) || extraIDs.contains(id) }
+    func setShown(_ id:String,_ on:Bool) {
+        if Self.providers.contains(id) {
+            setProviders(on ? visibleProviders+[id] : visibleProviders.filter{$0 != id})
+        } else {
+            extraIDs.removeAll{$0==id}
+            if on { extraIDs.append(id) }
+            preferences.set(extraIDs,forKey:"extraStatusIDs")
+        }
+    }
+    func readingLabel(_ id:String)->String {
+        if let window=quota(for:id)?.windows.last {
+            return (id=="grok" ? "手填 · " : window.shortPeriod+" · ") + window.percent
+        }
+        if id=="grok" { return grokLabel+" · 额度手填" }
+        if id=="muse" { return museLabel }
+        if id=="deepseek", let wallet { return wallet.amount }
+        return "暂无读数"
+    }
+    func setProviders(_ ids:[String]) {
+        guard Set(ids).count==ids.count, ids.allSatisfy(Self.providers.contains) else {return}
+        if !ids.contains(provider) {provider=ids.first ?? "codex";showsQuotaDetail=false}
+        visibleProviders=ids
+        preferences.set(ids,forKey:"quotaProviders")
+        if ids.contains("muse") || ids.contains("grok") {checkMuse()}
     }
     func selectProvider(_ id: String, at index: Int) {
         guard visibleProviders.indices.contains(index), Self.providers.contains(id), visibleProviders[index] != id else { return }
         var ids = visibleProviders
         if let other = ids.firstIndex(of: id) { ids.swapAt(index, other) } else { ids[index] = id }
-        visibleProviders = ids
-        preferences.set(ids, forKey: "quotaProviders")
         provider = id
-        if id == "muse" || id == "grok" { checkMuse() }
+        setProviders(ids)
     }
     @Published var provider = "codex"
     @Published var bucket = "gemini"
@@ -903,9 +987,9 @@ private final class PanelModel: ObservableObject {
     var panelSize: NSSize {
         guard tab == .usage else { return expandedHUDSize }
         let rows = min(3,taskRows.count)
-        let extra:CGFloat = rows > 0 ? CGFloat(rows)*56 + 42 : 0
+        let extra:CGFloat = (rows > 0 ? CGFloat(rows)*56 + 42 : 0) + CGFloat(min(5,shownExtras.count))*36
         return NSSize(width:sideLayout ? 436 : 425,
-                      height:min(580,(sideLayout ? 226 : 248) + extra + (showsQuotaDetail ? 144 : 0)))
+                      height:min(580,(sideLayout ? 226 : 248) + extra + (visibleProviders.count>3 ? 166 : 0) + (showsQuotaDetail ? 144 : 0)))
     }
     func quota(for provider: String) -> QuotaSnapshot? {
         if provider == "grok", let sample = grokSample, Date().timeIntervalSince1970*1000-sample.observed_at < 3600000 { return sample }
@@ -1916,14 +2000,27 @@ private struct PanelView: View {
                         Text("额度与余额").font(.system(size:11,weight:.semibold)).foregroundStyle(muted)
                             .frame(maxWidth:.infinity,alignment:.leading).padding(.bottom,8)
                     }
-                    HStack(alignment:.top,spacing:16) {
-                        ForEach(model.visibleProviders.indices,id:\.self) { i in
-                            providerColumn(model.visibleProviders[i],at:i)
+                    VStack(spacing:14) {
+                        let columns = model.visibleProviders.count == 4 ? 2 : 3
+                        ForEach(Array(stride(from:0,to:model.visibleProviders.count,by:columns)),id:\.self) { start in
+                            HStack(alignment:.top,spacing:16) {
+                                ForEach(Array(model.visibleProviders.enumerated().dropFirst(start).prefix(columns)),id:\.element) { i,id in
+                                    providerColumn(id,at:i).frame(maxWidth:115)
+                                }
+                            }
                         }
-                    }
+                    }.frame(maxWidth:.infinity)
                     if model.showsQuotaDetail {
                         hairline.padding(.top,10)
                         quotaDetail
+                    }
+                    if model.shownCount==0 { Button("选择要显示的工具"){model.openSettings?()} }
+                    ForEach(model.shownExtras,id:\.self) { id in
+                        HStack {
+                            Text(model.name(id)).fontWeight(.medium)
+                            Spacer()
+                            Text(model.displayStatus(id)).foregroundStyle(muted)
+                        }.font(.system(size:12)).frame(height:34).overlay(alignment:.top){hairline}
                     }
                 }.padding(.horizontal,15).padding(.bottom,12)
             }.scrollIndicators(.hidden)
@@ -1980,7 +2077,7 @@ private struct PanelView: View {
                 }
                 Rectangle().fill(rule).frame(width:1,height:14).padding(.horizontal,4)
             }
-            ForEach(model.visibleProviders,id:\.self) { id in
+            ForEach(Array(model.visibleProviders.prefix(3)),id:\.self) { id in
                 Button { openService(id) } label: {
                     ProviderMark(id:id,size:13).frame(width:26,height:26).contentShape(Rectangle())
                 }.help("打开" + model.name(id)).accessibilityLabel("打开" + model.name(id))
@@ -2108,11 +2205,11 @@ private struct PanelView: View {
         HStack(spacing: 3) {
             ProviderMark(id: id, size: 13,colorLogo:true)
             Menu {
-                Picker("显示服务", selection: Binding(get: { model.visibleProviders[index] },
+                Picker("显示服务", selection: Binding(get: { id },
                                                    set: { model.selectProvider($0, at: index) })) {
                     ForEach(PanelModel.providers, id: \.self) { Text(model.name($0)).tag($0) }
                 }
-            } label: { Text(id == "claude" ? "Claude" : model.name(id)) }
+            } label: { HStack(spacing:3) { Text(id == "claude" ? "Claude" : model.name(id)); Image(systemName:"chevron.down").font(.system(size:8)) } }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .help("更换这里显示的服务").accessibilityLabel("更换第" + String(index + 1) + "个服务")
         }.font(.system(size: 11, weight: .semibold))
@@ -3087,8 +3184,8 @@ private struct PacerStrip: View {
         let ready = model.visibleProviders.filter { id in
             id != "grok" && (model.quota(for:id) != nil || (id == "deepseek" && model.wallet != nil))
         }
-        let pool = ready.isEmpty ? model.visibleProviders.filter { $0 != "grok" } : ready
-        let id = pool[max(0,Int(date.timeIntervalSince(model.launched)/6)) % pool.count]
+        let pool = ready.isEmpty ? model.visibleProviders : ready
+        let id = pool.isEmpty ? "" : pool[max(0,Int(date.timeIntervalSince(model.launched)/6)) % pool.count]
         let windows = model.quota(for:id)?.windows ?? []
         let selected = windows.first { $0.minutes == model.period } ?? windows.first
         let balance = id == "deepseek" ? model.wallet?.amount : selected?.percent
@@ -3151,8 +3248,8 @@ private struct DockStrip: View {
         let loaded = model.visibleProviders.filter { id in
             id != "grok" && (model.quota(for:id) != nil || (id == "deepseek" && model.wallet != nil))
         }
-        let providers = loaded.isEmpty ? model.visibleProviders.filter { $0 != "grok" } : loaded
-        let id = providers[max(0, Int(date.timeIntervalSince(model.launched) / 6)) % providers.count]
+        let providers = loaded.isEmpty ? model.visibleProviders : loaded
+        let id = providers.isEmpty ? "" : providers[max(0, Int(date.timeIntervalSince(model.launched) / 6)) % providers.count]
         let windows = model.quota(for: id)?.windows ?? []
         let quota = id == "deepseek" ? model.wallet?.amount : (windows.first { $0.minutes == model.period } ?? windows.first)?.percent
         let meter = model.meter?.compact
@@ -3347,7 +3444,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let clock = DreamClock()
     private func settings(_ welcome:Bool = false) {
         if preferencesWindow == nil {
-            let view = MempoolSettings(model:model,clock:clock,page:welcome ? 0 : 1) { [weak self] destination in
+            let view = MempoolSettings(model:model,clock:clock,page:CommandLine.arguments.contains("--quota-settings") ? 5 : (welcome ? 0 : 1)) { [weak self] destination in
                 guard let self else {return}
                 self.preferencesWindow?.close()
                 self.model.tab = .memory
@@ -3374,7 +3471,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let taskRows = model.$meter.combineLatest(model.$readThrough).map { meter,cutoff in
             min(3,meter?.compact?.rows(after:cutoff).count ?? 0)
         }.removeDuplicates()
-        sizeObserver = model.$tab.combineLatest(model.$showsQuotaDetail, taskRows)
+        sizeObserver = model.$tab.combineLatest(model.$showsQuotaDetail, taskRows, model.$visibleProviders.combineLatest(model.$extraIDs))
             .dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
                 guard let self else { return }
                 self.popover.contentSize = self.model.panelSize

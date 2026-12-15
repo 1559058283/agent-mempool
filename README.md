@@ -15,7 +15,7 @@
 适用 macOS 15+，需要 Git、Node.js 20+（推荐 24）、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。Node.js 可从 [官网下载](https://nodejs.org/)。
 
 ```bash
-(set -e; dir=$(mktemp -d); git clone -q --depth 1 --branch v0.3.0 https://github.com/1559058283/agent-mempool.git "$dir/src"; bash "$dir/src/install.sh" --upgrade)
+(set -e; dir=$(mktemp -d); git clone -q --depth 1 --branch v0.3.1 https://github.com/1559058283/agent-mempool.git "$dir/src"; bash "$dir/src/install.sh" --upgrade)
 ```
 
 安装器通过 npm 安装锁定依赖，在本机编译 Swift，首次运行可能要几分钟。无需 GitHub 账号、机器人账号或模型密钥。启动后看屏幕边缘的黑色胶囊，或点菜单栏的大脑图标。再次打开用 Finder → 个人主目录 → 应用程序 → **Mempool Community**。不会自动设置开机启动。
@@ -23,6 +23,9 @@
 如果已下载源码，进入项目运行 `bash install.sh`。加 `--no-start` 可先安装再手动打开。默认拒绝覆盖已有应用。显式传入 `--upgrade` 才会替换同一标识的社区版。
 
 ### 自动发现与更新
+
+- 在「设置 → 用量显示」勾选工具，可重新扫描。扫描范围包含桌面应用、CLI、本地数据目录及 MCP 注册信息，识别到工具不代表已登录。
+- 最多显示六个额度与余额圆环，超过三个自动换行。ChatGPT、T3 Code 等没有额度接口的工具可以单独显示状态。旧版已选择的圆环会保留，新的项目可手动开启。开关只改变展示，不会授权或导入会话。
 
 - 打开记忆页可查看已发现的应用。安装、能导入、已连接 MCP、能查询用量分别判断。Muse 和 Grok Bot 支持识别，暂不解析这两款应用的原生聊天。
 - Grok Bot 读取本机运行和登录状态，周用量手填。Muse 用量默认关闭，启用 `muse` 插件后需要本机 CLI 登录。两者的任务进度均需单独接入进度工具。

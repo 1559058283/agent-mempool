@@ -1,4 +1,6 @@
 [
+  {"id": "chatgpt", "name": "ChatGPT", "category": "desktop", "appNames": ["ChatGPT.app"], "binaries": [], "dataDirs": [], "sessionSources": [], "memoryDirs": [], "mcpConfigPaths": []},
+  {"id": "t3code", "name": "T3 Code", "category": "desktop", "appNames": ["T3 Code.app","T3 Code (Beta).app"], "binaries": ["t3"], "dataDirs": [], "sessionSources": [], "memoryDirs": [], "mcpConfigPaths": []},
   {"id": "muse", "name": "Muse", "category": "desktop", "appNames": ["Muse.app"], "binaries": ["muse"], "dataDirs": ["Library/Application Support/Muse"], "sessionSources": [], "memoryDirs": [], "mcpConfigPaths": []},
   {"id": "grok", "name": "Grok Bot", "category": "desktop", "appNames": ["Grok Bot.app"], "binaries": ["grok"], "dataDirs": ["Library/Application Support/Grok Bot"], "sessionSources": [], "memoryDirs": [], "mcpConfigPaths": []},
   {"id": "codex", "name": "Codex", "category": "desktop", "appNames": ["Codex.app"], "binaries": ["codex"], "dataDirs": [".codex"], "sessionSources": [".codex/sessions"], "memoryDirs": [], "mcpConfigPaths": [".codex/config.toml"]},
