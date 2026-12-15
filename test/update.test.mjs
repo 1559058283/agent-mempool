@@ -21,5 +21,6 @@ for(const success of [false,true]) test('bundle swap '+(success?'success':'rollb
     swap_app "$1" "$2"`,'test',app,stage])
   assert.equal(result.status,success?0:1)
   assert.equal(fs.readFileSync(path.join(app,'version'),'utf8'),success?'new':'old')
+  assert.ok(!fs.readdirSync(home).some(name=>name.startsWith('.mempool-previous.')))
   assert.ok(!fs.existsSync(path.join(home,'.mempool-update.lock')))
 })
