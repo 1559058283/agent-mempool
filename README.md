@@ -8,7 +8,7 @@
   检索项目笔记         核对内容后确认         回看来源
 ```
 
-悬停展开后，可拖动标题或用量页顶部的速率条。若开启了「固定在屏幕顶部中央」，先关闭此选项。
+在「用量 → …」或「设置」左下角点「退出应用」可完全退出胶囊。悬停展开后，可拖动标题或用量页顶部的速率条。若开启了「固定在屏幕顶部中央」，先关闭此选项。
 
 ## 一条命令安装或升级
 
@@ -17,7 +17,7 @@
 适用 macOS 15+，需要 Git、Node.js 20+（推荐 24）、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。Node.js 可从 [官网下载](https://nodejs.org/)。
 
 ```bash
-(set -e; dir=$(mktemp -d); git clone -q --depth 1 --branch v0.4.4 https://github.com/1559058283/agent-mempool.git "$dir/src"; bash "$dir/src/install.sh" --upgrade)
+(set -e; dir=$(mktemp -d); git clone -q --depth 1 --branch v0.4.5 https://github.com/1559058283/agent-mempool.git "$dir/src"; bash "$dir/src/install.sh" --upgrade)
 ```
 
 安装器通过 npm 安装锁定依赖，在本机编译 Swift，首次运行可能要几分钟。无需 GitHub 账号、机器人账号或模型密钥。启动后看屏幕边缘的黑色胶囊，或点菜单栏的大脑图标。再次打开用 Finder → 个人主目录 → 应用程序 → **Mempool Community**。不会自动设置开机启动。

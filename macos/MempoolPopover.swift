@@ -581,6 +581,10 @@ private struct MempoolSettings: View {
                     }.foregroundStyle(page==i ? accent : muted).buttonStyle(InteractivePillButtonStyle())
                 }
                 Spacer()
+                Button(action:model.quitApplication) {
+                    Label("退出应用",systemImage:"power").frame(maxWidth:.infinity,alignment:.leading)
+                        .padding(9).contentShape(Rectangle())
+                }.buttonStyle(InteractivePillButtonStyle()).disabled(model.updating)
                 Label("自动保存",systemImage:"checkmark.circle").font(.caption).foregroundStyle(.secondary).padding(.leading,8)
             }.padding(.horizontal,12).padding(.vertical,24).frame(width:180).background(hudContrast.opacity(0.035))
             Divider()
@@ -1054,7 +1058,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.4" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.5" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     func checkUpdate() {
         guard !updating else {return}
@@ -1204,6 +1208,12 @@ private final class PanelModel: ObservableObject {
             } catch {}
             if linkWorker === p { stopPair(status);refreshColleagues() }
         }
+    }
+    func quitApplication() {
+        stopPair()
+        for worker in listeners.values where worker.isRunning { worker.terminate() }
+        if let worker = meterWorker, worker.isRunning { worker.terminate() }
+        NSApp.terminate(nil)
     }
     var pairing: Bool { linkWorker != nil }
     @Published var peerError = false
@@ -2521,6 +2531,8 @@ private struct PanelView: View {
                 }
                 Divider()
                 Text("今日输出 " + (model.meter?.today_usage.values.compactMap(\.output).reduce(0,+) ?? 0).formatted() + " Token")
+                Divider()
+                Button("退出应用",systemImage:"power",action:model.quitApplication).disabled(model.updating)
             } label: {
                 Image(systemName:"ellipsis").frame(width:24,height:25)
                     .overlay(alignment:.topTrailing) {
@@ -2528,7 +2540,7 @@ private struct PanelView: View {
                             Circle().fill(amber).frame(width:5,height:5).padding(2)
                         }
                     }
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("更多额度与今日用量")
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("更多额度、今日用量与退出应用")
         }.foregroundStyle(muted).padding(.horizontal,16).frame(height:36).padding(.bottom,6)
     }
 
