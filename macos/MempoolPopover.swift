@@ -88,7 +88,7 @@ private struct ChildRing: View {
     @Environment(\.accessibilityReduceMotion) var reduced
     var body: some View {
         ZStack {
-            Circle().stroke(.white.opacity(0.12), lineWidth: 2)
+            Circle().stroke(hudContrast.opacity(0.12), lineWidth: 2)
             Circle().trim(from: 0, to: CGFloat(child.percent ?? 0)/100)
                 .stroke(child.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
@@ -219,7 +219,7 @@ private struct Transfer: Equatable {
 private func lightColor(_ agent: String?) -> Color {
     switch agent {
     case "gemini", "antigravity": return .blue
-    case "codex": return Color(white: 0.84)
+    case "codex": return adaptive(0xd7d7db,0x454854)
     case "claude", "claude-code": return Color(red: 0.88, green: 0.54, blue: 0.39)
     default: return mint
     }
@@ -460,37 +460,60 @@ private struct MempoolSettings: View {
     @ObservedObject var clock: DreamClock
     @State var page: Int
     let navigate: (Int)->Void
-    let accent = Color(red:0.37,green:0.87,blue:0.77)
-    let items = ["开始使用","自动整理","偏好设置"]
-    let symbols = ["sparkles","moon.stars","slider.horizontal.3"]
+    let accent = mint
+    private func setting(_ title:String, _ binding:Binding<Bool>)->some View {
+        HStack {
+            Text(title).font(.system(size:13,weight:.medium))
+            Spacer()
+            Toggle(title,isOn:binding).labelsHidden()
+        }.frame(minHeight:26)
+    }
+    let items = ["开始使用","外观与提醒","自动整理","会话与记忆","软件更新"]
+    let symbols = ["sparkles","circle.lefthalf.filled","moon.stars","tray.full","arrow.down.circle"]
     var body: some View {
         HStack(spacing:0) {
             VStack(alignment:.leading,spacing:6) {
                 Label("Mempool",systemImage:"brain.head.profile").font(.system(size:16,weight:.bold)).padding(.bottom,22).padding(.leading,8)
-                ForEach(0..<3,id:\.self) { i in
+                ForEach(items.indices,id:\.self) { i in
                     Button {page=i} label:{
                         HStack(spacing:9) {
                             Image(systemName:symbols[i]).frame(width:18)
-                            Text(items[i]);Spacer()
+                            Text(items[i]);Spacer();if i==4 && !model.release.isEmpty { Circle().fill(Color.red).frame(width:7,height:7) }
                         }.padding(10).background(page==i ? accent.opacity(0.13) : .clear,in:RoundedRectangle(cornerRadius:9))
-                    }.foregroundStyle(page==i ? accent : Color.secondary).buttonStyle(.plain)
+                    }.foregroundStyle(page==i ? accent : muted).buttonStyle(InteractivePillButtonStyle())
                 }
                 Spacer()
                 Label("自动保存",systemImage:"checkmark.circle").font(.caption).foregroundStyle(.secondary).padding(.leading,8)
-            }.padding(.horizontal,12).padding(.vertical,24).frame(width:162).background(.white.opacity(0.035))
+            }.padding(.horizontal,12).padding(.vertical,24).frame(width:180).background(hudContrast.opacity(0.035))
             Divider()
             VStack(alignment:.leading,spacing:16) {
-                Text(items[page]).font(.system(size:23,weight:.bold))
-                if page==0 {welcome} else if page==1 {schedule} else {preferences}
+                Text(items[page]).font(.system(size:23,weight:.bold)).id(page)
+                if page==0 {welcome} else if page==1 {appearance} else if page==2 {schedule} else if page==3 {preferences} else {
+                    group {
+                        Text("Mempool Community  ·  v"+model.version).font(.headline)
+                        setting("启动时检查更新",$model.autoCheck)
+                        hint("仅查询 GitHub 公开版本。点击更新后才下载源码并在本机编译。记忆、授权和设置保留。")
+                        Divider()
+                        HStack {
+                            if model.updating { ProgressView().controlSize(.small) }
+                            Text(model.updateStatus).font(.callout)
+                            Spacer()
+                            Button("检查更新"){model.checkUpdate()}.disabled(model.updating)
+                        }
+                        if !model.release.isEmpty && model.installed {
+                            Button("立即更新并重启"){model.installUpdate()}.buttonStyle(ControlButton(primary:true)).disabled(model.updating)
+                        }
+                    }
+                }
                 Spacer(minLength:0)
-            }.padding(24).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-        }.frame(width:676,height:540).background(Color(red:0.075,green:0.082,blue:0.095))
-        .tint(accent).toggleStyle(.switch).controlSize(.small).environment(\.colorScheme,.dark)
+            }.padding(28).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        }.frame(width:740,height:584).background(surface)
+        .preferredColorScheme(model.scheme).foregroundStyle(textColor).tint(accent).toggleStyle(.switch).controlSize(.regular).buttonStyle(ControlButton())
     }
     func group<Content:View>(@ViewBuilder _ content:()->Content)->some View {
         VStack(alignment:.leading,spacing:13){content()}.padding(16).frame(maxWidth:.infinity,alignment:.leading)
-            .background(.white.opacity(0.048),in:RoundedRectangle(cornerRadius:14))
-            .overlay(RoundedRectangle(cornerRadius:14).stroke(.white.opacity(0.07)))
+            .background(hudContrast.opacity(0.048),in:RoundedRectangle(cornerRadius:14))
+            .overlay(RoundedRectangle(cornerRadius:14).stroke(hudContrast.opacity(0.07)))
     }
     func hint(_ s:String)->some View {Text(s).font(.system(size:12)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).lineSpacing(3)}
     func step(_ icon:String,_ title:String,_ info:String)->some View {
@@ -510,7 +533,7 @@ private struct MempoolSettings: View {
                 Divider()
                 step("moon.stars","审核后再保存","自动整理会摘录可能有用的原句。在「记忆」页核对证据，选择写入或丢弃。")
             }
-            HStack { Button("设置自动整理") {page=1}.buttonStyle(.borderedProminent);Button("打开记忆页"){navigate(0)} }
+            HStack(spacing:10) { Button {page=2} label:{ Label("设置自动整理",systemImage:"moon.stars") }.buttonStyle(ControlButton(primary:true));Button("打开记忆页"){navigate(0)} }
             hint("和同事分享时，双方打开「协作 → 胶囊直连」。只发你预览、选中并确认的笔记。")
         }
     }
@@ -519,12 +542,39 @@ private struct MempoolSettings: View {
             Image(systemName:"folder").foregroundStyle(accent)
             Text(clock.folder).lineLimit(1).truncationMode(.middle).help(clock.folder)
             Spacer()
-            Button("选择目录…") {
+            Button("选择目录") {
                 let panel=NSOpenPanel()
                 panel.canChooseFiles=false;panel.canChooseDirectories=true
                 panel.prompt="选择项目上级目录"
                 if panel.runModal() == .OK,let url=panel.url {clock.folder=url.path}
             }.disabled(clock.running)
+        }
+    }
+    var appearance:some View {
+        Group {
+            HStack(spacing:12) {
+                ThemeTile(key:"system",title:"跟随系统",model:model)
+                ThemeTile(key:"light",title:"浅色",model:model)
+                ThemeTile(key:"dark",title:"深色",model:model)
+            }
+            group {
+                setting("任务完成时在胶囊提醒",$model.showFinishes)
+                HStack {
+                    hint("点击回到原会话，悬停查看任务列表。")
+                    Spacer()
+                    Button {model.previewFinish()} label:{Label("预览提醒",systemImage:"play.fill")}
+                }
+            }
+            group {
+                setting("固定在屏幕顶部中央",$model.dockTop)
+                setting("自由悬浮时竖排",$model.vertical).disabled(model.dockTop)
+                Divider()
+                HStack {
+                    hint("拖到屏幕边缘自动吸附。")
+                    Spacer()
+                    Button("恢复默认位置"){model.restorePlacement?()}
+                }
+            }
         }
     }
     var schedule:some View {
@@ -534,18 +584,18 @@ private struct MempoolSettings: View {
                 folderPicker
                 if !FileManager.default.fileExists(atPath:clock.folder) {Text("请先选择有效的项目目录").foregroundStyle(.orange)}
                 Divider()
-                HStack {Toggle("每晚整理",isOn:$clock.night);Spacer()
-                    Picker("时间",selection:$clock.hour){ForEach(0..<24,id:\.self){Text(String(format:"%02d:00",$0))}}.labelsHidden().frame(width:95)}
-                HStack {Toggle("电脑空闲时整理",isOn:$clock.idle);Spacer()
-                    Picker("空闲时长",selection:$clock.minutes){ForEach([5,15,30,60],id:\.self){Text("\($0) 分钟")}}.labelsHidden().frame(width:95)}
+                HStack {setting("每晚整理",$clock.night);Spacer(minLength:24)
+                    Picker("时间",selection:$clock.hour){ForEach(0..<24,id:\.self){Text(String(format:"%02d:00",$0))}}.labelsHidden().frame(width:106)}
+                HStack {setting("电脑空闲时整理",$clock.idle);Spacer(minLength:24)
+                    Picker("空闲时长",selection:$clock.minutes){ForEach([5,15,30,60],id:\.self){Text("\($0) 分钟")}}.labelsHidden().frame(width:106)}
                 HStack {Text("最少新增归档");Spacer()
-                    Picker("份数",selection:$clock.minimum){ForEach([1,3,5,10],id:\.self){Text("\($0) 份")}}.labelsHidden().frame(width:95)}
+                    Picker("份数",selection:$clock.minimum){ForEach([1,3,5,10],id:\.self){Text("\($0) 份")}}.labelsHidden().frame(width:106)}
                 hint("夜间错过可在当天唤醒后补跑。空闲每小时最多检查一次，已整理的归档不会重复投递。")
             }
             group {
                 HStack {Label("最近一次",systemImage:"clock").foregroundStyle(accent);Spacer()
                     if clock.running {ProgressView().controlSize(.small)}
-                    Button(clock.running ? "整理中…" : "立即整理"){clock.run(model)}.disabled(clock.running).help("忽略最低份数，只处理新增归档")}
+                    Button(clock.running ? "整理中…" : "立即整理"){clock.run(model)}.buttonStyle(ControlButton(primary:true)).disabled(clock.running).help("忽略最低份数，只处理新增归档")}
                 hint(clock.running ? "正在检查新增归档和证据…" : clock.status)
                 if let n=model.data?.dreams?.count,n>0 { Button("查看 \(n) 条待审建议"){navigate(3)} }
             }
@@ -554,15 +604,10 @@ private struct MempoolSettings: View {
     var preferences:some View {
         Group {
             group {
-                Text("胶囊外观").fontWeight(.semibold)
-                Toggle("吸附屏幕顶部中央",isOn:$model.dockTop)
-                Toggle("自由悬浮时竖排",isOn:$model.vertical)
-            }
-            group {
                 Text("会话与记忆").fontWeight(.semibold)
-                Toggle("打开会话时带上记忆",isOn:Binding(get:{model.controls.auto_inject},set:{model.set("auto_inject",$0)}))
-                Toggle("退出会话时自动整理",isOn:Binding(get:{model.controls.auto_pack_on_exit},set:{model.set("auto_pack_on_exit",$0)}))
-                Toggle("打开旧任务时自动补整理",isOn:Binding(get:{model.controls.mcp_lazy_pack},set:{model.set("mcp_lazy_pack",$0)}))
+                setting("打开会话时带上记忆",Binding(get:{model.controls.auto_inject},set:{model.set("auto_inject",$0)}))
+                setting("退出会话时自动整理",Binding(get:{model.controls.auto_pack_on_exit},set:{model.set("auto_pack_on_exit",$0)}))
+                setting("打开旧任务时自动补整理",Binding(get:{model.controls.mcp_lazy_pack},set:{model.set("mcp_lazy_pack",$0)}))
                 hint("这些开关依赖已接入的 Hook 或 MCP。后两项可能调用配置的模型并产生费用，与本地自动整理分开。")
             }.disabled(model.busy)
             HStack {Button("交接与导入记录"){navigate(1)};Button("恢复已忽略的会话"){navigate(2)}}
@@ -649,6 +694,53 @@ private struct MigrationDelivery: Decodable {
     let file, resume, reference, instruction, coverage, archivePath: String?
 }
 private final class PanelModel: ObservableObject {
+    @Published var release = ""
+    @Published var updating = false
+    @Published var updateStatus = "只向 GitHub 查询公开版本号。"
+    @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
+        didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
+    }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0" }
+    var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
+    func checkUpdate() {
+        guard !updating else {return}
+        updating=true
+        updateStatus="正在检查更新…"
+        let url=URL(string:"https://api.github.com/repos/1559058283/agent-mempool/releases/latest")!
+        URLSession.shared.dataTask(with:URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:12)) { data,response,_ in
+            DispatchQueue.main.async {
+                self.updating=false
+                guard (response as? HTTPURLResponse)?.statusCode==200, let data,
+                      let json=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+                      let tag=json["tag_name"] as? String,
+                      tag.range(of:"^v[0-9]+[.][0-9]+[.][0-9]+$",options:.regularExpression) != nil
+                else { self.updateStatus="无法连接 GitHub，请稍后再试。";return }
+                let newer=String(tag.dropFirst()).compare(self.version,options:.numeric) == .orderedDescending
+                self.release=newer ? tag : ""
+                self.updateStatus=newer ? "有新版本 "+tag : "已是最新版本"
+            }
+        }.resume()
+    }
+    func installUpdate() {
+        guard installed,!updating,!release.isEmpty else { return }
+        updating=true
+        updateStatus="正在下载并编译，完成后自动重启。请勿退出。"
+        let job=Process()
+        job.executableURL=URL(fileURLWithPath:"/bin/bash")
+        job.arguments=[Bundle.main.bundlePath+"/Contents/Resources/update.sh",release]
+        job.currentDirectoryURL=FileManager.default.homeDirectoryForCurrentUser
+        job.standardOutput=FileHandle.nullDevice
+        job.standardError=FileHandle.nullDevice
+        job.terminationHandler={ process in
+            DispatchQueue.main.async {
+                if process.terminationStatus==0 { NSApp.terminate(nil) }
+                else { self.updating=false;self.updateStatus="未完成更新。请检查网络、磁盘与编译环境后重试。" }
+            }
+        }
+        do { try job.run() } catch { updating=false;updateStatus="无法启动更新器。" }
+    }
+
+    var restorePlacement: (() -> Void)?
     var openSettings: (() -> Void)?
     @Published var settingsDestination: Int?
     let launched = Date()
@@ -732,7 +824,6 @@ private final class PanelModel: ObservableObject {
     @Published private var grokSample: QuotaSnapshot?
     private var checkedMuseAt = Date.distantPast
     func checkMuse(force: Bool = false) {
-        guard ProcessInfo.processInfo.environment["MEMPOOL_MUSE"] == "1" else { return }
         guard !checkingMuse, force || Date().timeIntervalSince(checkedMuseAt) >= 300 else { return }
         checkedMuseAt = Date()
         checkingMuse = true
@@ -751,6 +842,7 @@ private final class PanelModel: ObservableObject {
     var museLabel: String {
         if checkingMuse { return "刷新中" }
         switch muse?.state {
+        case "disabled": return "未开启用量插件"
         case "login": return "未登录"
         case "region": return "地区受限"
         case "missing": return "未安装 CLI"
@@ -832,17 +924,58 @@ private final class PanelModel: ObservableObject {
         let windows = quota(for: provider)?.windows ?? []
         return windows.first { $0.minutes == period } ?? windows.first
     }
-    private var banner: NSPanel?
-    private var queued: [CompactMeter.Turn] = []
+    @Published var finish: CompactMeter.Turn?
+    @Published var otherFinishes = 0
+    @Published var showFinishes = dreamPrefs.object(forKey:"showFinishes") as? Bool ?? true {
+        didSet {
+            dreamPrefs.set(showFinishes,forKey:"showFinishes")
+            if !showFinishes { clearFinish() }
+        }
+    }
+    @Published var theme = dreamPrefs.string(forKey:"appearance") ?? "dark" {
+        didSet { dreamPrefs.set(theme,forKey:"appearance"); applyTheme() }
+    }
+    var scheme:ColorScheme? {theme=="system" ? nil : (theme=="light" ? .light : .dark)}
+    func applyTheme() {
+        NSApp.appearance = theme == "system" ? nil : NSAppearance(named:theme == "light" ? .aqua : .darkAqua)
+        for window in NSApp.windows where window is HUDPanel {window.appearance=NSApp.appearance}
+    }
+    var finishLayout: (() -> Void)?
+    var finishSize: CGSize { CGSize(width:580,height:otherFinishes>0 ? 112 : 86) }
+    private var finishWork: DispatchWorkItem?
     private var notified = Set<String>()
     @Published var meter: Meter? {
         didSet {
-            for end in (meter?.compact?.ends ?? []).reversed() where end.at > launched.timeIntervalSince1970 * 1000 {
-                let key = "\(end.client)-\(end.thread ?? "")-\(end.start)"
-                if notified.insert(key).inserted { queued.append(end) }
+            let arrivals = (meter?.compact?.ends ?? []).filter {
+                $0.at > launched.timeIntervalSince1970 * 1000 && notified.insert("\($0.client)-\($0.thread ?? "")-\($0.start)").inserted
             }
-            showNextBanner()
+            if let latest = arrivals.max(by:{$0.at < $1.at}), showFinishes && !expanded && !pinned && !confirming {
+                presentFinish(latest,count:arrivals.count)
+            }
         }
+    }
+    func previewFinish() {
+        let now = Date().timeIntervalSince1970*1000
+        presentFinish(.init(client:"codex",at:now,start:now-82000,output:1968,title:"示例 · 已完成测试与代码检查",model:"Codex",thread:nil,percent:100),count:1)
+    }
+    func presentFinish(_ turn:CompactMeter.Turn,count:Int) {
+        otherFinishes = (finish == nil ? 0 : otherFinishes + 1) + count - 1
+        finish = turn
+        finishLayout?()
+        expireFinish(after:5.4)
+    }
+    func expireFinish(after delay:Double?) {
+        finishWork?.cancel()
+        guard let delay else {return}
+        let work=DispatchWorkItem { [weak self] in self?.clearFinish() }
+        finishWork=work
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:work)
+    }
+    func clearFinish(layout:Bool=true) {
+        finishWork?.cancel()
+        guard finish != nil else {return}
+        finish = nil;otherFinishes=0
+        if layout {finishLayout?()}
     }
     func openTurn(_ turn: CompactMeter.Turn) {
         guard turn.canOpen, let id = turn.thread else { return }
@@ -851,61 +984,6 @@ private final class PanelModel: ObservableObject {
         notice("未能打开 Codex 会话", success:false)
     }
 
-    private func showNextBanner() {
-        guard banner == nil, !queued.isEmpty, let screen = NSScreen.main else { return }
-        let turn = queued.removeFirst()
-        let frame = screen.visibleFrame
-        var box = NSRect(x:frame.maxX-368,y:frame.maxY-88,width:352,height:72)
-        if let hud = NSApp.windows.first(where: { $0 is HUDPanel && $0.isVisible && $0.frame.intersects(box) }) {
-            if hud.frame.minY - 84 >= frame.minY {
-                box.origin.y = hud.frame.minY - 84
-            } else {
-                box.origin.x = max(frame.minX + 12, hud.frame.minX - 364)
-            }
-        }
-        let panel = NSPanel(contentRect:box,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
-        banner = panel
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
-        let dismiss = { [weak self,weak panel] in
-            guard let self, let panel, self.banner === panel else { return }
-            panel.orderOut(nil)
-            self.banner = nil
-            self.showNextBanner()
-        }
-        let label = name(turn.client)
-        panel.contentView = BannerHost(rootView: HStack(spacing:8) {
-            Button {
-                self.openTurn(turn)
-                dismiss()
-            } label: {
-                HStack(spacing:12) {
-                    Image(systemName:"checkmark.circle.fill").font(.system(size:25)).foregroundStyle(mint)
-                    VStack(alignment:.leading,spacing:5) {
-                        Text(turn.title ?? label + " · 本轮完成").font(.system(size:13,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.88)
-                        Text(label + " · 已完成" + (turn.output > 0 ? " · " + turn.output.formatted() + " Token" : ""))
-                            .font(.system(size:11)).foregroundStyle(muted)
-                    }
-                    Spacer(minLength:0)
-                    if turn.canOpen { Image(systemName:"arrow.up.right").foregroundStyle(mint).fixedSize() }
-                }.frame(height:58).contentShape(Rectangle())
-            }.buttonStyle(InteractivePillButtonStyle()).disabled(!turn.canOpen)
-             .help(turn.canOpen ? "打开原会话" : "本轮完成")
-            Button(action:dismiss) { Image(systemName:"xmark").frame(width:22,height:28) }
-                .buttonStyle(InteractivePillButtonStyle()).foregroundStyle(muted)
-        }.padding(.horizontal,14).frame(width:352,height:72).foregroundStyle(textColor).background(islandBase)
-            .glass(RoundedRectangle(cornerRadius:19,style:.continuous)))
-        panel.alphaValue = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 0
-        panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.18
-            panel.animator().alphaValue = 1
-        }
-        DispatchQueue.main.asyncAfter(deadline:.now()+9,execute:dismiss)
-    }
     private var checking = false
     @Published var expanded = false
     let escapeKey = PassthroughSubject<Void, Never>()
@@ -1094,17 +1172,150 @@ private final class PanelModel: ObservableObject {
     }
 }
 
-private let mint = Color(red: 0.42, green: 0.92, blue: 0.81)
-private let islandBase = Color.black.opacity(0.66)
-private let amber = Color(red: 245/255, green: 158/255, blue: 11/255)
-private let ink = Color(red: 0.055, green: 0.06, blue: 0.075)
-private let textColor = Color.white.opacity(0.94)
-private let muted = Color.white.opacity(0.62)
-private let rule = Color.white.opacity(0.08)
-private var hairline: some View { Rectangle().fill(Color.white.opacity(0.06)).frame(height: 0.5) }
+// Adapted from Codex Pacer 4.10.0 IslandAlertView and IslandAlertMotion (MIT).
+private struct TurnReceipt: View {
+    @ObservedObject var model:PanelModel
+    let turn:CompactMeter.Turn
+    let expand:()->Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var ready = false
+    var elapsed:String {
+        let s=max(1,Int((turn.at-turn.start)/1000))
+        return s<60 ? "\(s) 秒" : "\(s/60) 分 \(s%60) 秒"
+    }
+    func reveal<V:View>(_ v:V,_ i:Int)->some View {
+        v.offset(y:ready || reduced ? 0 : -5).opacity(ready || reduced ? 1 : 0)
+            .animation(reduced ? nil : .easeOut(duration:0.16).delay(0.055+Double(i)*0.035),value:ready)
+    }
+    var divider:some View { Rectangle().fill(rule).frame(width:1,height:28) }
+    var body:some View {
+        Button {
+            if turn.canOpen {model.clearFinish();model.openTurn(turn)}
+            else {model.tab = .usage;expand()}
+        } label:{
+            VStack(spacing:4) {
+                reveal(HStack(spacing:7) {
+                    ProviderMark(id:turn.client,size:19)
+                    Text(model.name(turn.client)).foregroundStyle(muted)
+                    Text("·").foregroundStyle(muted)
+                    Text(verbatim:turn.title ?? "本轮完成").fontWeight(.semibold).truncationMode(.tail)
+                    if turn.canOpen { Image(systemName:"arrow.up.right").font(.system(size:10,weight:.semibold)).foregroundStyle(muted) }
+                }.font(.system(size:13.5,weight:.medium)).frame(height:32).padding(.horizontal,30),0)
+                HStack(spacing:0) {
+                    reveal(HStack(spacing:7) {
+                        Image(systemName:"checkmark.circle.fill").font(.system(size:18)).scaleEffect(ready || reduced ? 1 : 0.65)
+                        Text("已完成").font(.system(size:16,weight:.semibold))
+                    }.foregroundStyle(mint).frame(maxWidth:.infinity),1)
+                    if let name=turn.model,!name.isEmpty {
+                        divider
+                        reveal(Text(name).font(.system(size:15,weight:.semibold)).foregroundStyle(pacerColor(turn.client)).minimumScaleFactor(0.72).padding(.horizontal,6).frame(maxWidth:.infinity),2)
+                    }
+                    if turn.output>0 && turn.at>turn.start {
+                        divider
+                        reveal(HStack(alignment:.firstTextBaseline,spacing:3) {
+                            Text(turn.speed.replacingOccurrences(of:" t/s",with:"")).font(.system(size:22,weight:.semibold))
+                            Text("t/s").foregroundStyle(muted)
+                        }.frame(maxWidth:.infinity),3)
+                    }
+                    divider
+                    reveal(Text(elapsed).font(.system(size:17,weight:.medium)).frame(maxWidth:.infinity),4)
+                }.frame(height:42).padding(.horizontal,12)
+                if model.otherFinishes>0 {
+                    Text("另有 \(model.otherFinishes) 项完成   ·   悬停查看全部").font(.system(size:12)).foregroundStyle(muted)
+                        .frame(maxWidth:.infinity).frame(height:24).overlay(alignment:.top){hairline}.padding(.horizontal,18)
+                }
+            }.lineLimit(1).monospacedDigit().foregroundStyle(textColor).frame(width:model.finishSize.width,height:model.finishSize.height,alignment:.top)
+                .background(LinearGradient(colors:[mint.opacity(ready ? 0.01 : 0.14),.clear],startPoint:.bottom,endPoint:.center))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(turn.canOpen ? "打开原会话" : "打开任务列表")
+        .overlay(alignment:.topTrailing){
+            Button {model.clearFinish()} label:{Image(systemName:"xmark").font(.system(size:11,weight:.semibold)).frame(width:25,height:25)}
+                .buttonStyle(InteractivePillButtonStyle()).foregroundStyle(muted).padding(5).help("关闭提醒")
+        }.onAppear {withAnimation(reduced ? nil : .easeOut(duration:0.32)){ready=true}}
+    }
+}
 
-private final class BannerHost<Content: View>: NSHostingView<Content> {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+private func adaptive(_ dark:Int,_ light:Int)->Color {
+    Color(nsColor:NSColor(name:nil) { appearance in
+        let mode=dreamPrefs.string(forKey:"appearance") ?? "dark"
+        let isDark = mode == "system" ? appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua : mode == "dark"
+        let v=isDark ? dark : light
+        return NSColor(srgbRed:CGFloat((v>>16)&255)/255,green:CGFloat((v>>8)&255)/255,blue:CGFloat(v&255)/255,alpha:1)
+    })
+}
+private let surface = adaptive(0x0c0d10,0xfafafa)
+private let hudContrast = adaptive(0xf6f7f9,0x15171a)
+private let mint = adaptive(0x74dfc9,0x006e60)
+private let islandBase = adaptive(0x111215,0xf7f8f9)
+private let amber = adaptive(0xffb965,0x985400)
+private let ink = adaptive(0x111216,0xffffff)
+private let textColor = hudContrast
+private let muted = adaptive(0xa5a7b0,0x5c616a)
+private let rule = hudContrast.opacity(0.11)
+private var hairline:some View {Rectangle().fill(rule).frame(height:0.5)}
+
+private struct ControlButton: ButtonStyle {
+    var primary=false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    func makeBody(configuration:Configuration)->some View {
+        Face(configuration:configuration,primary:primary,enabled:enabled,reduced:reduced)
+    }
+    struct Face:View {
+        let configuration:Configuration
+        let primary,enabled,reduced:Bool
+        @State private var hover=false
+        var body:some View {
+            let shape=RoundedRectangle(cornerRadius:10,style:.continuous)
+            configuration.label.font(.system(size:13,weight:.medium))
+                .lineLimit(1).padding(.horizontal,14).frame(height:34)
+                .foregroundStyle(primary ? surface : textColor)
+                .background(primary ? hudContrast.opacity(hover ? 0.86 : 1) : hudContrast.opacity(hover ? 0.10 : 0.045),in:shape)
+                .overlay(shape.strokeBorder(primary ? .clear : rule,lineWidth:0.75))
+                .contentShape(shape).opacity(enabled ? 1 : 0.46)
+                .scaleEffect(configuration.isPressed && enabled && !reduced ? 0.96 : 1)
+                .animation(reduced ? nil : .easeOut(duration:0.12),value:configuration.isPressed)
+                .animation(reduced ? nil : .easeOut(duration:0.13),value:hover)
+                .onHover {hover=$0 && enabled}
+        }
+    }
+}
+private struct ThemeTile:View {
+    let key:String,title:String
+    @ObservedObject var model:PanelModel
+    @State private var hover=false
+    var body:some View {
+        let selected=model.theme==key
+        let fill:Color=key=="dark" ? Color(white:0.10) : Color(white:0.98)
+        let line:Color=key=="dark" ? .white : .black
+        Button {model.theme=key} label:{
+            VStack(alignment:.leading,spacing:7) {
+                HStack(spacing:6) {
+                    Circle().fill(key=="dark" ? Color.mint : Color.teal).frame(width:7,height:7)
+                    Capsule().fill(line.opacity(0.68)).frame(width:29,height:4)
+                    Spacer()
+                    Image(systemName:key=="dark" ? "moon.fill" : key=="light" ? "sun.max.fill" : "circle.lefthalf.filled").foregroundStyle(key=="system" ? Color.white : line)
+                }.padding(.horizontal,11).frame(height:35)
+                 .background(fill).background(.clear)
+                 .overlay {if key=="system" { Color.black.opacity(0.85).mask(HStack(spacing:0){Color.clear;Color.black}).allowsHitTesting(false).overlay(alignment:.trailing){Image(systemName:"circle.lefthalf.filled").foregroundStyle(.white).padding(.trailing,11)} } }
+                 .clipShape(RoundedRectangle(cornerRadius:9))
+                HStack {Text(title).font(.system(size:12,weight:.medium));Spacer()
+                    if selected {Image(systemName:"checkmark.circle.fill").foregroundStyle(mint)}}
+            }.padding(8)
+             .background {
+                let border:CGFloat = selected ? 2 : 1
+                RoundedRectangle(cornerRadius:12,style:.circular)
+                    .fill(selected ? mint : hudContrast.opacity(0.10))
+                    .overlay {
+                        RoundedRectangle(cornerRadius:12-border,style:.circular)
+                            .fill(ink)
+                            .overlay { RoundedRectangle(cornerRadius:12-border,style:.circular).fill(hudContrast.opacity(hover ? 0.075 : 0.026)) }
+                            .padding(border)
+                    }
+             }
+             .contentShape(Rectangle())
+        }.buttonStyle(.plain).onHover{hover=$0}.accessibilityValue(selected ? "已选中" : "")
+    }
 }
 
 private struct BlackGlass: NSViewRepresentable {
@@ -1113,7 +1324,7 @@ private struct BlackGlass: NSViewRepresentable {
         view.material = .hudWindow
         view.blendingMode = .behindWindow
         view.state = .active
-        view.appearance = NSAppearance(named: .darkAqua)
+        view.appearance = nil
         return view
     }
     func updateNSView(_ view: NSVisualEffectView, context: Context) {}
@@ -1123,17 +1334,17 @@ private extension View {
     func choicePill() -> some View {
         menuStyle(.borderlessButton).font(.system(size:12,weight:.medium,design:.rounded))
             .lineLimit(1).padding(.horizontal,10).frame(height:28)
-            .background(.white.opacity(0.08),in:Capsule())
+            .background(hudContrast.opacity(0.08),in:Capsule())
     }
 
     func reviewField() -> some View {
         textFieldStyle(.plain).padding(.horizontal,10).frame(height:32)
-            .background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
+            .background(hudContrast.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
     }
 
     func islandCard() -> some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return background(.white.opacity(0.06), in: shape)
+        return background(hudContrast.opacity(0.06), in: shape)
             .clipShape(shape)
             .overlay { shape.strokeBorder(rule, lineWidth: 0.5).allowsHitTesting(false) }
     }
@@ -1144,11 +1355,11 @@ private extension View {
         }
         .clipShape(shape)
         .overlay {
-            shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.20), .white.opacity(0.08), .white.opacity(0.04)],
+            shape.strokeBorder(LinearGradient(colors: [hudContrast.opacity(0.20), hudContrast.opacity(0.08), hudContrast.opacity(0.04)],
                                                startPoint: .top, endPoint: .bottom), lineWidth: 1)
                 .allowsHitTesting(false)
         }
-        .environment(\.colorScheme, .dark)
+
         .tint(mint)
     }
 }
@@ -1207,13 +1418,13 @@ private struct InteractivePillButtonStyle: ButtonStyle {
         @State private var hover = false
         var body: some View {
             configuration.label
-                .padding(.horizontal,prominent ? 12 : 0).padding(.vertical,prominent ? 5 : 0)
-                .foregroundStyle(prominent ? ink : .primary)
-                .background(prominent ? mint : .clear,in:Capsule())
+                .padding(.horizontal,prominent ? 14 : 0).frame(minHeight:prominent ? 31 : 0)
+                .foregroundStyle(prominent ? surface : Color.primary)
+                .background(prominent ? hudContrast.opacity(hover ? 0.86 : 1) : .clear,in:RoundedRectangle(cornerRadius:10,style:.continuous))
                 .opacity(prominent && !enabled ? 0.45 : 1)
-                .background(.white.opacity(hover && enabled && !prominent ? 0.08 : 0),in:RoundedRectangle(cornerRadius:8))
-                .scaleEffect(configuration.isPressed && !reduced ? 0.96 : 1)
-                .animation(reduced ? nil : .spring(response:0.22,dampingFraction:0.72),value:configuration.isPressed)
+                .background(hudContrast.opacity(hover && enabled && !prominent ? 0.08 : 0),in:RoundedRectangle(cornerRadius:8))
+                .scaleEffect(configuration.isPressed && enabled && !reduced ? 0.96 : 1)
+                .animation(reduced ? nil : .easeOut(duration:0.13),value:configuration.isPressed)
                 .onHover { inside in withAnimation(.easeOut(duration:0.14)) { hover=inside } }
         }
     }
@@ -1222,7 +1433,7 @@ private struct InteractivePillButtonStyle: ButtonStyle {
 private struct HoverRow: ViewModifier {
     @State private var over = false
     func body(content: Content) -> some View {
-        content.background(over ? Color.white.opacity(0.075) : .clear)
+        content.background(over ? hudContrast.opacity(0.075) : .clear)
             .onHover { inside in withAnimation(.easeOut(duration: 0.14)) { over = inside } }
     }
 }
@@ -1268,7 +1479,7 @@ private struct ImportRow: View {
                 }
             }
             .padding(.horizontal, 12).frame(height: 50).contentShape(Rectangle())
-            .background(over ? Color.white.opacity(0.075) : .clear)
+            .background(over ? hudContrast.opacity(0.075) : .clear)
         }
         .buttonStyle(InteractivePillButtonStyle()).focused($focused)
         .onHover { inside in withAnimation(.easeOut(duration: 0.14)) { over = inside } }
@@ -1349,7 +1560,7 @@ private struct DeepSeekDialFace: View {
         let largest = max(0.01, hourly.max() ?? 0), currentHour = Int(now / 15)
         for hour in 0..<24 {
             let start = Double(hour) * 15 + 1.6, end = Double(hour) * 15 + 13.4
-            context.stroke(arc(centre, radius, start, end), with: .color(Color.white.opacity(0.09)),
+            context.stroke(arc(centre, radius, start, end), with: .color(hudContrast.opacity(0.09)),
                 style: StrokeStyle(lineWidth: 2.2 * k, lineCap: .round))
             let spent = hour < hourly.count ? hourly[hour] : 0
             guard spent >= 0.0005, hour <= currentHour else { continue }
@@ -1394,7 +1605,7 @@ private struct ProviderDial: View {
                         .offset(y: 43)
                 }
             } else {
-                Circle().strokeBorder(Color.white.opacity(0.13), lineWidth: 1.5)
+                Circle().strokeBorder(hudContrast.opacity(0.13), lineWidth: 1.5)
                 ProviderMark(id: id, size: 24).foregroundStyle(muted)
             }
         }.frame(width: 104, height: 104)
@@ -1414,7 +1625,7 @@ private struct ProviderDial: View {
                     .foregroundStyle(pressing(window) ? amber : textColor)
                 Text("%").font(.system(size: 9, weight: .semibold)).foregroundStyle(muted)
             }
-            if let countdown = window.countdown { Text(countdown).font(.system(size: 9,weight:.medium)).foregroundStyle(.white.opacity(0.5)).frame(height:11).lineLimit(1).minimumScaleFactor(0.8) }
+            if let countdown = window.countdown { Text(countdown).font(.system(size: 9,weight:.medium)).foregroundStyle(hudContrast.opacity(0.5)).frame(height:11).lineLimit(1).minimumScaleFactor(0.8) }
         }.monospacedDigit()
     }
 
@@ -1428,14 +1639,14 @@ private struct ProviderDial: View {
                                  endAngle: .degrees(start + sweep * fraction), clockwise: false) }
             }
             let stroke = StrokeStyle(lineWidth: 6, lineCap: .round)
-            context.stroke(path(1), with: .color(.white.opacity(0.08)), style: stroke)
+            context.stroke(path(1), with: .color(hudContrast.opacity(0.08)), style: stroke)
             if window.remaining > 0 { context.stroke(path(min(1, window.remaining / 100)), with: .color(tint), style: stroke) }
             if let stamp = snapshot?.observed_at, let time = window.clockFraction(at: stamp) {
                 let angle = (start + sweep * time) * Double.pi / 180
                 func point(_ r: CGFloat) -> CGPoint { CGPoint(x: center.x + r * cos(angle), y: center.y + r * sin(angle)) }
                 let tick = Path { $0.move(to: point(radius - 5)); $0.addLine(to: point(radius + 5)) }
                 context.stroke(tick, with: .color(.black.opacity(0.65)), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                context.stroke(tick, with: .color(.white.opacity(0.9)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                context.stroke(tick, with: .color(hudContrast.opacity(0.9)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
             }
         }.accessibilityHidden(true)
     }
@@ -1549,7 +1760,7 @@ private struct PanelView: View {
             if model.sideLayout && model.edge == .right { sideRail }
         }
         .buttonStyle(InteractivePillButtonStyle())
-        .background(model.tab == .usage ? Color.black : islandBase)
+        .background(model.tab == .usage ? surface : islandBase)
         .frame(width: model.panelSize.width, height: model.panelSize.height)
         .font(.system(size: 13, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(textColor)
         .overlay(alignment: .top) {
@@ -1600,7 +1811,7 @@ private struct PanelView: View {
                                 .frame(width:28,height:26).contentShape(Rectangle())
                         }.help(tab.rawValue).accessibilityLabel(tab.rawValue)
                     }
-                }.background(.black,in:Capsule())
+                }.background(surface,in:Capsule())
             }
         }.contentShape(Rectangle()).onHover { railHover = $0 }
     }
@@ -1618,7 +1829,7 @@ private struct PanelView: View {
                         Image(systemName: tab.symbol).font(.system(size: 16, weight: .medium))
                         Text(tab.rawValue).font(.system(size: 10, weight: .semibold))
                     }.frame(width: 40, height: 48).contentShape(Rectangle())
-                    .foregroundStyle(selected ? mint : .white.opacity(hoverTab == tab ? 0.92 : 0.60))
+                    .foregroundStyle(selected ? mint : hudContrast.opacity(hoverTab == tab ? 0.92 : 0.60))
                     .background(selected ? mint.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 13,style:.continuous))
                     .overlay(alignment:.topTrailing) {
                         if (tab == .collaboration && model.peers.contains(where: { $0.pending && $0.expiry > Date() })) || (tab == .memory && !(model.data?.dreams ?? []).isEmpty) {
@@ -1636,7 +1847,7 @@ private struct PanelView: View {
                 }
                 icon("gearshape", "设置") { model.openSettings?() }
             }
-        }.padding(.vertical, 10).frame(width: 48).background(Color.black.opacity(0.14))
+        }.padding(.vertical, 10).frame(width: 48).background(hudContrast.opacity(0.03))
     }
 
     private var memoryView: some View {
@@ -1684,7 +1895,7 @@ private struct PanelView: View {
                     } else if let instruction = delivery.instruction {
                         Button("复制对话领取提示") { model.copy(instruction) }.buttonStyle(InteractivePillButtonStyle(prominent:true))
                     }
-                }.font(.caption).padding(10).background(.white.opacity(0.035))
+                }.font(.caption).padding(10).background(hudContrast.opacity(0.035))
             }
         }
     }
@@ -1716,7 +1927,7 @@ private struct PanelView: View {
                     }
                 }.padding(.horizontal,15).padding(.bottom,12)
             }.scrollIndicators(.hidden)
-        }.padding(.top,model.sideLayout ? 8 : 0).background(Color.black).contentTransition(.numericText())
+        }.padding(.top,model.sideLayout ? 8 : 0).background(surface).contentTransition(.numericText())
           .onChange(of:rows.count) { taskPage = min(taskPage,max(0,(rows.count-1)/3)) }
     }
 
@@ -1730,7 +1941,7 @@ private struct PanelView: View {
     private func pageButton(_ delta:Int,enabled:Bool) -> some View {
         Button { changeTaskPage(delta) } label: {
             Image(systemName:delta < 0 ? "chevron.left" : "chevron.right")
-                .font(.system(size:10,weight:.semibold)).foregroundStyle(enabled ? Color.white : muted.opacity(0.4))
+                .font(.system(size:10,weight:.semibold)).foregroundStyle(enabled ? textColor : muted.opacity(0.4))
                 .frame(width:22,height:22).background(Circle().fill(enabled ? rule : .clear)).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!enabled).help(delta < 0 ? "上一页" : "下一页")
          .keyboardShortcut(delta < 0 ? .leftArrow : .rightArrow,modifiers:.option)
@@ -1961,7 +2172,7 @@ private struct PanelView: View {
                     Spacer()
                     Text("本周已用")
                     TextField("0–100",text:$grokUsed).textFieldStyle(.plain).frame(width:46).focused($searching)
-                        .padding(4).background(.white.opacity(0.08),in:RoundedRectangle(cornerRadius:5))
+                        .padding(4).background(hudContrast.opacity(0.08),in:RoundedRectangle(cornerRadius:5))
                     Text("%")
                     Button("记录") {
                         guard let n = Double(grokUsed), (0...100).contains(n) else { model.notice("请输入 0 到 100",success:false); return }
@@ -2036,7 +2247,7 @@ private struct PanelView: View {
             Spacer()
             if isPinned {
                 Image(systemName: "line.3.horizontal").foregroundStyle(muted)
-                    .frame(width: 23, height: 25).overlay { WindowGrip().allowsHitTesting(!model.dockTop) }.help("拖动悬浮窗")
+                    .frame(width: 27, height: 28).overlay { WindowGrip().allowsHitTesting(!model.dockTop) }.help("拖动悬浮窗")
             }
             icon(isPinnedOpen ? "pin.fill" : "pin", isPinnedOpen ? "取消固定" : "固定展开") {
                 if isPinned { isPinnedOpen.toggle(); model.pinned = isPinnedOpen } else { pin() }
@@ -2048,7 +2259,8 @@ private struct PanelView: View {
     private func icon(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 12, weight: .medium))
-                .frame(width: 23, height: 25).contentShape(Rectangle())
+                .frame(width: 27, height: 28).contentShape(Rectangle())
+                .overlay(alignment:.topTrailing) { if symbol=="gearshape" && !model.release.isEmpty { Circle().fill(Color.red).frame(width:7,height:7) } }
         }.buttonStyle(InteractivePillButtonStyle()).foregroundStyle(muted).help(help).accessibilityLabel(help)
     }
 
@@ -2438,7 +2650,7 @@ private struct PanelView: View {
             TextField(model.tab == .favorites ? "搜索名称或网址" : "搜索项目笔记", text: $query).textFieldStyle(.plain).focused($searching)
             if !query.isEmpty { icon("xmark.circle.fill","清空搜索") { query = ""; searching = true } }
         }.padding(.horizontal, 12).frame(height: 36)
-         .background(.white.opacity(0.07), in: Capsule())
+         .background(hudContrast.opacity(0.07), in: Capsule())
          .overlay { Capsule().strokeBorder(searching ? mint.opacity(0.65) : rule,lineWidth:1).allowsHitTesting(false) }
     }
 
@@ -2636,7 +2848,7 @@ private struct PanelView: View {
         VStack(alignment: .leading, spacing: 8, content: content)
             .font(.system(size: 12)).controlSize(.small)
             .padding(.horizontal, 16).padding(.vertical, 12)
-            .background(.white.opacity(0.035))
+            .background(hudContrast.opacity(0.035))
             .overlay(alignment: .top) { hairline.padding(.leading, 12) }
     }
 
@@ -2788,11 +3000,11 @@ private struct IslandOutline: InsettableShape {
 // Codex Pacer v4.10.0, IslandView and QuotaDashboardView (MIT, see Codex-Pacer-LICENSE.txt).
 private func pacerColor(_ id: String) -> Color {
     switch id {
-    case "codex": return Color(red:0.55,green:0.84,blue:0.78)
-    case "claude": return Color(red:0.92,green:0.62,blue:0.44)
-    case "deepseek": return Color(red:0.51,green:0.59,blue:1)
-    case "grok": return .white
-    default: return Color(red:0.67,green:0.80,blue:1)
+    case "codex": return adaptive(0x8cd6c7,0x007365)
+    case "claude": return adaptive(0xeb9e70,0x9b4720)
+    case "deepseek": return adaptive(0x8296ff,0x4055bb)
+    case "grok": return hudContrast
+    default: return adaptive(0xabcCff,0x305fb5)
     }
 }
 
@@ -2856,7 +3068,7 @@ private struct TaskBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     var body: some View {
         GeometryReader { geometry in
-            Capsule().fill(.white.opacity(0.14))
+            Capsule().fill(hudContrast.opacity(0.14))
                 .overlay(alignment:.leading) {
                     Capsule().fill(tint).frame(width:geometry.size.width * CGFloat(min(100,max(0,percent)))/100)
                 }
@@ -2888,10 +3100,10 @@ private struct PacerStrip: View {
                 Text(child.label).foregroundStyle(child.tint)
             } else {
                 ZStack {
-                    Circle().strokeBorder(.white.opacity(0.14),lineWidth:2.5)
+                    Circle().strokeBorder(hudContrast.opacity(0.14),lineWidth:2.5)
                     if let turn {
                         Circle().inset(by:1.25).trim(from:0,to:CGFloat(turn.percent ?? 0)/100)
-                            .stroke(.white,style:StrokeStyle(lineWidth:2.5,lineCap:.round)).rotationEffect(.degrees(-90))
+                            .stroke(hudContrast,style:StrokeStyle(lineWidth:2.5,lineCap:.round)).rotationEffect(.degrees(-90))
                         if tasks.count > 1 { Text(String(tasks.count)).font(.system(size:10,weight:.bold)) }
                         else { ProviderMark(id:turn.client,size:12) }
                     } else if meter?.ending != nil {
@@ -2901,7 +3113,7 @@ private struct PacerStrip: View {
                 HStack(alignment:.firstTextBaseline,spacing:2) {
                     Text(rate(tasks.isEmpty ? [turn].compactMap { $0 } : tasks))
                     Text("t/s").font(.system(size:9,weight:.medium)).foregroundStyle(muted)
-                }.foregroundStyle(turn == nil ? muted : .white)
+                }.foregroundStyle(turn == nil ? muted : textColor)
             }
             if let turn, let percent = turn.percent, child?.state != "running" {
                 TaskBar(percent:percent,tint:pacerColor(turn.client)).padding(.horizontal,3)
@@ -2909,7 +3121,7 @@ private struct PacerStrip: View {
             } else { Spacer(minLength:5) }
             HStack(spacing:8) {
                 ZStack {
-                    Circle().strokeBorder(.white.opacity(0.14),lineWidth:2)
+                    Circle().strokeBorder(hudContrast.opacity(0.14),lineWidth:2)
                     if let selected {
                         Circle().inset(by:1).trim(from:0,to:selected.remaining/100)
                             .stroke(pacerColor(id),style:StrokeStyle(lineWidth:2,lineCap:.round))
@@ -2920,9 +3132,9 @@ private struct PacerStrip: View {
                 Text(balance ?? "—").foregroundStyle(pacerColor(id))
             }.id(id).transition(.opacity).help(model.name(id) + " · 剩余额度")
         }
-        .font(.system(size:13,weight:.semibold,design:.rounded)).foregroundStyle(.white)
-        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,12).frame(height:32)
-        .background(Color.black).animation(.easeInOut(duration:0.32),value:id)
+        .font(.system(size:13,weight:.semibold,design:.rounded)).foregroundStyle(textColor)
+        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,12).frame(height:34)
+        .background(surface).animation(.easeInOut(duration:0.32),value:id)
         .help(turn.map { model.name($0.client) + " · " + String($0.output) + " Token" } ?? "当前空闲")
     }
     private func rate(_ tasks:[CompactMeter.Turn]) -> String {
@@ -2966,9 +3178,9 @@ private struct DockStrip: View {
                     Text("\(percent)%").foregroundStyle(mint).font(.system(size:9,weight:.bold))
                 }
                 Spacer(minLength:4)
-                Rectangle().fill(.white.opacity(0.16)).frame(width:16,height:1).padding(.bottom,6)
+                Rectangle().fill(hudContrast.opacity(0.16)).frame(width:16,height:1).padding(.bottom,6)
                 ZStack {
-                    Circle().stroke(.white.opacity(0.14),lineWidth:2)
+                    Circle().stroke(hudContrast.opacity(0.14),lineWidth:2)
                     if let value = (windows.first { $0.minutes == model.period } ?? windows.first)?.remaining {
                         Circle().trim(from:0,to:value/100).stroke(pacerColor(id),lineWidth:2).rotationEffect(.degrees(-90))
                     }
@@ -2980,30 +3192,42 @@ private struct DockStrip: View {
                     Text(id == "deepseek" ? "¥" : "%").font(.system(size:9))
                 }.foregroundStyle(pacerColor(id))
             }.padding(.vertical,open ? 14 : 8).font(.system(size:11,weight:.semibold)).monospacedDigit().frame(width:32)
-             .foregroundStyle(.white).contentShape(Rectangle())
+             .foregroundStyle(textColor).contentShape(Rectangle())
     }
 }
 
 private struct IslandView: View {
     @ObservedObject var model: PanelModel
+    private var origin:UnitPoint {
+        switch model.edge {
+        case .right:return .trailing
+        case .left:return .leading
+        case .bottom:return .bottom
+        case .top:return .top
+        case .free:return .center
+        }
+    }
     let expand: () -> Void
     let collapse: () -> Void
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack(alignment: Alignment(horizontal: model.edge == .left ? .leading : model.edge == .right ? .trailing : .center,vertical:model.edge == .bottom ? .bottom : model.edge == .top ? .top : .center)) {
             if model.expanded {
                 PanelView(model: model, isPinned: true, collapse: collapse, pin: {})
-                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+                    .transition(.opacity.combined(with: .scale(scale:0.985,anchor:origin)))
+            } else if let turn=model.finish {
+                TurnReceipt(model:model,turn:turn,expand:expand).id(turn.start).transition(.opacity)
             } else {
                 TimelineView(.periodic(from: model.launched, by: 2)) { tick in
                     compactBar(at: tick.date)
                 }.frame(width: model.capsuleSize.width, height: model.capsuleSize.height)
                  .transition(.opacity)
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-         .background(Color.black)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: Alignment(horizontal:model.edge == .left ? .leading : model.edge == .right ? .trailing : .center,vertical:model.edge == .bottom ? .bottom : model.edge == .top ? .top : .center))
+         .background(surface)
          .clipShape(IslandOutline(edge:model.edge))
-         .environment(\.colorScheme,.dark).tint(mint)
+         .overlay { IslandOutline(edge:model.edge).strokeBorder(rule,lineWidth:0.65).allowsHitTesting(false) }
+         .preferredColorScheme(model.scheme).tint(mint)
     }
     @ViewBuilder private func compactBar(at date: Date) -> some View {
         if model.usesStrip {
@@ -3103,6 +3327,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var dragTimer: Timer?
     private var moving = false
     private var snap = IslandPlacement.Edge.free
+    private var dragOrigin: (panel:CGRect,bar:CGRect)?
+    private func rememberPlacement() {
+        let item = SavedPlacement(screen:displayID,placement:saved)
+        try? FileManager.default.createDirectory(at:positionFile.deletingLastPathComponent(),withIntermediateDirectories:true)
+        if let data=try? JSONEncoder().encode(item) { try? data.write(to:positionFile,options:.atomic) }
+    }
     private func display(_ screen:NSScreen) -> UInt32 {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
     }
@@ -3129,7 +3359,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             window.title = "Mempool · 设置"
             window.styleMask = [.titled,.closable,.miniaturizable]
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width:676,height:540))
+            window.setContentSize(NSSize(width:740,height:584))
             window.center()
             preferencesWindow = window
         }
@@ -3137,7 +3367,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         preferencesWindow?.makeKeyAndOrderFront(nil)
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.appearance = NSAppearance(named: .darkAqua)
+        model.applyTheme()
         popover.behavior = .transient
         popover.contentSize = model.panelSize
         popover.contentViewController = NSHostingController(rootView: PanelView(model: model, isPinned: false, collapse: { [weak self] in self?.popover.performClose(nil) }, pin: { [weak self] in self?.openHUD() }).glass(RoundedRectangle(cornerRadius: 20, style: .continuous)))
@@ -3164,12 +3394,28 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 }
             }
         }
+        model.restorePlacement = { [weak self] in
+            guard let self else {return}
+            self.model.dockTop=false;self.model.vertical=false
+            self.saved=IslandPlacement(edge:.free,x:0.85,y:0.08)
+            self.displayID=NSScreen.main.map(self.display) ?? 0
+            self.rememberPlacement()
+            self.showHUD(expanded:false,force:true)
+        }
+        model.finishLayout = { [weak self] in
+            guard let self, !self.moving else {return}
+            self.showHUD(expanded:false,force:true)
+        }
+        if model.installed && model.autoCheck { model.checkUpdate() }
         model.openSettings = { [weak self] in self?.settings() }
         model.refreshMeter()
         openHUD()
+        if CommandLine.arguments.contains("--preview-finish") {
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.5){ [weak self] in self?.model.previewFinish() }
+        }
         clock.start(model)
         let firstLaunch = !dreamPrefs.bool(forKey:"welcomeSeen")
-        if firstLaunch || CommandLine.arguments.contains("--settings") {
+        if (firstLaunch && !CommandLine.arguments.contains("--preview-finish")) || CommandLine.arguments.contains("--settings") {
             dreamPrefs.set(true,forKey:"welcomeSeen")
             settings(firstLaunch && !CommandLine.arguments.contains("--settings"))
         }
@@ -3202,12 +3448,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             guard let self else { return }
             if !self.moving {
                 self.hoverTimer?.invalidate()
+                self.morphTimer?.invalidate(); self.resizing = false
                 self.snap = self.saved.edge
                 self.moving = true
             }
             self.trackDrag(frame,released:released)
         }
-        w.escape = { [weak self] in self?.model.escapeKey.send() }
+        w.escape = { [weak self] in
+            if self?.model.finish != nil {self?.model.clearFinish()} else {self?.model.escapeKey.send()}
+        }
         w.search = { [weak self] in self?.model.searchKey.send() }
         tracking.display(IslandView(model: model, expand: { [weak self] in self?.showHUD(expanded: true) },
                                    collapse: { [weak self] in self?.showHUD(expanded: false) }))
@@ -3236,7 +3485,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func schedule(_ inside: Bool) {
         guard !resizing, !moving else { return }
         hoverTimer?.invalidate()
-        hoverTimer = Timer.scheduledTimer(withTimeInterval: inside ? 0.2 : 0.4, repeats: false) { [weak self] _ in
+        if model.finish != nil {
+            model.expireFinish(after:inside ? nil : 1.5)
+            if !inside {return}
+        }
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: inside ? (model.finish == nil ? 0.2 : 0.4) : 0.4, repeats: false) { [weak self] _ in
             guard let self, let panel = self.panel, !self.moving, NSEvent.pressedMouseButtons & 1 == 0 else { return }
             let hovered = panel.frame.contains(NSEvent.mouseLocation)
             guard hovered == inside else { return }
@@ -3244,6 +3497,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 self.schedule(false)
                 return
             }
+            if inside && self.model.finish != nil {self.model.tab = .usage}
             self.showHUD(expanded: inside)
         }
     }
@@ -3252,19 +3506,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard !moving else { return }
         let placement = model.dockTop ? IslandPlacement(edge:.top,x:0.5,y:0) : saved
         if model.edge != placement.edge { model.edge = placement.edge }
-        let size = expanded ? model.panelSize : capsuleSize
+        if expanded {model.clearFinish(layout:false)}
+        let targetSize = expanded ? model.panelSize : (model.finish != nil ? model.finishSize : nil)
+        let size = targetSize ?? capsuleSize
         guard let panel, force || !panel.isVisible || self.expanded != expanded || panel.frame.size != size else { return }
         hoverTimer?.invalidate()
         morphTimer?.invalidate()
         let animated = animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        withAnimation(animated ? .spring(response: 0.34, dampingFraction: 0.84) : nil) {
+        withAnimation(animated ? .easeOut(duration:expanded ? 0.22 : 0.15) : nil) {
             model.expanded = expanded
         }
         if !expanded { model.pinned = false; panel.makeFirstResponder(nil); panel.resignKey() }
         let screen = NSScreen.screens.first { display($0) == displayID } ?? NSScreen.main
         let bounds = screen?.visibleFrame ?? NSRect(origin:.zero,size:size)
-        panel.isMovable = !model.dockTop
-        var frame = placement.frame(in:bounds,barSize:capsuleSize,panel:expanded ? size : nil)
+        panel.isMovable = !model.dockTop && model.finish == nil
+        var frame = placement.frame(in:bounds,barSize:capsuleSize,panel:targetSize)
         frame.origin = CGPoint(x:frame.minX.rounded(),y:frame.minY.rounded())
         panel.hasShadow = expanded || placement.edge == .free
         resizing = true
@@ -3272,14 +3528,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             // Keep the actual hit region on the glass throughout the same damped spring as the content.
             let from = panel.frame
             let start = ProcessInfo.processInfo.systemUptime
-            let omega = 2 * Double.pi / 0.34, damping = 0.84
-            let frequency = omega * sqrt(1 - damping * damping)
+            let duration = model.finish != nil ? 0.40 : expanded ? 0.31 : 0.23
             let timer = Timer(timeInterval: 1/60, repeats: true) { [weak self, weak panel] timer in
                 guard let self, let panel else { timer.invalidate(); return }
                 let t = ProcessInfo.processInfo.systemUptime - start
-                let p = 1 - exp(-damping * omega * t) * (cos(frequency*t) + damping*omega/frequency * sin(frequency*t))
+                let p = 1 - pow(1 - min(1,t/duration),3)
                 func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * p }
-                if t < 0.48 {
+                if t < duration {
                     panel.setFrame(NSRect(x: mix(from.minX,frame.minX), y: mix(from.minY,frame.minY),
                                           width: mix(from.width,frame.width), height: mix(from.height,frame.height)), display: true)
                 } else {
@@ -3288,6 +3543,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     self.resizing = false
                     panel.invalidateShadow()
                     if expanded && !frame.contains(NSEvent.mouseLocation) { self.schedule(false) }
+                    if self.model.finish != nil && frame.contains(NSEvent.mouseLocation) {self.schedule(true)}
                 }
             }
             morphTimer = timer
@@ -3295,7 +3551,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         } else {
             panel.setFrame(frame, display: true)
             resizing = false
-            if !animate { schedule(frame.contains(NSEvent.mouseLocation)) }
+            if expanded && !frame.contains(NSEvent.mouseLocation) {schedule(false)}
+            if (!animate || model.finish != nil) && frame.contains(NSEvent.mouseLocation) {schedule(true)}
         }
         panel.orderFrontRegardless()
     }
@@ -3307,6 +3564,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     // Only user movement starts a placement change. Animations never persist intermediate frames.
     func windowWillMove(_ notification: Notification) {
         guard expanded, !resizing, !model.dockTop, notification.object as? NSWindow === panel else { return }
+        if let panel, let bounds = panel.screen?.visibleFrame {
+            dragOrigin = (panel.frame,IslandPlacement.collapsedFrame(saved,visible:bounds,size:capsuleSize))
+        }
         moving = true
         snap = saved.edge
         hoverTimer?.invalidate()
@@ -3330,9 +3590,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard released else { return }
         moving = false
         displayID = display(screen)
-        saved = .placement(edge:snap,visible:bounds,bar:frame)
-        let item = SavedPlacement(screen:displayID,placement:saved)
-        if let data = try? JSONEncoder().encode(item) { try? data.write(to:positionFile,options:.atomic) }
+        var anchor = frame
+        if expanded, let origin = dragOrigin {
+            anchor=origin.bar.offsetBy(dx:frame.minX-origin.panel.minX,dy:frame.minY-origin.panel.minY)
+            if snap == .left || snap == .right {anchor.origin.y = frame.midY-anchor.height/2}
+            if snap == .top || snap == .bottom {anchor.origin.x = frame.midX-anchor.width/2}
+        }
+        dragOrigin=nil
+        saved = .placement(edge:snap,visible:bounds,bar:anchor)
+        rememberPlacement()
         showHUD(expanded:expanded,force:true)
     }
 

@@ -83,7 +83,7 @@ async function run() {
   }
   if(cmd==='bookmark-suggest') return JSON.stringify(await (await import('./bookmarks.js')).suggestBookmarks())
   if(cmd==='bookmark-add') return (await import('./bookmarks.js')).saveBookmark(positionals[0]??'',positionals[1]??'')
-  if(cmd==='panel-muse'&&process.env.MEMPOOL_MUSE!=='1') return JSON.stringify({state:'disabled',grok_state:'unknown'})
+  if(cmd==='panel-muse'&&process.env.MEMPOOL_MUSE!=='1') return JSON.stringify({state:'disabled',grok_state:(await import('./external-meter.js')).grokDesktop()})
   if(cmd==='panel-muse') return JSON.stringify({...await (await import('./muse-quota.js')).museQuota(),grok_state:(await import('./external-meter.js')).grokDesktop()})
   if(cmd==='panel-activity') return JSON.stringify(await (await import('./usage.js')).usage())
   if(cmd==='dream') {

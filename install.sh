@@ -13,7 +13,7 @@ if ! command -v npm >/dev/null || ! node -e 'process.exit(+process.versions.node
 fi
 app="$HOME/Applications/Mempool Community.app"
 data="$HOME/.agent-mempool-community"
-if [[ -e "$app" || -L "$app" || -L "$data" ]]; then
+if [[ ( -e "$app" && ${1:-} != --upgrade ) || -L "$app" || -L "$data" ]]; then
   echo '安装位置已存在或数据目录为符号链接。请检查 README 的更新步骤。' >&2; exit 1
 fi
 mkdir -p "$HOME/Applications" "$data"
@@ -31,6 +31,7 @@ cp macos/.build/MempoolPopover "$bin/"
 cp -R dist config integrations package.json macos/Codex-Pacer-LICENSE.txt "$res/"
 cp -R node_modules/yaml "$res/node_modules/"
 node -p 'process.execPath' > "$res/node-path"
+cp scripts/update.sh "$res/"
 cp scripts/launch.sh "$bin/mempool"
 chmod 700 "$bin/mempool" "$bin/MempoolPopover"
 cat > "$stage/Contents/Info.plist" <<'PLIST'
@@ -46,8 +47,16 @@ cat > "$stage/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+version=$(node -p 'require("./package.json").version')
+plutil -replace CFBundleShortVersionString -string "$version" "$stage/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$version" "$stage/Contents/Info.plist"
 plutil -lint "$stage/Contents/Info.plist"
 "$bin/mempool" --cli --help >/dev/null
+if [[ ${1:-} == --upgrade && -e "$app" ]]; then
+  source scripts/swap.sh
+  swap_app "$app" "$stage"
+  exit 0
+fi
 mv -n "$stage" "$app"
 [[ ! -e "$stage" ]] || exit 1
 if [[ ! -e "$data/plugins" && ! -L "$data/plugins" ]]; then

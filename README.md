@@ -8,17 +8,26 @@
   检索项目笔记         核对内容后确认         回看来源
 ```
 
-## 一条命令安装
+## 一条命令安装或升级
+
+使用旧版时先退出社区版胶囊。下面命令也适用于首次安装，不会覆盖已有源码目录。
 
 适用 macOS 15+，需要 Git、Node.js 20+（推荐 24）、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。Node.js 可从 [官网下载](https://nodejs.org/)。
 
 ```bash
-git clone -q --depth 1 --branch v0.2.0 https://github.com/1559058283/agent-mempool.git "$HOME/agent-mempool-community" && bash "$HOME/agent-mempool-community/install.sh"
+(set -e; dir=$(mktemp -d); git clone -q --depth 1 --branch v0.3.0 https://github.com/1559058283/agent-mempool.git "$dir/src"; bash "$dir/src/install.sh" --upgrade)
 ```
 
 安装器通过 npm 安装锁定依赖，在本机编译 Swift，首次运行可能要几分钟。无需 GitHub 账号、机器人账号或模型密钥。启动后看屏幕边缘的黑色胶囊，或点菜单栏的大脑图标。再次打开用 Finder → 个人主目录 → 应用程序 → **Mempool Community**。不会自动设置开机启动。
 
-如果已下载源码，进入项目运行 `bash install.sh`。加 `--no-start` 可先安装再手动打开。安装器拒绝覆盖已有应用。
+如果已下载源码，进入项目运行 `bash install.sh`。加 `--no-start` 可先安装再手动打开。默认拒绝覆盖已有应用。显式传入 `--upgrade` 才会替换同一标识的社区版。
+
+### 自动发现与更新
+
+- 打开记忆页可查看已发现的应用。安装、能导入、已连接 MCP、能查询用量分别判断。Muse 和 Grok Bot 支持识别，暂不解析这两款应用的原生聊天。
+- Grok Bot 读取本机运行和登录状态，周用量手填。Muse 用量默认关闭，启用 `muse` 插件后需要本机 CLI 登录。两者的任务进度均需单独接入进度工具。
+- 从 v0.3.0 起，安装版启动时查询此仓库的 GitHub 最新正式发行版。可在「设置 → 软件更新」关闭或手动检查。只请求公开发行信息，不上传项目、会话和本地设置。
+- 发现新版时设置入口出现红点。点击「立即更新并重启」后才会下载该版本源码、安装锁定依赖并编译。使用 HTTPS，信任本仓库发布者与 GitHub 标签，未提供独立签名。编译成功后替换应用，启动失败回滚。旧应用保存在 ~/Applications/.mempool-previous.*/previous，记忆与插件目录保持原位。
 
 ## 第一次使用
 
@@ -119,4 +128,4 @@ npm test
 npm run menubar:build
 ```
 
-测试使用临时目录。缺少可选组件时相关测试可能跳过。更新时先退出应用，将旧应用移至其他目录备份，再从新版本源码执行安装。卸载时退出应用，移除个人应用程序中的 Mempool Community 和自行下载的源码目录。记忆目录保留，如要清除请先备份。
+测试使用临时目录。缺少可选组件时相关测试可能跳过。更新可用应用内入口或上方升级命令。卸载时退出应用，移除个人应用程序中的 Mempool Community 和自行下载的源码目录。记忆目录保留，如要清除请先备份。

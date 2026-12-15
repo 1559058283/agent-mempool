@@ -1,4 +1,6 @@
 [
+  {"id": "muse", "name": "Muse", "category": "desktop", "appNames": ["Muse.app"], "binaries": ["muse"], "dataDirs": ["Library/Application Support/Muse"], "sessionSources": [], "memoryDirs": [], "mcpConfigPaths": []},
+  {"id": "grok", "name": "Grok Bot", "category": "desktop", "appNames": ["Grok Bot.app"], "binaries": ["grok"], "dataDirs": ["Library/Application Support/Grok Bot"], "sessionSources": [], "memoryDirs": [], "mcpConfigPaths": []},
   {"id": "codex", "name": "Codex", "category": "desktop", "appNames": ["Codex.app"], "binaries": ["codex"], "dataDirs": [".codex"], "sessionSources": [".codex/sessions"], "memoryDirs": [], "mcpConfigPaths": [".codex/config.toml"]},
   {"id": "claude", "name": "Claude Code", "category": "cli", "appNames": ["Claude.app"], "binaries": ["claude"], "dataDirs": [".claude"], "sessionSources": [".claude/projects"], "memoryDirs": [], "mcpConfigPaths": [".claude.json", ".claude/.mcp.json"]},
   {"id": "antigravity", "name": "Antigravity", "category": "desktop", "appNames": ["Antigravity.app"], "binaries": ["agy", "antigravity"], "dataDirs": [".gemini/antigravity"], "sessionSources": [".gemini/antigravity/brain"], "memoryDirs": [], "mcpConfigPaths": [".gemini/antigravity/mcp_config.json", ".gemini/config/mcp_config.json"]},
