@@ -17,12 +17,20 @@
 适用 macOS 15+，需要 Git、Node.js 20+（推荐 24）、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。Node.js 可从 [官网下载](https://nodejs.org/)。
 
 ```bash
-(set -e; dir=$(mktemp -d); git clone -q --depth 1 --branch v0.5.1 https://github.com/1559058283/agent-mempool.git "$dir/src"; bash "$dir/src/install.sh" --upgrade)
+(set -e; dir=$(mktemp -d); git clone -q --depth 1 --branch v0.5.2 https://github.com/1559058283/agent-mempool.git "$dir/src"; bash "$dir/src/install.sh" --upgrade)
 ```
 
 安装器通过 npm 安装锁定依赖，在本机编译 Swift，首次运行可能要几分钟。无需 GitHub 账号、机器人账号或模型密钥。启动后看屏幕边缘的黑色胶囊，或点菜单栏的大脑图标。再次打开用 Finder → 个人主目录 → 应用程序 → **Mempool Community**。不会自动设置开机启动。
 
 如果已下载源码，进入项目运行 `bash install.sh`。加 `--no-start` 可先安装再手动打开。默认拒绝覆盖已有应用。在本地源码目录运行 `bash install.sh --upgrade` 会替换同一标识的社区版。新版通过启动检查后自动清理旧版，启动失败则恢复旧版。记忆和插件目录保持原位。
+
+### 旧版提示无法连接 GitHub 时
+
+旧版只走 REST API。如果多人共用出口 IP，可能一起遇到限流。退出旧版，下载 [v0.5.2 源码包](https://codeload.github.com/1559058283/agent-mempool/zip/refs/tags/v0.5.2)，解压后在终端执行以下命令。目录不同时请替换路径。
+
+```bash
+bash "$HOME/Downloads/agent-mempool-0.5.2/install.sh" --upgrade
+```
 
 ### 自动发现与更新
 
@@ -31,7 +39,7 @@
 
 - 打开记忆页可查看已发现的应用。安装、能导入、已连接 MCP、能查询用量分别判断。Muse 和 Grok Bot 支持识别，暂不解析这两款应用的原生聊天。
 - Grok Bot 读取本机运行和登录状态，周用量手填。Muse 用量默认关闭，启用 `muse` 插件后需要本机 CLI 登录。两者的任务进度均需单独接入进度工具。
-- 从 v0.3.0 起，安装版启动时查询此仓库的 GitHub 最新正式发行版。可在「设置 → 软件更新」关闭或手动检查。只请求公开发行信息，不上传项目、会话和本地设置。
+- 从 v0.5.2 起，启动时优先查询 GitHub 正式版跳转地址，正常情况下不消耗 REST API 额度。成功结果缓存 6 小时，手动检查可立即刷新。跳转不可用时才查询 API，限流时尽量显示恢复时间。下载优先走 codeload.github.com，失败后尝试 Git。可在「设置 → 软件更新」关闭或手动检查。只请求公开发行信息，不上传项目、会话和本地设置。
 - 发现新版时设置入口出现红点。点击「立即更新并重启」后才会下载该版本源码、安装锁定依赖并编译。使用 HTTPS，信任本仓库发布者与 GitHub 标签，未提供独立签名。编译成功后替换应用，启动失败回滚。旧应用保存在 ~/Applications/.mempool-previous.*/previous，记忆与插件目录保持原位。
 
 ## 第一次使用

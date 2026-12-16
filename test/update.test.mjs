@@ -24,3 +24,54 @@ for(const success of [false,true]) test('bundle swap '+(success?'success':'rollb
   assert.ok(!fs.readdirSync(home).some(name=>name.startsWith('.mempool-previous.')))
   assert.ok(!fs.existsSync(path.join(home,'.mempool-update.lock')))
 })
+
+test('release redirect avoids REST, rejects other hosts and reports fallback errors',t=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'check-release-'))
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+  fs.writeFileSync(path.join(tmp,'curl'),`#!/bin/bash
+case "$*" in
+  *api.github.com*)
+    while (( $# )); do
+      case "$1" in -D) headers=$2;; -o) body=$2;; esac
+      shift
+    done
+    touch "$TMPROOT/api"
+    case "$MODE" in
+      quota) printf 'x-ratelimit-remaining: 0\\r\\nx-ratelimit-reset: 1999999999\\r\\n' > "$headers"; echo 403;;
+      forbidden) touch "$headers";echo 403;;
+      timeout) exit 28;;
+      dns) exit 6;;
+      bad) echo '{"tag_name":"v2.0.0-beta"}' > "$body";echo 200;;
+      *) echo '{"tag_name":"v2.0.1"}' > "$body";echo 200;;
+    esac;;
+  *) echo "302 https://$HOSTNAME_TEST/1559058283/agent-mempool/releases/tag/v1.2.3";;
+esac\n`,{mode:0o700})
+  function check(mode,host='example.org'){
+    return spawnSync('bash',['scripts/update.sh','--check'],{encoding:'utf8',env:{...process.env,PATH:tmp+':'+process.env.PATH,TMPROOT:tmp,HOSTNAME_TEST:host,MODE:mode}})
+  }
+  assert.equal(check('normal','github.com').stdout.trim(),'v1.2.3')
+  assert.equal(fs.existsSync(path.join(tmp,'api')),false)
+  assert.equal(check('normal').stdout.trim(),'v2.0.1')
+  assert.equal(check('quota').stdout.trim(),'1999999999')
+  for(const [mode,status] of Object.entries({dns:16,timeout:17,quota:19,forbidden:20,bad:21}))
+    assert.equal(check(mode).status,status,mode)
+})
+
+test('download from codeload or Git fallback only installs matching versions',t=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'release-download-'))
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+  const src=path.join(tmp,'agent-mempool-1.2.3')
+  fs.mkdirSync(src)
+  fs.writeFileSync(path.join(src,'package.json'),'{"version":"1.2.3"}')
+  fs.writeFileSync(path.join(src,'install.sh'),'echo "$1"')
+  for(const [name,script] of Object.entries({
+    curl:'[[ "$MODE" == archive ]] || exit 28; tar -czf "$8" -C "$TMPROOT" agent-mempool-1.2.3',
+    git:'[[ "$MODE" != offline ]] || exit 1; cp -R "$TMPROOT/agent-mempool-1.2.3" "${!#}"'
+  }))fs.writeFileSync(path.join(tmp,name),'#!/bin/bash\n'+script+'\n',{mode:0o700})
+  function run(mode,tag='v1.2.3'){
+    return spawnSync('bash',['scripts/update.sh',tag],{encoding:'utf8',env:{...process.env,PATH:tmp+':'+process.env.PATH,TMPROOT:tmp,MODE:mode}})
+  }
+  for(const mode of ['archive','fallback'])assert.equal(run(mode).stdout.trim(),'--upgrade')
+  assert.equal(run('offline').status,22)
+  assert.equal(run('fallback','v1.2.4').status,3)
+})

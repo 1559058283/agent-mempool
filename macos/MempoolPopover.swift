@@ -1251,26 +1251,57 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.1" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.2" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
-    func checkUpdate() {
+    private func showRelease(_ tag:String, cached:Bool=false) {
+        let newer=String(tag.dropFirst()).compare(version,options:.numeric) == .orderedDescending
+        release=newer ? tag : ""
+        updateStatus=(newer ? "有新版本 "+tag : "已是最新版本") + (cached ? "（上次检查）" : "")
+    }
+    func checkUpdate(automatic:Bool=false) {
         guard !updating else {return}
+        let pattern="^v[0-9]+[.][0-9]+[.][0-9]+$"
+        let now=Date().timeIntervalSince1970
+        let age=now-dreamPrefs.double(forKey:"releaseCheckedAt")
+        if automatic, age>=0, age<21600, let tag=dreamPrefs.string(forKey:"checkedTag"),
+           tag.range(of:pattern,options:.regularExpression) != nil {
+            showRelease(tag,cached:true)
+            return
+        }
         updating=true
         updateStatus="正在检查更新…"
-        let url=URL(string:"https://api.github.com/repos/1559058283/agent-mempool/releases/latest")!
-        URLSession.shared.dataTask(with:URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:12)) { data,response,_ in
+        let script=installed ? Bundle.main.bundlePath+"/Contents/Resources/update.sh" :
+            Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("scripts/update.sh").path
+        DispatchQueue.global(qos:.utility).async {
+            let job=Process(), pipe=Pipe()
+            job.executableURL=URL(fileURLWithPath:"/bin/bash")
+            job.arguments=[script,"--check"]
+            job.standardOutput=pipe
+            job.standardError=FileHandle.nullDevice
+            let status:Int32
+            do {try job.run();job.waitUntilExit();status=job.terminationStatus}
+            catch {status=18}
+            pipe.fileHandleForWriting.closeFile()
+            let value=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
             DispatchQueue.main.async {
                 self.updating=false
-                guard (response as? HTTPURLResponse)?.statusCode==200, let data,
-                      let json=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
-                      let tag=json["tag_name"] as? String,
-                      tag.range(of:"^v[0-9]+[.][0-9]+[.][0-9]+$",options:.regularExpression) != nil
-                else { self.updateStatus="无法连接 GitHub，请稍后再试。";return }
-                let newer=String(tag.dropFirst()).compare(self.version,options:.numeric) == .orderedDescending
-                self.release=newer ? tag : ""
-                self.updateStatus=newer ? "有新版本 "+tag : "已是最新版本"
+                switch status {
+                case 0 where value.range(of:pattern,options:.regularExpression) != nil:
+                    dreamPrefs.set(value,forKey:"checkedTag")
+                    dreamPrefs.set(Date().timeIntervalSince1970,forKey:"releaseCheckedAt")
+                    self.showRelease(value)
+                case 16: self.updateStatus="无法解析 GitHub 域名，请检查 DNS 或 VPN。"
+                case 17: self.updateStatus="连接 GitHub 超时，请检查网络或代理。"
+                case 19:
+                    if let reset=Double(value),reset>now {
+                        self.updateStatus="GitHub 已限流，请在 "+Date(timeIntervalSince1970:reset).formatted(date:.omitted,time:.shortened)+" 后重试。"
+                    } else {self.updateStatus="GitHub 已限流，请稍后重试。"}
+                case 20: self.updateStatus="GitHub 拒绝访问（403），请检查网络策略。"
+                case 21: self.updateStatus="版本信息无效，请稍后重试。"
+                default: self.updateStatus="无法读取 GitHub 版本，请检查网络。"
+                }
             }
-        }.resume()
+        }
     }
     func installUpdate() {
         guard installed,!updating,!release.isEmpty else { return }
@@ -1285,6 +1316,7 @@ private final class PanelModel: ObservableObject {
         job.terminationHandler={ process in
             DispatchQueue.main.async {
                 if process.terminationStatus==0 { NSApp.terminate(nil) }
+                else if process.terminationStatus==22 { self.updating=false;self.updateStatus="源码下载失败，请检查 GitHub 和 codeload.github.com 的网络连接。" }
                 else { self.updating=false;self.updateStatus="未完成更新。请检查网络、磁盘与编译环境后重试。" }
             }
         }
@@ -4315,7 +4347,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             guard let self, !self.moving else {return}
             self.showHUD(expanded:false,force:true)
         }
-        if model.installed && model.autoCheck { model.checkUpdate() }
+        if model.installed && model.autoCheck { model.checkUpdate(automatic:true) }
         model.openSettings = { [weak self] in self?.settings() }
         model.refreshMeter()
         openHUD()
