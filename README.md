@@ -17,7 +17,7 @@
 适用 macOS 15+，需要 Git、Node.js 20+（推荐 24）、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。Node.js 可从 [官网下载](https://nodejs.org/)。
 
 ```bash
-(set -e; dir=$(mktemp -d); git clone -q --depth 1 --branch v0.5.0 https://github.com/1559058283/agent-mempool.git "$dir/src"; bash "$dir/src/install.sh" --upgrade)
+(set -e; dir=$(mktemp -d); git clone -q --depth 1 --branch v0.5.1 https://github.com/1559058283/agent-mempool.git "$dir/src"; bash "$dir/src/install.sh" --upgrade)
 ```
 
 安装器通过 npm 安装锁定依赖，在本机编译 Swift，首次运行可能要几分钟。无需 GitHub 账号、机器人账号或模型密钥。启动后看屏幕边缘的黑色胶囊，或点菜单栏的大脑图标。再次打开用 Finder → 个人主目录 → 应用程序 → **Mempool Community**。不会自动设置开机启动。
@@ -198,3 +198,12 @@ npm run menubar:build
 ```
 
 测试使用临时目录。缺少可选组件时相关测试可能跳过。更新可用应用内入口或上方升级命令。卸载时退出应用，移除个人应用程序中的 Mempool Community 和自行下载的源码目录。记忆目录保留，如要清除请先备份。
+
+
+## 可选的 SAG2 本地索引
+
+社区版默认无需安装 SAG2。需要使用时，在源码目录执行 `bash integrations/sag2/install.sh`。需提供 uv、支持 SQLite 扩展的 Python 3.11+ 和 C 编译器。安装脚本按固定版本和校验值下载官方依赖，不会自动开启云端评分。已安装 SAG2 的用户升级胶囊即可复用现有运行环境。
+
+每个记忆目录只维护一份 `sag2-cache/index.sqlite`，本机 SAG2 和 Jev 共用。首次查询建立索引，后续按脱敏标题和正文的 SHA-256 对比。相同内容直接复用，发生变化时只更新差异分块并重算全库统计。切换项目或检索范围会替换候选集合，频繁切换收益较小。并发占用或目录不可写时退回临时索引。
+
+缓存含脱敏文本，未加密。目录权限为 700，文件权限为 600。删除或停用卡片后，在下次成功同步时移出索引，SQLite 可能保留空闲页。设 `MEMPOOL_SAG2_CACHE=off` 并重启客户端可改用临时索引。关闭开关不会删除旧缓存，退出相关进程后可手动移除该缓存目录。

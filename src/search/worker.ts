@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
 
 // Reuse only trusted local Python imports in one sequential MCP connection.
-// No client-provided command, cloud credentials or cross-request document index.
+// No client-provided command or cloud credentials. The adapter syncs its index per request.
 export function pythonWorker(command:string[],idle=30000){
   const child=spawn(command[0],[...command.slice(1),'--lines'],{
     cwd:homedir(),env:{HOME:homedir(),PATH:'/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin',LANG:'en_US.UTF-8'},

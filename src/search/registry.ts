@@ -4,7 +4,7 @@ import {execFile} from 'node:child_process'
 import {homedir} from 'node:os'
 import {isAbsolute,join} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {home,localSettings,redact} from '../store.js'
+import {home,local,localSettings,redact} from '../store.js'
 import {xerjScores} from '../xerj.js'
 import {rank} from './bm25.js'
 
@@ -61,8 +61,13 @@ function stdio(command:string[],jev=false):Provider {
     child.stdin!.on('error',reject).end(payload)
   })
 }
+function cacheArgs(){
+  if(process.env.MEMPOOL_SAG2_CACHE==='off')return []
+  try{return ['--cache',local('sag2-cache')]}catch{return []}
+}
 const sagCommand=[join(homedir(),'.local/share/agent-mempool/sag2-v1/venv/bin/python'),'-I',
-  fileURLToPath(new URL('../../integrations/sag2/search.py',import.meta.url))]
+  fileURLToPath(new URL('../../integrations/sag2/search.py',import.meta.url)),
+  ...cacheArgs()]
 registerSearch('sag2',stdio(sagCommand))
 registerSearch('sag2-jev',stdio([...sagCommand,'--jev'],true))
 

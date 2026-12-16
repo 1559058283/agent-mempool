@@ -20,6 +20,9 @@
 !/integrations/
 !/integrations/sag2/
 !/integrations/sag2/search.py
+!/integrations/sag2/install.sh
+!/integrations/sag2/tokenizer.sh
+!/integrations/sag2/checksums.txt
 !/install.sh
 !/scripts/detach-legacy-skill.mjs
 

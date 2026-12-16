@@ -131,7 +131,7 @@ test('诊断不触发第三方插件、远程 Xerj 或 Jev，严格模式不伪�
     assert.ok(list.filter(c=>c.name!=='local-bm25').every(c=>c.state==='disabled'))
   }finally{fs.unlinkSync(file)}
 })
-test('短时复用仅保留运行时，删除和替换的卡片不再召回',async t=>{
+test('短时复用会同步索引，删除和替换的卡片不再召回',async t=>{
   if(!fs.existsSync(path.join(os.homedir(),'.local/share/agent-mempool/sag2-v1/venv/bin/python')))return t.skip('未安装 SAG2')
   const stop=(await import('../dist/search/registry.js')).enableSessionReuse()
   const query=async()=> (await searchReport(r,'ZincLime',false,3,'sag2',true)).hits
