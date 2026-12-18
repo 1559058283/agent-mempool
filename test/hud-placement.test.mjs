@@ -62,6 +62,14 @@ func checkMotion() {
                     let motion = HUDMorph(from:start, to:end, within:bounds)
                     assert(motion.frames.first == start && motion.frames.last == end)
                     assert(motion.duration >= 0.4 && motion.duration < 0.75)
+                    // Expanding may pass the target by at most 1% of its travel.
+                    // The contracting axis must stop without bouncing back.
+                    for (a,b) in zip(motion.frames, motion.frames.dropFirst()) {
+                        if end.width < start.width { assert(b.width <= a.width + 0.001) }
+                        if end.height < start.height { assert(b.height <= a.height + 0.001) }
+                        assert(b.width <= max(start.width,end.width) + abs(start.width-end.width)*0.01 + 0.001)
+                        assert(b.height <= max(start.height,end.height) + abs(start.height-end.height)*0.01 + 0.001)
+                    }
                     assert(bounds.contains(motion.envelope))
                     for frame in motion.frames {
                         assert(motion.envelope.contains(frame) && !frame.isEmpty)

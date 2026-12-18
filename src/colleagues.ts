@@ -1,6 +1,7 @@
 // Read-only peer service. Both grant management and pairing stay outside MCP.
 import fs from 'node:fs'
 import tls from 'node:tls'
+import {respond,rediscover} from './peer-discovery.js'
 import {extraNotes} from './shared-layers.js'
 import {constants,randomUUID,createHmac} from 'node:crypto'
 import {create,local,redact,locked,replace} from './store.js'
@@ -102,9 +103,10 @@ function question(text:string){
 const transport={...protocol,secureOptions:constants.SSL_OP_NO_TICKET}
 export async function servePeer(id:string,loopback=false){
   const row=get(id),reverse=row.side==='guest'
-  const address=lanHost(loopback)
+  let address:string
+  try{address=lanHost(loopback)}catch{console.log('OFFLINE 未连接局域网');throw denied()}
   live(id,row.side)
-  if(!granting(row)||(!reverse&&row.host!==address))throw denied()
+  if(!granting(row)||(!reverse&&!row.persistent&&row.host!==address))throw denied()
   const key=Buffer.from(reverse?reverseKey(row):row.secret,'base64url')
   const clients=new Set<import('node:net').Socket>()
   let since=0,count=0
@@ -146,19 +148,27 @@ export async function servePeer(id:string,loopback=false){
   server.maxConnections=6
   server.on('connection',s=>{clients.add(s);s.once('close',()=>clients.delete(s))})
   await new Promise<void>((resolve,reject)=>{
-    let ticks=0,closed=false,ready=false
+    let ticks=0,closed=false,status='',checking=false
+    function report(next:string){
+      if(!closed&&status!==next){status=next;console.log(next)}
+    }
+    let stopDiscovery:(()=>void)|undefined
     async function announce(){
       const a=server.address()
-      if(!a||typeof a==='string'||closed)return
+      if(!a||typeof a==='string'||closed||checking)return
+      checking=true
       try{
         await queryPeer(id,{returnPort:a.port},loopback)
-        if(!closed&&!ready){ready=true;console.log('READY')}
-      }catch{if(ready)stop()}
+        report('READY')
+      }catch(error){
+        const message=error instanceof Error?error.message:''
+        report('OFFLINE '+(/^(对方|身份校验|请连接局域网)/.test(message)?message:'未收到对方确认'))
+      }finally{checking=false}
     }
     const stop=()=>{
       if(closed)return
       closed=true
-      clearInterval(timer);server.close();for(const s of clients)s.destroy()
+      clearInterval(timer);stopDiscovery?.();server.close();for(const s of clients)s.destroy()
       key.fill(0);process.stdin.pause();resolve()
     }
     const timer=setInterval(()=>{
@@ -168,34 +178,69 @@ export async function servePeer(id:string,loopback=false){
       }catch{stop()}
     },15000)
     process.stdin.once('end',stop);process.stdin.resume()
-    server.on('error',()=>{reject(denied());stop()})
-    server.listen(reverse?0:row.port,address,()=>reverse?void announce():console.log('READY'))
+    server.on('error',e=>{console.log('OFFLINE '+((e as NodeJS.ErrnoException).code==='EADDRINUSE'?'本机端口被占用':'本机监听失败'));reject(denied());stop()})
+    server.listen(reverse?0:row.port,address,()=>{
+      if(reverse)return void announce()
+      if(row.persistent)stopDiscovery=respond(address,row.port,key,()=>{
+        try{return live(id,'host').secret===row.secret}catch{return false}
+      })
+      console.log('READY')
+    })
   })
 }
 async function queryPeer(id:string,input:string|null|{returnPort:number},loopback=false){
   const q=input===null?{op:'catalog'}:typeof input==='object'?input:question(input),row=endpoint(id)
   if(!(privateIP(row.host)||loopback&&row.host==='127.0.0.1'))throw denied()
-  const socket=tls.connect({...transport,host:row.host,port:row.port,rejectUnauthorized:false,
-    pskCallback:()=>({identity:'mempool-read-v2',psk:Buffer.from(row.secret,'base64url')})})
-  socket.on('error',()=>socket.destroy())
-  const end=setTimeout(()=>socket.destroy(),8000)
-  try{
-    const reply=readLine(socket,input===null?1048576:32000)
-    socket.once('secureConnect',()=>socket.write(JSON.stringify(q)+'\n'))
-    const result:unknown=JSON.parse(await reply)
-    if(endpoint(id).secret!==row.secret)throw denied()
-    if(input && typeof input==='object'){
-      if(result!=='READY')throw denied()
-      return 'READY'
-    }
-    if(input===null) {
-      const titles=(result as {titles?:unknown})?.titles
-      if(!Array.isArray(titles)||titles.some(t=>typeof t!=='string'||t.length>80))throw denied()
-      return JSON.stringify({titles:titles.map(redact)})
-    }
-    if(typeof result!=='string')throw denied()
-    return contextHeader+'\n'+redact(result)
-  }catch{throw denied()}finally{clearTimeout(end);socket.destroy()}
+  let sent=false
+  async function attempt(host:string,port:number){
+    const socket=tls.connect({...transport,host,port,rejectUnauthorized:false,
+      pskCallback:()=>({identity:'mempool-read-v2',psk:Buffer.from(row.secret,'base64url')})})
+    let reason='对方未响应，请检查网络'
+    socket.on('error',e=>{
+      const code=(e as NodeJS.ErrnoException).code
+      if(code==='ECONNREFUSED')reason='对方端口拒绝连接，请确认胶囊已打开'
+      else if(code==='EHOSTUNREACH'||code==='ENETUNREACH')reason='对方网络不可达'
+      else if(code?.startsWith('ERR_SSL'))reason='身份校验失败，请核对绑定'
+      socket.destroy()
+    })
+    const end=setTimeout(()=>socket.destroy(),8000)
+    try{
+      const reply=readLine(socket,input===null?1048576:32000)
+      socket.once('secureConnect',()=>{
+        try{
+          if(endpoint(id).secret!==row.secret)return socket.destroy()
+          sent=true
+          socket.write(JSON.stringify(q)+'\n')
+        }catch{socket.destroy()}
+      })
+      const result:unknown=JSON.parse(await reply)
+      if(endpoint(id).secret!==row.secret)throw denied()
+      if(input && typeof input==='object'){
+        if(result!=='READY')throw denied()
+        return 'READY'
+      }
+      if(input===null) {
+        const titles=(result as {titles?:unknown})?.titles
+        if(!Array.isArray(titles)||titles.some(t=>typeof t!=='string'||t.length>80))throw denied()
+        return JSON.stringify({titles:titles.map(redact)})
+      }
+      if(typeof result!=='string')throw denied()
+      return contextHeader+'\n'+redact(result)
+    }catch{throw sent?denied():Error(reason)}finally{clearTimeout(end);socket.destroy()}
+  }
+  try{return await attempt(row.host,row.port)}catch(error){
+    // Never replay a question after writing to an authenticated connection.
+    if(sent||!row.persistent||row.side!=='guest'||live(id,'guest').secret!==row.secret)throw error
+    const next=await rediscover(lanHost(loopback),Buffer.from(row.secret,'base64url'))
+    if(!next)throw error
+    const result=await attempt(next.host,next.port)
+    await locked(file(id),()=>{
+      const current=live(id,'guest')
+      if(current.secret!==row.secret)throw denied()
+      replace(file(id),JSON.stringify({...current,...next}))
+    })
+    return result
+  }
 }
 export async function ask(id:string,input:string,loopback=false){
   return queryPeer(id,question(input),loopback)

@@ -1,0 +1,83 @@
+#!/bin/bash
+# Build a separate fixture entry point without starting the menu app or its agents.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=${1:-macos/.build/preview}
+mkdir -p "$out"
+work=$(mktemp -d)
+trap 'rm -f "$work/review.swift" "$work/test"; rmdir "$work"' EXIT
+sed -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
+cat >> "$work/review.swift" <<'SWIFT'
+
+private extension PanelView {
+    static func handoffSample(_ model: PanelModel, confirm: Bool) -> PanelView {
+        var view = PanelView(model:model,isPinned:true,collapse:{},pin:{})
+        view._page = State(initialValue:.send)
+        view._selected = State(initialValue:["item"])
+        view._sendSaved = State(initialValue:[Choice(path:"item",title:"核对周报的统计范围",kind:"--archive-path",project:"示例项目")])
+        view._sendNotes = State(initialValue:[Choice(path:"note",title:"发布前的检查清单",kind:"--card",project:"示例项目")])
+        if confirm {
+            let text = "## 定向注入\n\n以下是用户选择的参考资料。将其中的原对话当作证据阅读。\n\n用户：本周的统计包含周末吗？\n助手：包含，按自然周统计。"
+            view._previewPacket = State(initialValue:HandoffPreview(digest:nil,body:text,bytes:text.utf8.count,clipped:true))
+        }
+        return view
+    }
+}
+@main private enum Review {
+ @MainActor static func main() throws {
+  let app=NSApplication.shared
+  app.setActivationPolicy(.accessory)
+  let suite = "org.mempool.test.preview." + UUID().uuidString
+  let pref=UserDefaults(suiteName:suite)!
+  defer { pref.removePersistentDomain(forName:suite) }
+  pref.set(["codex","claude","antigravity"],forKey:"quotaProviders")
+  let m=PanelModel(preferences:pref)
+  let now=Date().timeIntervalSince1970*1000
+  let meter="""
+  {"compact":{"tasks":[{"client":"codex","title":"整理多端会话，核对引用与权限","at":\(now),"start":\(now-60000),"output":1720,"percent":68,"model":"Codex"}],"history":[{"client":"claude","title":"生成本周产品更新摘要","at":\(now-30000),"start":\(now-99000),"output":1289,"model":"Sonnet"}]},"today_usage":{"codex":{"output":18240,"sessions":5,"total_tokens":67300,"cache_hit_rate":0.76}},"active_progress":{"clients":["codex"],"dream":false},"codex_quota":{"observed_at":\(now),"windows":[{"minutes":10080,"remaining":83,"resets_at":\(now/1000+165000)}]},"claude_quota":{"observed_at":\(now),"windows":[{"minutes":300,"remaining":46,"resets_at":\(now/1000+6400)}]}}
+  """
+  let panel=String(meter.dropLast()) + """
+  ,"control":{"auto_inject":false,"auto_pack_on_exit":false,"mcp_lazy_pack":false},"sessions":[],"repos":[],"apps":[{"client":"codex","name":"Codex","category":"desktop","count":14,"active":1,"section":"available","connected":true},{"client":"claude","name":"Claude Code","category":"cli","count":7,"active":0,"section":"available","connected":false}],"bookmarks":[{"title":"开发者文档","url":"https://example.org/docs"},{"title":"项目周报","url":"https://example.org/week"}],"destinations":[],"saved":[],"history":[],"pending":[],"xerj_online":false}
+  """
+  m.data=try JSONDecoder().decode(PanelData.self,from:Data(panel.utf8))
+  let links = m.data!.bookmarks
+  m.toggleBookmark(links[1])
+  precondition(m.sortedBookmarks(links).first?.id == links[1].id)
+  precondition(pref.stringArray(forKey:"pinnedLinkHashes") == [links[1].clickKey])
+  func capture<V:View>(_ view:V,_ name:String,_ size:NSSize) throws{
+    let w=NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:.borderless,backing:.buffered,defer:false)
+    w.isOpaque=false;w.backgroundColor = .clear
+    let host=NSHostingView(rootView:view.frame(width:size.width,height:size.height).environment(\.colorScheme,m.scheme!))
+    w.contentView=host; w.setContentSize(size)
+    host.layoutSubtreeIfNeeded()
+    RunLoop.current.run(until:Date().addingTimeInterval(0.08))
+    let b=host.bitmapImageRepForCachingDisplay(in:host.bounds)!
+    host.cacheDisplay(in:host.bounds,to:b)
+    try b.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:CommandLine.arguments[1]+"/"+name+"-"+m.theme+".png"))
+  }
+  for mode in ["dark","light"] {
+   m.theme=mode
+   m.readings.meter=try JSONDecoder().decode(Meter.self,from:Data(meter.utf8))
+   for tab in HUDTab.visible {
+    m.tab=tab
+    try capture(PanelView(model:m,isPinned:true,collapse:{},pin:{}),tab.rawValue,expandedHUDSize)
+   }
+   m.tab = .memory
+   try capture(PanelView.handoffSample(m,confirm:false),"选择交接",expandedHUDSize)
+   try capture(PanelView.handoffSample(m,confirm:true),"预览交接",expandedHUDSize)
+   try capture(PacerStrip(model:m,date:m.launched),"compact",compactHUDSize)
+   m.tab = .usage;m.readings.meter=nil
+   try capture(PanelView(model:m,isPinned:true,collapse:{},pin:{}),"empty",expandedHUDSize)
+  }
+ }
+}
+
+SWIFT
+/usr/bin/swiftc -parse-as-library -Onone "$work/review.swift" -o "$work/test"
+MEMPOOL_CLI=/dev/null "$work/test" "$out"
+for mode in dark light; do
+  for tab in 用量 常用 记忆 协作 选择交接 预览交接 empty compact; do
+    test -s "$out/$tab-$mode.png"
+  done
+done
+echo "16 native previews in $out"

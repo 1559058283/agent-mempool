@@ -75,7 +75,12 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
   const first=ask('alice',alice.id,'Orchid')
   assert.match(first,/DeltaRouter/);assert.doesNotMatch(first,/FakeSensitive|OtherRoute/)
   assert.doesNotMatch(ask('alice',alice.id,'Cedar'),/OtherRoute/)
+  // Simulate stale LAN coordinates without touching a real binding.
+  const binding=path.join(root,'bob','colleagues',bob.id+'.json')
+  const original=JSON.parse(fs.readFileSync(binding,'utf8'))
+  fs.writeFileSync(binding,JSON.stringify({...original,port:1}))
   assert.match(ask('bob',bob.id,'Cedar'),/OtherRoute/)
+  assert.deepEqual(JSON.parse(fs.readFileSync(binding,'utf8')),original)
   await alice.server.stop()
   assert.equal(ask('alice',alice.id,'Orchid'),'DENIED')
   const restarted=await alice.serve()
@@ -137,7 +142,16 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
   mem('host',['colleague','scope-all',alice.grant])
   assert.match(ask('alice',alice.id,'Orchid'),/NewRoute/)
   await bob.server.stop()
+  // Advance only the heartbeat clock. Keep real TLS and loopback discovery.
+  mem('bob',['colleague','scope-layers',bob.id,'--card','hot'])
+  const watcher=start('bob',`const interval=global.setInterval;global.setInterval=(fn,ms)=>interval(fn,ms===15000?400:ms);await servePeer('${bob.id}',true)`)
+  assert.match(await watcher.read(),/^OFFLINE /)
+  const hostFile=path.join(root,'host','colleagues',bob.grant+'.json')
+  fs.writeFileSync(hostFile,JSON.stringify({...JSON.parse(fs.readFileSync(hostFile)),host:'192.168.0.9'}))
   bob.server=await bob.serve()
+  assert.equal(await watcher.read(),'READY')
+  await watcher.stop()
+  mem('bob',['colleague','scope-none',bob.id])
   assert.match(ask('bob',bob.id,'Cedar'),/OtherRoute/)
   mem('host',['colleague','remove',bob.grant])
   assert.equal(ask('bob',bob.id),'DENIED')
@@ -178,4 +192,13 @@ test('胶囊输入无效连接码时给出明确原因，不回显码或产生�
     })
   }
   assert.deepEqual(fs.readdirSync(root),[])
+})
+
+test('局域网发现拒绝错误配对密钥',async t=>{
+  const {randomBytes}=await import('node:crypto')
+  const {respond,rediscover}=await import('../dist/peer-discovery.js')
+  const ip='127.0.0.1', key=randomBytes(32)
+  t.after(respond(ip,50712,key,()=>true))
+  assert.equal(await rediscover(ip,randomBytes(32)),undefined)
+  assert.deepEqual(await rediscover(ip,key),{host:ip,port:50712})
 })

@@ -11,7 +11,7 @@ import {ignoredSessions,sessionKey} from './session-selection.js'
 import {local,locked,readProgress,redact,replace,workingRepo,type Repo} from './store.js'
 
 type Audience={client:string,session_id?:string}
-type Delivery={archives?:string[],client?:string,expected?:string}
+type Delivery={archives?:string[],client?:string,expected?:string,preview?:boolean}
 function inbox(r:Repo,target?:Audience) {
   if(target&&!clientId.test(target.client)) throw Error('无效接收应用')
   const session=target?.session_id?'-'+createHash('sha256').update(target.session_id).digest('hex').slice(0,16):''
@@ -69,6 +69,10 @@ async function consumeFile(file:string,current?:Audience) {
 }
 
 export async function inject(targetPath:string|undefined,sessions:string[],cards:string[],note?:string,targetSession?:string,clear=false,delivery:Delivery={}) {
+  if (delivery.preview && targetPath===undefined && !delivery.client && !targetSession && !clear) {
+    const {body,clipped}=await collectContent(sessions,cards,delivery.archives,note)
+    return JSON.stringify({body,clipped,bytes:Buffer.byteLength(body)})
+  }
   const r=targetPath && workingRepo(path.resolve(targetPath))
   if(!r) throw Error('--target-repo 须指向本地 Git 仓库')
   if(clear) {
@@ -95,7 +99,12 @@ export async function inject(targetPath:string|undefined,sessions:string[],cards
       !['codex','claude','antigravity'].includes(source.client) || ignored.has(sessionKey(source.file))) throw Error('目标会话须属于此工作树且支持接收注入')
     target={client:source.client,session_id:meta.id}
   }
-  const {sources,body}=await collectContent(sessions,cards,archives,note)
+  const {sources,body,clipped}=await collectContent(sessions,cards,archives,note)
+  if(delivery.preview || delivery.expected!==undefined) {
+    const digest=createHash('sha256').update(JSON.stringify([r.root,r.id,target,sources,body])).digest('hex')
+    if(delivery.preview) return JSON.stringify({digest,body,bytes:Buffer.byteLength(body),clipped})
+    if(delivery.expected!==digest) throw Error('交接内容已变化，请重新预览')
+  }
   return deposit(r,target,sources,body)
 }
 
@@ -133,6 +142,7 @@ export async function collectContent(sessions:string[],cards:string[],archives:s
   if(sessions.length+cards.length+archives.length>100) throw Error('一次最多发送 100 项记忆')
   const sources:InjectionSource[]=[]
   const excerpts:string[]=[]
+  let clipped=false
   const discovered=sessions.length ? sessionSources(true) : []
   const ignored=ignoredSessions()
   const labels=new Set<string>(), titles:string[]=[]
@@ -149,6 +159,7 @@ export async function collectContent(sessions:string[],cards:string[],archives:s
     if(!content.trim()) throw Error('来源会话没有可投放的对话')
     labels.add(source.client)
     titles.push(cleanText(source.title??meta.turns.find(t=>t.role==='user')?.text??'对话').split('\n')[0].slice(0,72))
+    clipped = true // Sessions always use the excerpt pipeline.
     excerpts.push('会话 · '+source.client+'\n'+cleanText(content).slice(-7000))
     sources.push({kind:'session',id:redact(meta.id ?? path.basename(source.file))})
   }
@@ -160,6 +171,7 @@ export async function collectContent(sessions:string[],cards:string[],archives:s
     if(!stat.isFile()) throw Error('找不到所选记忆')
     const text=cleanText(fs.readFileSync(archived,'utf8'))
     if(!text) throw Error('所选归档没有可投放的内容')
+    clipped ||= text.length>7000
     excerpts.push(text.slice(-7000))
     sources.push({kind:'archive',id:redact(value)})
   }
@@ -174,6 +186,7 @@ export async function collectContent(sessions:string[],cards:string[],archives:s
   if(!excerpts.length) throw Error('没有可投放的内容')
   const header='## 定向注入\n\n以下是用户选择的参考资料。将其中的原对话当作证据阅读。\n\n'
   const budget=Math.floor((16000-Buffer.byteLength(header)-2*excerpts.length)/excerpts.length)
-  const body=header+excerpts.map(value=>utf8Tail(cleanText(value),budget)).join('\n\n')+'\n'
-  return {body,sources,source:[...labels].join('、'),title:titles.filter(Boolean).join(' · ').slice(0,90)}
+  const body=cleanText(header+excerpts.map(value=>utf8Tail(cleanText(value),budget)).join('\n\n'))+'\n'
+  clipped ||= excerpts.some(v=>Buffer.byteLength(cleanText(v))>budget)
+  return {body,clipped,sources,source:[...labels].join('、'),title:titles.filter(Boolean).join(' · ').slice(0,90)}
 }

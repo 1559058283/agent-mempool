@@ -12,6 +12,7 @@ mem unbind
 mem panel-data [--repo <path>] [--all-agents] | mem control --set <key=true|false> | mem card-status <path> <status>
 mem ignore | unignore --session <id|path>
 mem inject --target-repo <repoPath> [--session <path>...] [--card <path>...] [--note <text>] [--target-session <id|path>]
+mem inject-preview [--target-repo <repoPath>] [同 inject 参数]  只预览，用 inject --expected <digest> 确认
 mem inject-clear --target-repo <repoPath>
 mem archive-session --session <path> [--client <type>]
 mem migrate-session --session <路径> --to <AI> [--repo <项目>] [--scope home|project]
@@ -105,9 +106,9 @@ async function run() {
   if(cmd==='migrate-session') return (await import('./import-session.js')).importSession(values.to,values.repo,values.session??[],[],values.scope)
   if(cmd==='import-session') return (await import('./import-session.js')).importSession(values.target,values.repo,values.session??[],values.card??[],values.scope)
   if(cmd==='import-sessions') return (await import('./import-library.js')).importSessions(values.client,values.session ?? [],values['target-repo'],values['target-client'])
-  if(cmd!=='inject' && (values.session?.length ?? 0)>1) throw Error('只允许一个 --session')
+  if(cmd!=='inject' && cmd!=='inject-preview' && (values.session?.length ?? 0)>1) throw Error('只允许一个 --session')
   const session=values.session?.[0]
-  if(cmd==='inject'||cmd==='inject-clear') return (await import('./inject.js')).inject(values['target-repo'],values.session ?? [],values.card ?? [],values.note,values['target-session'],cmd==='inject-clear',{client:values['target-client'],archives:values['archive-path'],expected:values.expected})
+  if(cmd==='inject'||cmd==='inject-preview'||cmd==='inject-clear') return (await import('./inject.js')).inject(values['target-repo'],values.session ?? [],values.card ?? [],values.note,values['target-session'],cmd==='inject-clear',{client:values['target-client'],archives:values['archive-path'],expected:values.expected,preview:cmd==='inject-preview'})
   if(cmd==='ignore'||cmd==='unignore') {
     const source=session && (await import('./session-sources.js')).findSession(session)
     if(!source) throw Error('找不到指定的本机会话')

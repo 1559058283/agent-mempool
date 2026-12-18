@@ -1164,13 +1164,19 @@ private struct PeerQuery:Decodable,Identifiable {
     let hits:[String]
 }
 private struct Colleague:Decodable,Identifiable {
-    let allNotes:Bool?
-    let layers:[String]?
+    static let shareOptions=[("project","温池 · 全部有效项目笔记"),("personal","温池 · 已确认的个人笔记"),("hot","热池 · 任务快照与临时进度"),("cold","冷池 · 所有已归档的对话")]
+    var sharesEverything:Bool {
+        Self.shareOptions.allSatisfy { key,_ in
+            key=="project" ? allNotes==true : layers?.contains(key)==true
+        }
+    }
+    var allNotes:Bool?
+    var layers:[String]?
     let canAsk:Bool?
     let history:[PeerQuery]?
     let id,label,side:String
     let until:Double
-    let notes:[String]
+    var notes:[String]
     let expired:Bool
     let backendDefault:Bool?
 }
@@ -1251,7 +1257,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.2" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.0" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     private func showRelease(_ tag:String, cached:Bool=false) {
         let newer=String(tag.dropFirst()).compare(version,options:.numeric) == .orderedDescending
@@ -1459,23 +1465,41 @@ private final class PanelModel: ObservableObject {
             let hosts=Set(rows.filter{($0.side=="host" || $0.allNotes==true || !($0.layers ?? []).isEmpty) && !$0.expired}.map(\.id))
             for id in Array(self.listeners.keys) where !hosts.contains(id) {
                 if let old=self.listeners.removeValue(forKey:id), old.isRunning {old.terminate()}
-                self.serving.remove(id)
+                self.serving.remove(id); self.connectionIssue[id]=nil
             }
             for id in hosts where self.listeners[id]==nil { self.listen(id) }
         }
     }
+    @Published private(set) var connectionIssue: [String:String] = [:]
+    func retryPeer(_ id:String) {
+        if let worker = listeners[id], worker.isRunning { worker.terminate() }
+        listeners[id] = nil
+        serving.remove(id)
+        connectionIssue[id] = nil
+        refreshColleagues()
+    }
     private func listen(_ id:String) {
         let p=Mem.command(["colleague","serve",id]), out=Pipe()
         p.standardInput=Pipe();p.standardOutput=out;p.standardError=FileHandle.nullDevice
-        do { try p.run() } catch {return}
+        do { try p.run() } catch { connectionIssue[id]="本机服务启动失败"; return }
         listeners[id]=p
         Task { @MainActor in
             do {
-                for try await line in PeerLines.stream(out) {
-                    if line=="READY", listeners[id]===p {serving.insert(id)}
+                for try await line in PeerLines.stream(out) where listeners[id]===p {
+                    if line=="READY" { serving.insert(id); connectionIssue[id]=nil }
+                    if line.hasPrefix("OFFLINE ") {
+                        serving.remove(id)
+                        connectionIssue[id] = String(line.dropFirst(8))
+                    }
                 }
             } catch {}
-            if listeners[id]===p {listeners.removeValue(forKey:id);serving.remove(id)}
+            guard listeners[id]===p else { return }
+            serving.remove(id)
+            if connectionIssue[id] == nil { connectionIssue[id]="连接已中断" }
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard listeners[id]===p else { return }
+            listeners[id]=nil
+            refreshColleagues()
         }
     }
     func editSharing(_ row:Colleague) {
@@ -1483,7 +1507,7 @@ private final class PanelModel: ObservableObject {
         let alert=NSAlert()
         alert.messageText="我分享给「"+row.label+"」的记忆"
         alert.informativeText="双方各自授权。原来单选的笔记会保留，可用「全部收回」移除。勾选的范围含今后新增内容，直到撤销或绑定到期。冷池可能含个人对话和内部资料，对方可反复查询脱敏摘录，已读内容无法收回。请确认有权分享。"
-        let options=[("project","温池 · 全部有效项目笔记"),("personal","温池 · 已确认的个人笔记"),("hot","热池 · 任务快照与临时进度"),("cold","冷池 · 所有已归档的对话")]
+        let options=Colleague.shareOptions
         let view=NSStackView()
         view.orientation = .vertical;view.alignment = .leading;view.spacing=8
         let buttons=options.map { key,title in
@@ -1494,7 +1518,7 @@ private final class PanelModel: ObservableObject {
         }
         view.frame=NSRect(x:0,y:0,width:300,height:110)
         alert.accessoryView=view
-        alert.addButton(withTitle:"保存选择");alert.addButton(withTitle:"开放三层记忆");alert.addButton(withTitle:"全部收回");alert.addButton(withTitle:"取消")
+        alert.addButton(withTitle:"保存选择");alert.addButton(withTitle:"全部开放");alert.addButton(withTitle:"全部收回");alert.addButton(withTitle:"取消")
         alert.window.defaultButtonCell=alert.buttons.last?.cell as? NSButtonCell
         let answer=alert.runModal()
         let picks:[String]
@@ -1513,12 +1537,40 @@ private final class PanelModel: ObservableObject {
             guard check.runModal() == .alertFirstButtonReturn else{return}
         }
         let action=answer == .alertThirdButtonReturn ? "scope-none":"scope-layers"
+        saveSharing(row,action,picks)
+    }
+    @Published var savingShare = Set<String>()
+    func setFullShare(_ row:Colleague, enabled:Bool) {
+        guard !row.expired, enabled != row.sharesEverything, !savingShare.contains(row.id) else { return }
+        confirming=true; defer { confirming=false }
+        let check=NSAlert()
+        check.messageText = enabled ? "向「"+row.label+"」开放全部知识库？" : "收回「"+row.label+"」的全部查询权限？"
+        check.informativeText = enabled
+            ? "对方可反复检索现有和今后新增的项目笔记、已确认个人笔记、任务进度和历史对话，直到撤销或绑定到期。脱敏摘录可能包含隐私和内部资料，已读内容无法收回。"
+            : "包括之前单独分享的笔记。保留绑定和对方给你的授权。若只想保留部分内容，请取消并选择「自定义范围」。"
+        check.addButton(withTitle:enabled ? "确认全部开放" : "全部收回")
+        check.addButton(withTitle:"取消")
+        check.window.defaultButtonCell=check.buttons.last?.cell as? NSButtonCell
+        guard check.runModal() == .alertFirstButtonReturn else {return}
+        saveSharing(row,enabled ? "scope-layers":"scope-none",enabled ? Colleague.shareOptions.map{$0.0}:[])
+    }
+    private func saveSharing(_ row:Colleague,_ action:String,_ picks:[String]) {
+        guard savingShare.insert(row.id).inserted else {return}
+        let scope=picks.filter{$0 != "project"}
         Mem.run(["colleague",action,row.id]+picks.flatMap{["--card",$0]}) { [weak self] result in
+            guard let self else {return}
+            self.savingShare.remove(row.id)
             switch result {
-            case .failure:self?.notice("未保存，请检查绑定是否过期",success:false)
-            case .success:self?.notice("已更新我分享的范围")
+            case .failure:self.notice("未保存，请检查绑定是否过期",success:false)
+            case .success:
+                if let i=self.colleagues.firstIndex(where:{$0.id==row.id}) {
+                    self.colleagues[i].allNotes=picks.contains("project")
+                    self.colleagues[i].layers=scope
+                    if action=="scope-none" { self.colleagues[i].notes=[] }
+                }
+                self.notice(action=="scope-none" ? "已收回全部分享":"已更新我分享的范围")
             }
-            self?.refreshColleagues()
+            self.refreshColleagues()
         }
     }
     func backendLookup(_ row:Colleague) {
@@ -1611,6 +1663,19 @@ private final class PanelModel: ObservableObject {
     var wallet: WalletSample? { readings.wallet.latest }
     var walletHourly: [Double] { readings.wallet.hourly }
     @Published var clicks: [String:Int]
+    @Published private(set) var pinnedLinks: Set<String>
+    func toggleBookmark(_ link: Bookmark) {
+        if !pinnedLinks.insert(link.clickKey).inserted { pinnedLinks.remove(link.clickKey) }
+        preferences.set(pinnedLinks.sorted(),forKey:"pinnedLinkHashes")
+    }
+
+    func sortedBookmarks(_ links: [Bookmark]) -> [Bookmark] {
+        links.map { ($0, $0.clickKey) }.sorted { a,b in
+            let first = pinnedLinks.contains(a.1), second = pinnedLinks.contains(b.1)
+            if first != second { return first }
+            return clicks[a.1,default:0] > clicks[b.1,default:0]
+        }.map { $0.0 }
+    }
     func openBookmark(_ link: Bookmark) {
         guard let url = URL(string: link.url), ["https","http"].contains(url.scheme?.lowercased() ?? ""),
               url.host != nil, url.user == nil, url.password == nil else { notice("链接地址无效", success: false); return }
@@ -1622,6 +1687,7 @@ private final class PanelModel: ObservableObject {
         self.preferences = preferences
         dockTop = preferences.bool(forKey:"dockTop")
         vertical = preferences.bool(forKey:"vertical")
+        pinnedLinks = Set(preferences.stringArray(forKey:"pinnedLinkHashes") ?? [])
         clicks = preferences.dictionary(forKey: "bookmarkClicks") as? [String:Int] ?? [:]
         let ids = preferences.stringArray(forKey: "quotaProviders") ?? []
         var installed:[String] = []
@@ -1910,7 +1976,8 @@ private final class PanelModel: ObservableObject {
             do { self.notice(try done(result.get())) }
             catch {
                 let detail = error.localizedDescription
-                let plain = detail.contains("待接收") ? "这个项目还有记忆待领取，可在设置的「交接与导入记录」中清除。" :
+                let plain = detail.contains("交接内容已变化") ? "内容已变化，未发送。请返回修改后重新预览。" :
+                    detail.contains("待接收") ? "这个项目还有记忆待领取，可在记忆页查看或撤回。" :
                     detail.contains("另一款已连通") ? "这款应用目前接收不了。可先导入到共享记忆池。" :
                     detail.contains("200 行") ? "Claude 的 MEMORY.md 已满 200 行。请整理索引后再导入。" :
                     detail.contains("100") ? "一次最多选 100 项。请分几次处理。" :
@@ -2035,10 +2102,10 @@ private func adaptive(_ dark:Int,_ light:Int)->Color {
 }
 private let surface = adaptive(0x0c0d10,0xfafafa)
 private let hudContrast = adaptive(0xf6f7f9,0x15171a)
-private let mint = adaptive(0x74dfc9,0x006e60)
-private let islandBase = adaptive(0x111215,0xf7f8f9)
+private let mint = adaptive(0x76e2c6,0x006b58)
+private let islandBase = adaptive(0x121518,0xf3f5f6)
 private let amber = adaptive(0xffb965,0x985400)
-private let ink = adaptive(0x111216,0xffffff)
+private let ink = adaptive(0x1c2024,0xffffff)
 private let textColor = hudContrast
 private let muted = adaptive(0xa5a7b0,0x5c616a)
 private let rule = hudContrast.opacity(0.11)
@@ -2134,7 +2201,7 @@ private extension View {
 
     func islandCard() -> some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return background(hudContrast.opacity(0.06), in: shape)
+        return background(ink, in: shape)
             .clipShape(shape)
             .overlay { shape.strokeBorder(rule, lineWidth: 0.5).allowsHitTesting(false) }
     }
@@ -2167,7 +2234,7 @@ private struct StatusDot: View {
                         .frame(width: 12, height: 12).scaleEffect(0.85 + 0.20 * glow)
                 }
             }
-            Circle().fill(online ? mint : amber).frame(width: 6, height: 6)
+            Circle().fill(online ? mint : muted).frame(width: 6, height: 6)
         }.frame(width: 12, height: 12).accessibilityHidden(true)
     }
 }
@@ -2211,11 +2278,11 @@ private struct InteractivePillButtonStyle: ButtonStyle {
                 .padding(.horizontal,prominent ? 14 : 0).frame(minHeight:prominent ? 31 : 0)
                 .foregroundStyle(prominent ? surface : Color.primary)
                 .background(prominent ? hudContrast.opacity(hover ? 0.86 : 1) : .clear,in:RoundedRectangle(cornerRadius:10,style:.continuous))
-                .opacity(prominent && !enabled ? 0.45 : 1)
+                .opacity(enabled ? 1 : 0.48)
                 .background(hudContrast.opacity(hover && enabled && !prominent ? 0.08 : 0),in:RoundedRectangle(cornerRadius:8))
                 .scaleEffect(configuration.isPressed && enabled && !reduced ? 0.96 : 1)
-                .animation(reduced ? nil : .easeOut(duration:0.13),value:configuration.isPressed)
-                .onHover { inside in withAnimation(.easeOut(duration:0.14)) { hover=inside } }
+                .animation(reduced ? nil : .spring(response:0.22,dampingFraction:0.78),value:configuration.isPressed)
+                .onHover { inside in withAnimation(reduced ? nil : .easeOut(duration:0.14)) { hover=inside } }
         }
     }
 }
@@ -2416,7 +2483,7 @@ private struct ProviderDial: View {
                     .foregroundStyle(pressing(window) ? amber : textColor)
                 Text("%").font(.system(size: 9, weight: .semibold)).foregroundStyle(muted)
             }
-            if let countdown = window.countdown(at: now) { Text(countdown).font(.system(size: 9,weight:.medium)).foregroundStyle(hudContrast.opacity(0.5)).frame(height:11).lineLimit(1).minimumScaleFactor(0.8) }
+            if let countdown = window.countdown(at: now) { Text(countdown).font(.system(size: 10,weight:.medium)).foregroundStyle(muted).frame(height:11).lineLimit(1).minimumScaleFactor(0.8) }
         }.monospacedDigit()
     }
 
@@ -2424,14 +2491,14 @@ private struct ProviderDial: View {
         let tint = window.minutes == 300 && pressing(window) ? amber : pacerColor(id)
         return Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let radius = size.width / 2 - 3.5
+            let radius = min(size.width,size.height) / 2 - 6
             func path(_ fraction: Double) -> Path {
                 Path { $0.addArc(center: center, radius: radius, startAngle: .degrees(start),
                                  endAngle: .degrees(start + sweep * fraction), clockwise: false) }
             }
             let stroke = StrokeStyle(lineWidth: 6, lineCap: .round)
             context.stroke(path(1), with: .color(hudContrast.opacity(0.08)), style: stroke)
-            if window.remaining > 0 { context.stroke(path(min(1, window.remaining / 100)), with: .color(tint), style: stroke) }
+            if window.remaining > 0 { context.stroke(path(min(1, window.remaining / 100)), with: .linearGradient(Gradient(colors:[tint,tint.opacity(0.65)]),startPoint:.zero,endPoint:CGPoint(x:size.width,y:size.height)), style: stroke) }
             if let stamp = snapshot?.observed_at, let time = window.clockFraction(at: stamp) {
                 let angle = (start + sweep * time) * Double.pi / 180
                 func point(_ r: CGFloat) -> CGPoint { CGPoint(x: center.x + r * cos(angle), y: center.y + r * sin(angle)) }
@@ -2484,6 +2551,14 @@ private struct PanelView: View {
     @State private var noteFilter = ""
     @State private var otherToolsOpen = false
     @State private var candidatesOpen = false
+    private struct HandoffPreview: Decodable {
+        let digest: String?
+        let body: String
+        let bytes: Int
+        let clipped: Bool
+    }
+    @State private var previewPacket: HandoffPreview?
+    @State private var previewRequest: UUID?
     @State private var clearItem: Pending?
 
     private enum Page: Equatable {
@@ -2578,7 +2653,10 @@ private struct PanelView: View {
         ), presenting: clearItem) { item in
             Button("取消", role: .cancel) { clearItem = nil }
             Button("清除", role: .destructive) {
-                model.update(["inject-clear", "--target-repo", item.path, "--expected", item.date], message: "已处理这份待领取的记忆")
+                model.perform(["inject-clear", "--target-repo", item.path, "--expected", item.date]) { data in
+                    let receipt = try JSONDecoder().decode([String:Bool].self, from:data)
+                    return receipt["cleared"] == true ? "已撤回待领取的交接" : "交接状态已变化，请查看最新记录"
+                }
                 clearItem = nil
             }
         } message: { item in
@@ -2599,11 +2677,14 @@ private struct PanelView: View {
                         Image(systemName: tab.symbol).font(.system(size: 16, weight: .medium))
                             .frame(width: 24, height: 20)
                         Text(tab.rawValue).font(.system(size: 10, weight: .semibold))
-                    }.frame(width: 40, height: 48).contentShape(Rectangle())
+                    }.frame(width: 38, height: 48).contentShape(Rectangle())
                     .foregroundStyle(selected ? mint : hudContrast.opacity(hoverTab == tab ? 0.92 : 0.60))
                     .background(selected ? mint.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 13,style:.continuous))
+                    .overlay(alignment:.leading) {
+                        if selected {Capsule().fill(mint).frame(width:3,height:18).offset(x:-4)}
+                    }
                     .overlay(alignment:.topTrailing) {
-                        if (tab == .collaboration && model.peers.contains(where: { $0.pending && $0.expiry > Date() })) || (tab == .memory && !(model.data?.dreams ?? []).isEmpty) {
+                        if (tab == .collaboration && model.peers.contains(where: { $0.pending && $0.expiry > Date() })) || (tab == .memory && (!(model.data?.dreams ?? []).isEmpty || !(model.data?.pending ?? []).isEmpty)) {
                             Circle().fill(amber).frame(width:5,height:5).padding(4)
                         }
                     }
@@ -2674,17 +2755,36 @@ private struct PanelView: View {
         }
     }
 
+    private var activitySummary:some View {
+        let active=model.taskRows.filter{!$0.done}.count
+        let readings = model.meter?.today_usage.values.compactMap(\.output) ?? []
+        let output = readings.isEmpty ? nil : readings.reduce(0, +)
+        return HStack(spacing:7) {
+            StatusDot(online:active>0,pulse:active>0)
+            Text(active>0 ? "\(active) 项运行中" : model.meter == nil ? "读取本机用量…" : "当前空闲")
+                .foregroundStyle(active>0 ? mint : muted)
+            Spacer()
+            Text("今日输出").foregroundStyle(muted)
+            Text(output?.formatted() ?? "—").fontWeight(.semibold).contentTransition(.numericText())
+            Text("Token").foregroundStyle(muted)
+        }.font(.system(size:12,weight:.medium)).monospacedDigit()
+        .padding(.horizontal,10).frame(height:30)
+        .background(mint.opacity(active>0 ? 0.095 : 0.04),in:RoundedRectangle(cornerRadius:9))
+        .padding(.horizontal,16).frame(height:34).padding(.vertical,4)
+        .accessibilityElement(children:.combine)
+    }
+
     private var usageView: some View {
         let rows = model.taskRows
         return VStack(spacing:0) {
-            TimelineView(.periodic(from:model.launched,by:6)) { tick in PacerStrip(model:model,date:tick.date) }
+            activitySummary
                 .overlay { WindowGrip().allowsHitTesting(isPinned && !model.dockTop) }
             pacerHeader(rows.isEmpty ? "额度与余额" : "任务",count:rows.isEmpty ? nil : rows.count)
             ScrollView {
                 VStack(spacing:0) {
                     if !rows.isEmpty {
-                        taskPages(rows)
-                        hairline.padding(.vertical,10)
+                        taskPages(rows).padding(.horizontal,11).padding(.vertical,5).islandCard()
+                        Color.clear.frame(height:18)
                         section("额度与余额").padding(.bottom,12)
                     }
                     // Countdown labels and expiring readings advance even when the meter stays idle.
@@ -2731,7 +2831,7 @@ private struct PanelView: View {
             Image(systemName:delta < 0 ? "chevron.left" : "chevron.right")
                 .font(.system(size:10,weight:.semibold)).foregroundStyle(enabled ? textColor : muted.opacity(0.4))
                 .frame(width:22,height:22).background(Circle().fill(enabled ? rule : .clear)).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(!enabled).help(delta < 0 ? "上一页" : "下一页")
+        }.buttonStyle(InteractivePillButtonStyle()).disabled(!enabled).help(delta < 0 ? "上一页" : "下一页")
          .keyboardShortcut(delta < 0 ? .leftArrow : .rightArrow,modifiers:.option)
     }
 
@@ -2739,7 +2839,7 @@ private struct PanelView: View {
         let page = min(taskPage,(rows.count-1)/3)
         return VStack(spacing:2) {
             ForEach(Array(rows.dropFirst(page*3).prefix(3))) { row in
-                taskRow(row.turn,done:row.done)
+                taskRow(row.turn,done:row.done).overlay(alignment:.bottom){ if row.done && row.id != rows.dropFirst(page*3).prefix(3).last?.id { hairline.padding(.leading,38) } }
             }
         }.id(page)
         .transition(reducePageMotion ? .opacity : .asymmetric(
@@ -2821,8 +2921,8 @@ private struct PanelView: View {
             HStack(spacing:10) {
                 ZStack {
                     if done {
-                        Circle().fill(pacerColor(task.client)).frame(width:26,height:26)
-                        Image(systemName:"checkmark").font(.system(size:10,weight:.bold)).foregroundStyle(.black.opacity(0.75))
+                        Circle().fill(pacerColor(task.client).opacity(0.14)).frame(width:26,height:26)
+                        Image(systemName:"checkmark").font(.system(size:11,weight:.bold)).foregroundStyle(pacerColor(task.client))
                     } else {
                         Circle().stroke(rule,lineWidth:2)
                         Circle().trim(from:0,to:CGFloat(task.percent ?? 0)/100)
@@ -2833,7 +2933,7 @@ private struct PanelView: View {
                 VStack(alignment:.leading,spacing:4) {
                     Text(task.title ?? model.name(task.client)).font(.system(size:13,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.86)
                     HStack(spacing:6) {
-                        if done { Text("本轮结束").foregroundStyle(muted) }
+                        if done { Text(model.name(task.client) + " · 已完成").foregroundStyle(muted) }
                         else {
                             Text(model.name(task.client)).foregroundStyle(muted)
                             Text(task.percent.map { String($0) + "%" } ?? "执行中").fontWeight(.bold).foregroundStyle(pacerColor(task.client))
@@ -2852,7 +2952,7 @@ private struct PanelView: View {
             }.frame(height:54).contentShape(Rectangle())
             .overlay(alignment:.bottom) {
                 if !done, let percent = task.percent {
-                    TaskBar(percent:percent,tint:pacerColor(task.client)).padding(.bottom,1)
+                    TaskBar(percent:percent,tint:pacerColor(task.client)).padding(.leading,38).padding(.bottom,1)
                 }
             }
         }.buttonStyle(InteractivePillButtonStyle()).allowsHitTesting(task.canOpen)
@@ -3012,7 +3112,7 @@ private struct PanelView: View {
         case .home: return "共享记忆"
         case .maintenance: return "交接与记录"
         case .preview: return "导入前预览"
-        case .send: return "带去其他 AI 继续聊"
+        case .send: return previewPacket == nil ? "选择交接内容" : "确认交接"
         case .notes: return "项目笔记"
         case .ignored: return "恢复已忽略的会话"
         case .dreams: return "梦醒审核"
@@ -3024,7 +3124,7 @@ private struct PanelView: View {
             if (model.tab == .memory && page != .home) || (model.tab == .collaboration && peer != nil) {
                 icon("chevron.left", "返回", action: back)
             }
-            Text(model.tab == .collaboration ? (peer == nil ? "知识协作 · A2A" : "共享范围") : model.tab == .memory ? pageTitle : model.tab == .usage ? "用量与额度" : model.tab == .favorites ? "常用链接" : "工作流")
+            Text(model.tab == .collaboration ? (peer == nil ? "知识协作" : "共享范围") : model.tab == .memory ? pageTitle : model.tab == .usage ? "用量与额度" : model.tab == .favorites ? "常用链接" : "工作流")
                 .font(.system(size: 16, weight: .semibold, design:.rounded))
                 .frame(maxWidth:.infinity, alignment:.leading)
                 .overlay { WindowGrip().allowsHitTesting(isPinned && !model.dockTop) }
@@ -3049,6 +3149,7 @@ private struct PanelView: View {
 
     private func navigate(_ destination: Page) {
         if destination == .home { trail.removeAll() } else if destination != page { trail.append(page) }
+        previewPacket = nil; previewRequest = nil
         page = destination
         query = ""
         searching = false
@@ -3068,6 +3169,10 @@ private struct PanelView: View {
         if model.tab == .usage && model.showsQuotaDetail { model.showsQuotaDetail = false; return }
         if clearItem != nil { clearItem = nil; return }
         searching = false
+        if model.tab == .memory && page == .send {
+            previewRequest = nil
+            if previewPacket != nil { previewPacket = nil; return }
+        }
         if model.tab == .memory, let previous = trail.popLast() {
             page = previous
             query = ""
@@ -3085,7 +3190,8 @@ private struct PanelView: View {
             return
         }
         reviewingLinks = false
-        if model.tab != .memory || page != .notes {
+        if model.tab == .memory && page == .send && previewPacket != nil { return }
+        if model.tab != .memory || (page != .notes && page != .send) {
             if model.tab != .favorites { query = "" }
             model.tab = .favorites
         }
@@ -3103,7 +3209,7 @@ private struct PanelView: View {
             Spacer()
             if model.tab == .collaboration {
                 Text("本机接收 · 手动确认").foregroundStyle(mint)
-            } else {
+            } else if model.tab != .memory || page != .send || previewPacket == nil {
                 Button(action: openSearch) { keyHint("⌘K", "搜索") }.keyboardShortcut("k", modifiers: .command)
             }
             let returns = (model.tab == .collaboration && peer != nil) || (model.tab == .usage && model.showsQuotaDetail) || (model.tab == .memory && page != .home)
@@ -3116,10 +3222,10 @@ private struct PanelView: View {
 
     private func keyHint(_ key: String, _ label: String) -> some View {
         HStack(spacing: 4) {
-            Text(key).font(.system(size: 10, weight: .medium)).padding(.horizontal, 4).frame(height: 17)
+            Text(key).fixedSize().font(.system(size: 10, weight: .medium)).padding(.horizontal, 4).frame(height: 17)
                 .background(rule, in: RoundedRectangle(cornerRadius: 4))
             Text(label)
-        }
+        }.fixedSize()
     }
 
     private func section(_ title: String, _ subtitle: String? = nil) -> some View {
@@ -3130,7 +3236,7 @@ private struct PanelView: View {
     }
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 0, content: content).islandCard()
+        VStack(alignment: .leading, spacing: 0, content: content).frame(maxWidth: .infinity, alignment: .leading).islandCard()
     }
 
     private func scroll<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -3150,15 +3256,11 @@ private struct PanelView: View {
                             .font(.system(size: 11.5)).foregroundStyle(muted)
                     }
                     Spacer()
-                    Button("清除") { clearItem = item }.controlSize(.small)
+                    Button("撤回") { clearItem = item }.controlSize(.small)
                 }.rowPadding()
             }
-            if !model.xerj {
-                HStack {
-                    Text("本地搜索服务未运行")
-                    Spacer()
-                    Button("重试") { model.refresh() }.controlSize(.small)
-                }.rowPadding()
+            if (model.data?.pending ?? []).isEmpty {
+                Text("暂无待领取的交接").foregroundStyle(muted).rowPadding()
             }
             shortcut("带去其他 AI 继续聊", "", "arrow.up.forward") { startSend() }
         }
@@ -3173,9 +3275,23 @@ private struct PanelView: View {
                     Button("查看") { navigate(.dreams) }.buttonStyle(InteractivePillButtonStyle(prominent:true))
                 }.rowPadding() }
             }
+            if let pending = model.data?.pending, !pending.isEmpty {
+                card { shortcut("待领取的交接", "\(pending.count) 份 · 查看或撤回", "tray.full") { navigate(.maintenance) } }
+            }
+            Button { startSend() } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "arrow.left.arrow.right").font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(mint).frame(width: 36, height: 36)
+                        .background(mint.opacity(0.11), in: RoundedRectangle(cornerRadius: 11))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("跨 AI 交接").font(.system(size: 14, weight: .semibold))
+                        Text("把会话或笔记带到另一款 AI 继续聊").font(.caption).foregroundStyle(muted)
+                    }
+                    Spacer()
+                    Image(systemName: "arrow.up.right").foregroundStyle(mint)
+                }.padding(14).background(mint.opacity(0.08), in: RoundedRectangle(cornerRadius: 15))
+            }.buttonStyle(InteractivePillButtonStyle())
             card {
-                shortcut("跨 AI 交接", "选择会话或笔记", "arrow.left.arrow.right") { startSend() }
-                hairline.padding(.leading,40)
                 shortcut("项目笔记", "\(allNotes.count) 张", "note.text") { navigate(.notes) }
                 hairline.padding(.leading,40)
                 shortcut("交接与导入记录", "查看历史", "clock") { navigate(.maintenance) }
@@ -3183,9 +3299,10 @@ private struct PanelView: View {
             section("从本机 AI 导入")
             card {
                 if model.agents.isEmpty { empty(model.loading ? "正在扫描本机应用…" : "暂无可显示的 AI 应用") }
-                ForEach(model.agents.filter { ["available", "checking"].contains($0.section) }) { app in
+                let ready = model.agents.filter { ["available", "checking"].contains($0.section) }
+                ForEach(ready) { app in
+                    if app.id != ready.first?.id { hairline.padding(.leading, 52) }
                     ImportRow(app: app) { startPreview(app) }
-                    hairline.padding(.leading, 52)
                 }
                 let others = model.agents.filter { $0.section == "other" }
                 if !others.isEmpty {
@@ -3376,11 +3493,15 @@ private struct PanelView: View {
 
     private var projectChoice: some View {
         HStack {
-            Text("送到项目").foregroundStyle(muted)
+            Text(page == .send ? "交接方式" : "送到项目").foregroundStyle(muted)
             Spacer()
-            if routeProjects.isEmpty { Text("本机暂无可接收的项目") }
+            if routeProjects.isEmpty { Text(page == .send ? "仅复制 · 无需项目" : "本机暂无可接收的项目") }
             else {
-                Menu(chosenDestination?.name ?? "选择项目") {
+                Menu(chosenDestination?.name ?? (page == .send ? "仅复制" : "选择项目")) {
+                    if page == .send {
+                        Button("仅复制 · 无需项目") { chosenProject = ""; projectChosenByUser = true }
+                        Divider()
+                    }
                     ForEach(routeProjects) { project in
                         Button(project.name) { chosenProject = project.path; projectChosenByUser = true }
                     }
@@ -3389,12 +3510,43 @@ private struct PanelView: View {
         }
     }
 
-    private var sendView: some View {
+    @ViewBuilder private var sendView: some View {
+        if let packet = previewPacket {
+            VStack(spacing: 0) {
+                scroll {
+                    if let project = chosenDestination {
+                        section("送到 " + project.name, project.path)
+                        Text("此项目下第一个唤醒记忆的 AI 可领取一次。").foregroundStyle(muted)
+                    } else {
+                        section("仅复制到剪贴板", "自行粘贴到任意 AI，不会写入项目。")
+                    }
+                    section("\(selected.count) 项 · \(packet.bytes.formatted()) 字节", packet.clipped ? "下方仅含摘录，未显示的内容不会发送。" : "以下为实际发送内容。")
+                    card { Text(verbatim: packet.body).font(.system(size: 12)).lineSpacing(4)
+                        .textSelection(.enabled).fixedSize(horizontal:false,vertical:true).padding(12) }
+                }
+                actionBar {
+                    HStack {
+                        Button("返回修改") { previewPacket = nil }
+                        Spacer()
+                        Button(packet.digest == nil ? "复制交接内容" : "确认发送") { confirmHandoff(packet) }.buttonStyle(InteractivePillButtonStyle(prominent:true))
+                    }.disabled(model.busy)
+                }
+            }
+        } else { handoffPicker.disabled(previewRequest != nil) }
+    }
+
+    private func matching(_ rows: [Choice]) -> [Choice] {
+        rows.filter { query.isEmpty || ($0.title + " " + ($0.project ?? "")).localizedCaseInsensitiveContains(query) }
+    }
+
+    private var handoffPicker: some View {
         VStack(spacing: 0) {
             scroll {
+                searchField
+                if !query.isEmpty && matching(sendSaved + sendNotes).isEmpty { empty("没有匹配项，已勾选的内容仍会保留") }
                 if sendSaved.isEmpty && sendNotes.isEmpty { empty("导入一条对话后，就可以带去其他 AI 继续聊。") }
                 ForEach(["已收录对话", "项目笔记"], id: \.self) { group in
-                    let choices = group == "已收录对话" ? sendSaved : sendNotes
+                    let choices = matching(group == "已收录对话" ? sendSaved : sendNotes)
                     if !choices.isEmpty {
                         section(group)
                         card {
@@ -3412,25 +3564,53 @@ private struct PanelView: View {
                 HStack {
                     Text("已选 \(selected.count) 项").foregroundStyle(muted)
                     Spacer()
-                    Button("送到该项目", action: doSend).buttonStyle(InteractivePillButtonStyle(prominent:true))
-                        .disabled(selected.isEmpty || chosenDestination == nil || model.busy)
+                    Button(previewRequest == nil ? "预览交接" : "正在准备…", action: previewHandoff).buttonStyle(InteractivePillButtonStyle(prominent:true))
+                        .disabled(selected.isEmpty || model.busy)
                 }
             }
         }
     }
 
-    private func doSend() {
-        guard let destination = chosenDestination else { return }
-        var args = ["inject", "--target-repo", destination.path]
+    private var handoffArguments: [String] {
+        var args = chosenProject.isEmpty ? [] : ["--target-repo", chosenProject]
         for row in sendSaved + sendNotes where selected.contains(row.path) { args += [row.kind, row.path] }
-        if args.count == 3 { return }
-        model.update(args, message: "已送到 " + destination.name + "，可在该项目继续聊。") { navigate(.home) }
+        return args
+    }
+
+    private func previewHandoff() {
+        guard !selected.isEmpty else { return }
+        searching = false
+        let id = UUID()
+        previewRequest = id
+        Mem.load(["inject-preview"] + handoffArguments, as:HandoffPreview.self) { result in
+            guard id == previewRequest, page == .send else { return }
+            previewRequest = nil
+            switch result {
+            case .success(let packet): previewPacket = packet
+            case .failure: model.notice(selected.count > 100 ? "一次最多交接 100 项" : "预览失败，请检查项目和所选资料是否仍可用",success:false)
+            }
+        }
+    }
+
+    private func confirmHandoff(_ packet: HandoffPreview) {
+        guard let digest = packet.digest else {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            let copied = pasteboard.setString(packet.body, forType:.string)
+            model.notice(copied ? "已复制，可粘贴到任意 AI" : "复制失败，请重试", success:copied)
+            return
+        }
+        guard let destination = chosenDestination else { return }
+        model.update(["inject", "--expected", digest] + handoffArguments,
+                     message: "已送到 " + destination.name + "，在该项目说「读刚交接的记忆」即可领取。") {
+            if page == .send && previewPacket?.digest == packet.digest { navigate(.home) }
+        }
     }
 
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(muted)
-            TextField(model.tab == .favorites ? "搜索名称或网址" : "搜索项目笔记", text: $query).textFieldStyle(.plain).focused($searching)
+            TextField(model.tab == .favorites ? "搜索名称或网址" : page == .send ? "搜索会话、笔记或项目" : "搜索项目笔记", text: $query).textFieldStyle(.plain).focused($searching)
             if !query.isEmpty { icon("xmark.circle.fill","清空搜索") { query = ""; searching = true } }
         }.padding(.horizontal, 12).frame(height: 36)
          .background(hudContrast.opacity(0.07), in: Capsule())
@@ -3478,7 +3658,7 @@ private struct PanelView: View {
         scroll {
             searchField
             HStack {
-              if !reviewingLinks { Text(query.isEmpty ? "按使用频率排序" : "搜索结果").font(.caption).foregroundStyle(muted); Spacer() }
+              if !reviewingLinks { Text(query.isEmpty ? "置顶优先 · 其余按使用频率" : "搜索结果").font(.caption).foregroundStyle(muted); Spacer() }
               Button(reviewingLinks ? "← 返回常用链接" : scanningLinks ? "正在整理…" : "从会话查找链接") {
                 if reviewingLinks { reviewingLinks = false; return }
                 scanningLinks = true
@@ -3493,8 +3673,7 @@ private struct PanelView: View {
                 }
             }.disabled(scanningLinks).foregroundStyle(mint).font(.system(size:12,weight:.medium))
             }
-            let entries = (model.data?.bookmarks ?? []).filter(matchesLink).map { ($0, model.clicks[$0.clickKey] ?? 0) }
-                .sorted { $0.1 > $1.1 }.map { $0.0 }
+            let entries = model.sortedBookmarks((model.data?.bookmarks ?? []).filter(matchesLink))
             if !reviewingLinks && entries.isEmpty { empty(model.loading ? "正在读取链接…" : query.isEmpty ? "还没有收藏，试试从会话查找链接" : "没有找到相关链接") }
             else if !reviewingLinks {
                 card {
@@ -3504,9 +3683,16 @@ private struct PanelView: View {
                                 HStack(spacing:10) {
                                     Image(systemName:"arrow.up.right").foregroundStyle(mint)
                                         .frame(width:24,height:24).background(mint.opacity(0.10),in:Circle())
-                                    Text(link.title).lineLimit(2)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(link.title).fontWeight(.medium).lineLimit(2)
+                                        if let host = URL(string: link.url)?.host {
+                                            Text(host).font(.caption).foregroundStyle(muted).lineLimit(1)
+                                        }
+                                    }
                                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(InteractivePillButtonStyle()).help("在默认浏览器打开 · " + link.url)
+                            }.buttonStyle(InteractivePillButtonStyle()).help("在默认浏览器打开 · " + (URL(string: link.url)?.host ?? link.title))
+                            let pinned = model.pinnedLinks.contains(link.clickKey)
+                            icon(pinned ? "pin.fill" : "pin", pinned ? "取消置顶" : "置顶") { model.toggleBookmark(link) }
                             icon("doc.on.doc", "复制链接") { model.copy(link.url) }
                         }.rowPadding()
                         if link.id != entries.last?.id { hairline.padding(.leading, 46) }
@@ -3776,10 +3962,10 @@ private struct HUDMorph {
         let rate = 120.0
         func progress(_ time: Double, growing: Bool, horizontal: Bool) -> CGFloat {
             // Damped response from rest. Closing is critically damped.
-            let period = growing ? (horizontal ? 0.44 : 0.38) : (horizontal ? 0.30 : 0.26)
+            let period = growing ? (horizontal ? 0.36 : 0.34) : (horizontal ? 0.23 : 0.22)
             let t = time * 2 * Double.pi / period
             if !growing { return 1 - (1 + t) * exp(-t) }
-            let damping = horizontal ? 0.75 : 0.78
+            let damping = horizontal ? 0.83 : 0.85
             let frequency = sqrt(1 - damping * damping)
             return 1 - exp(-damping * t) * (cos(t * frequency) + damping / frequency * sin(t * frequency))
         }
@@ -3913,7 +4099,7 @@ private struct TaskBar: View {
         GeometryReader { geometry in
             Capsule().fill(hudContrast.opacity(0.14))
                 .overlay(alignment:.leading) {
-                    Capsule().fill(tint).frame(width:geometry.size.width * CGFloat(min(100,max(0,percent)))/100)
+                    Capsule().fill(LinearGradient(colors:[tint.opacity(0.65),tint],startPoint:.leading,endPoint:.trailing)).frame(width:geometry.size.width * CGFloat(min(100,max(0,percent)))/100)
                 }
         }.frame(height:4).animation(reduce ? nil : .easeOut(duration:0.24),value:percent)
          .accessibilityLabel("执行进度").accessibilityValue("\(percent)%")
@@ -3921,6 +4107,7 @@ private struct TaskBar: View {
 }
 
 private struct PacerStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @ObservedObject var model: PanelModel
     let date: Date
     var body: some View {
@@ -3977,12 +4164,12 @@ private struct PacerStrip: View {
         }
         .font(.system(size:13,weight:.semibold,design:.rounded)).foregroundStyle(textColor)
         .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,12).frame(height:34)
-        .background(surface).animation(.easeInOut(duration:0.32),value:id)
+        .background(surface).animation(reduced ? nil : .easeInOut(duration:0.32),value:id)
         .help(turn.map { model.name($0.client) + " · " + String($0.output) + " Token" } ?? "当前空闲")
     }
     private func rate(_ tasks:[CompactMeter.Turn]) -> String {
         let total = tasks.reduce(0.0) { $0 + ($1.at > $1.start ? Double($1.output)*1000/($1.at-$1.start) : 0) }
-        return String(format:"%03.0f",total)
+        return tasks.isEmpty ? "—" : String(format:"%.0f",total)
     }
 }
 
@@ -4182,9 +4369,9 @@ private final class HUDTrackingView: NSView {
         let arrival = CAKeyframeAnimation(keyPath: "opacity")
         arrival.values = [0, 0, 1]
         let closing = target.height <= compactHUDSize.height || target.width <= 32
-        arrival.keyTimes = [0, closing ? 0.65 : 0.35, 1]
+        arrival.keyTimes = [0, closing ? 0.32 : 0.22, 1]
         arrival.timingFunctions = [CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .easeOut)]
-        arrival.duration = min(closing ? 0.40 : 0.45, motion.duration)
+        arrival.duration = min(closing ? 0.26 : 0.32, motion.duration)
 
         CATransaction.setCompletionBlock { [weak self, weak panel] in
             guard let self, let panel, self.generation == token else { return }
@@ -4727,8 +4914,22 @@ private extension PanelView {
             let flags=c.layers ?? []
             let names = [c.allNotes==true ? "项目温池":nil,flags.contains("personal") ? "个人温池":nil,flags.contains("hot") ? "热池":nil,flags.contains("cold") ? "冷池":nil].compactMap{$0}
             let scope=names + (c.allNotes==true ? []:c.notes)
-            Text(scope.isEmpty ? "我还未分享记忆":"我已开放 · "+scope.joined(separator:"、")).fixedSize(horizontal:false,vertical:true)
-            if !c.expired { Button("设置我分享的范围"){model.editSharing(c)}.foregroundStyle(mint) }
+            if !c.expired {
+                Toggle("向对方开放全部知识库",isOn:Binding(
+                    get:{ c.sharesEverything },
+                    set:{ model.setFullShare(c,enabled:$0) }
+                )).toggleStyle(.switch).controlSize(.small).tint(mint)
+                    .disabled(model.savingShare.contains(c.id))
+                    .accessibilityLabel("向"+c.label+"开放全部知识库")
+                HStack(alignment:.firstTextBaseline) {
+                    Text(c.sharesEverything ? "已全部开放 · 包含后续新增内容" :
+                         scope.isEmpty ? "未分享" : "已部分开放 · "+scope.joined(separator:"、"))
+                        .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                    Spacer()
+                    Button("自定义范围"){model.editSharing(c)}.foregroundStyle(mint)
+                        .disabled(model.savingShare.contains(c.id))
+                }
+            }
             DisclosureGroup("查询记录 · 最近 "+String(c.history?.count ?? 0)+" 条") {
                 VStack(alignment:.leading,spacing:8) {
                     Button("刷新记录"){model.refreshColleagues()}.foregroundStyle(mint)
@@ -4744,13 +4945,20 @@ private extension PanelView {
         let ask=c.canAsk ?? (c.side=="guest")
         let giving=c.allNotes==true || !c.notes.isEmpty || !(c.layers ?? []).isEmpty
         let serving=model.serving.contains(c.id)
-        let state=c.expired ? "已过期" : giving ? (serving ? (ask ? "双向协作":"分享中"):"等待连接") : (ask ? "可发起提问":"已绑定")
+        let state=c.expired ? "已过期" : giving ? (serving ? (ask ? "双向协作":"分享中"):(model.connectionIssue[c.id] == nil ? "连接中…" : "暂时离线")) : (ask ? "可发起提问":"已绑定")
         return card {
             VStack(alignment:.leading,spacing:7){
                 HStack {
                     Text(c.label).fontWeight(.semibold)
                     Spacer()
                     Text(state).foregroundStyle(muted)
+                }
+                if giving && !c.expired, let reason = model.connectionIssue[c.id] {
+                    HStack {
+                        Text(reason + " · 自动重试中").font(.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                        Spacer()
+                        Button("立即重连") { model.retryPeer(c.id) }.foregroundStyle(mint)
+                    }
                 }
                 Text("双方独立授权"+" · "+bindingExpiry(c)).foregroundStyle(muted)
                 if ask && !c.expired {
@@ -4829,7 +5037,7 @@ private extension PanelView {
                     Label("附近的胶囊",systemImage:"dot.radiowaves.left.and.right").fontWeight(.semibold)
                     Spacer()
                     if model.nearbyActive {Button("停止"){model.stopPair("已停止附近连接")}}
-                    else {Button("搜索附近"){model.startPair(["nearby",String(model.radar.name)])}.foregroundStyle(mint)}
+                    else {Button("搜索附近"){model.startPair(["nearby",String(model.radar.name)])}.buttonStyle(InteractivePillButtonStyle(prominent:true))}
                 }
                 if model.nearbyActive {
                     Text("本机 · "+String(model.radar.name)).font(.caption.monospaced())
@@ -4859,7 +5067,7 @@ private extension PanelView {
                         }
                     }
                 } else {
-                    Text("双方点搜索，想查笔记的一方点连接。仅展示临时设备名，绑定后由分享人另行授权。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                    Text("同一局域网内，双方搜索后连接。默认不分享笔记。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                 }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
         }
@@ -4867,8 +5075,8 @@ private extension PanelView {
     var directPairCard: some View {
         card {
             VStack(alignment:.leading,spacing:10) {
-                Label("胶囊直连",systemImage:"point.3.connected.trianglepath.dotted").foregroundStyle(mint)
-                Text(model.pairState.isEmpty ? "粘贴连接码，核对双方校验码，等待分享人确认。" : model.pairState)
+                Label("用连接码连接",systemImage:"point.3.connected.trianglepath.dotted").foregroundStyle(mint)
+                Text(model.pairState.isEmpty ? "连接后核对校验码，等待对方确认。" : model.pairState)
                     .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                 if model.pairing {
                     if !model.pairPIN.isEmpty { Text(model.pairPIN).font(.title2.monospaced()).foregroundStyle(mint) }
@@ -4900,14 +5108,14 @@ private extension PanelView {
                 scroll {
                     if !model.pairing || model.nearbyActive { nearbyCard }
                     if !model.nearbyActive { directPairCard }
-                    section("长期协作","已绑定可直接改授权范围。查询时间、脱敏关键词与命中标题会保存在分享方本机。")
-                    if !model.pairing {Button("新建全部笔记授权"){startBinding(ids:[],persistent:true,all:true)}.foregroundStyle(mint)}
+                    section("长期协作","每位同事单独授权。分享方会记录查询时间、脱敏关键词和命中标题。")
+                    if !model.pairing {Button("共享全部项目笔记…"){startBinding(ids:[],persistent:true,all:true)}.foregroundStyle(mint)}
 
                     ForEach(model.colleagues) { c in colleagueRow(c) }
                     card {
                         VStack(alignment:.leading,spacing:9) {
-                            Label("导入整段文字 · 不接收连接码",systemImage:"doc.on.clipboard").foregroundStyle(mint)
-                            Text("复制对方发来的完整上下文，选择接收应用和项目。确认前可以预览全文。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                            Label("从剪贴板导入笔记",systemImage:"doc.on.clipboard").foregroundStyle(mint)
+                            Text("选择接收应用和项目，预览全文后再确认。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                             HStack(spacing:14) {
                                 Menu("粘贴笔记正文") {
                                     ForEach(["codex","claude","antigravity"],id:\.self) { client in
