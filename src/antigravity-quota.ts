@@ -31,6 +31,36 @@ export function antigravityAllowance(input:unknown, now=Date.now()) {
   return buckets.length?{state:'ready',snapshot:{observed_at:now,buckets}}:{state:'unavailable'}
 }
 
+const execFileAsync=promisify(execFile)
+const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
+
+export function parseSystemProxy(output:string):Record<string,string> {
+  const field=(key:string)=>output.match(new RegExp(`^\\s*${key}\\s*:\\s*(.+)$`,'m'))?.[1]?.trim()
+  const env:Record<string,string>={}
+  if(field('HTTPSEnable')==='1') {
+    const host=field('HTTPSProxy'), port=field('HTTPSPort')
+    if(host&&port&&/^\d+$/.test(port)) { const url=`http://${host}:${port}`; env.HTTPS_PROXY=url; env.https_proxy=url }
+  }
+  if(field('HTTPEnable')==='1') {
+    const host=field('HTTPProxy'), port=field('HTTPPort')
+    if(host&&port&&/^\d+$/.test(port)) { const url=`http://${host}:${port}`; env.HTTP_PROXY=url; env.http_proxy=url }
+  }
+  if(field('SOCKSEnable')==='1') {
+    const host=field('SOCKSProxy'), port=field('SOCKSPort')
+    if(host&&port&&/^\d+$/.test(port)) { const url=`socks5://${host}:${port}`; env.ALL_PROXY=url; env.all_proxy=url }
+  }
+  return env
+}
+
+async function systemProxyEnv(baseEnv:NodeJS.ProcessEnv):Promise<Record<string,string>> {
+  const hasProxy=['HTTPS_PROXY','https_proxy','HTTP_PROXY','http_proxy','ALL_PROXY','all_proxy'].some(k=>Boolean(baseEnv[k]))
+  if(hasProxy||process.platform!=='darwin') return {}
+  try {
+    const {stdout}=await execFileAsync('/usr/sbin/scutil',['--proxy'],{timeout:2000,maxBuffer:32*1024})
+    return parseSystemProxy(stdout)
+  } catch { return {} }
+}
+
 export async function antigravityQuota() {
   // Finder launches have a minimal PATH. Never resolve an executable from a project.
   const home=homedir()
@@ -38,16 +68,22 @@ export async function antigravityQuota() {
     try {accessSync(file,constants.X_OK);return true} catch {return false}
   })
   if(!bin) return {state:'missing'}
-  try {
-    const {stdout}=await promisify(execFile)(bin,['usage','--json'],{
-      cwd:home,env:{...process.env,AGY_CLI_DISABLE_AUTO_UPDATE:'true'},timeout:30000,maxBuffer:128*1024,killSignal:'SIGKILL'
-    })
-    return antigravityAllowance(JSON.parse(stdout))
-  } catch(e:any) {
-    const message=String(e.stderr??'')+String(e.stdout??'')
-    if(e.killed) return {state:'timeout'}
-    if(/not logged in|log in|sign in|unauthorized|unauthenticated|not authenticated/i.test(message)) return {state:'login'}
-    if(/unknown (command|flag)|flag provided but not defined/i.test(message)||e instanceof SyntaxError) return {state:'unsupported'}
-    return {state:'unknown'}
+  const proxyEnv=await systemProxyEnv(process.env)
+  const env={...proxyEnv,...process.env,AGY_CLI_DISABLE_AUTO_UPDATE:'true'}
+  let lastState:'timeout'|'unknown'='unknown'
+  for(let attempt=0;attempt<3;attempt++) {
+    if(attempt>0) await sleep(600*attempt)
+    try {
+      const {stdout}=await execFileAsync(bin,['usage','--json'],{
+        cwd:home,env,timeout:20000,maxBuffer:128*1024,killSignal:'SIGKILL'
+      })
+      return antigravityAllowance(JSON.parse(stdout))
+    } catch(e:any) {
+      const message=String(e.stderr??'')+String(e.stdout??'')
+      if(/not logged in|log in|sign in|unauthorized|unauthenticated|not authenticated/i.test(message)) return {state:'login'}
+      if(/unknown (command|flag)|flag provided but not defined/i.test(message)||e instanceof SyntaxError) return {state:'unsupported'}
+      lastState=e.killed?'timeout':'unknown'
+    }
   }
+  return {state:lastState}
 }

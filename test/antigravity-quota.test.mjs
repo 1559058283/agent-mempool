@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {antigravityAllowance} from '../dist/antigravity-quota.js'
+import {antigravityAllowance, parseSystemProxy} from '../dist/antigravity-quota.js'
 
 const now=Date.parse('2026-12-18T08:00:00Z')
 const reset='2026-12-18T11:00:00Z'
@@ -33,4 +33,27 @@ test('agy malformed or expired quota never produces a guessed balance or duplica
   assert.deepEqual(parse([good,good]).snapshot.buckets,[
     {id:'gemini',name:'Gemini',windows:[{minutes:300,remaining:25,resets_at:null}]}
   ])
+})
+
+test('parseSystemProxy extracts enabled macOS HTTP/HTTPS/SOCKS proxy settings',()=>{
+  const scutil=`<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 7897
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7897
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7897
+  SOCKSProxy : 127.0.0.1
+}`
+  assert.deepEqual(parseSystemProxy(scutil),{
+    HTTPS_PROXY:'http://127.0.0.1:7897',
+    https_proxy:'http://127.0.0.1:7897',
+    HTTP_PROXY:'http://127.0.0.1:7897',
+    http_proxy:'http://127.0.0.1:7897',
+    ALL_PROXY:'socks5://127.0.0.1:7897',
+    all_proxy:'socks5://127.0.0.1:7897'
+  })
+  assert.deepEqual(parseSystemProxy('<dictionary> {\n  HTTPEnable : 0\n  HTTPPort : 7897\n  HTTPProxy : 127.0.0.1\n}'),{})
 })

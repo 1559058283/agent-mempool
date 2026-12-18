@@ -1631,7 +1631,8 @@ private final class PanelModel: ObservableObject {
     @Published private var agyState = "idle"
     private var checkedAgyAt = Date.distantPast
     func checkAntigravity(force: Bool = false) {
-        guard agyState != "loading", force || Date().timeIntervalSince(checkedAgyAt) >= 300 else { return }
+        let cooldown: TimeInterval = (agyState == "unknown" || agyState == "timeout") ? 30 : 300
+        guard agyState != "loading", force || Date().timeIntervalSince(checkedAgyAt) >= cooldown else { return }
         checkedAgyAt = Date()
         agyState = "loading"
         // Keep the network-backed CLI off the two-second progress stream.
@@ -2292,6 +2293,53 @@ private struct StatusDot: View {
     }
 }
 
+private struct CodexMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let s = min(rect.width, rect.height)
+        let cx = rect.midX, cy = rect.midY
+        let a: CGFloat = 0.115 * s
+        let r: CGFloat = 0.145 * s
+        let rt3 = CGFloat(3.0).squareRoot()
+        let l = rt3 * r - a / rt3
+        let startX = -a / rt3
+        let arcCenter = CGPoint(x: l, y: -a - r)
+        let cos60: CGFloat = 0.5, sin60: CGFloat = rt3 / 2
+        let bPrev = CGPoint(x: l * cos60 - a * sin60, y: -l * sin60 - a * cos60)
+
+        var base = Path()
+        base.move(to: CGPoint(x: startX, y: -a))
+        base.addLine(to: CGPoint(x: l, y: -a))
+        base.addArc(center: arcCenter, radius: r, startAngle: .degrees(90), endAngle: .degrees(-150), clockwise: true)
+        base.addLine(to: bPrev)
+
+        var path = Path()
+        for i in 0..<6 {
+            var t = CGAffineTransform(translationX: cx, y: cy)
+            t = t.rotated(by: CGFloat(i) * .pi / 3)
+            path.addPath(base, transform: t)
+        }
+        return path
+    }
+}
+
+private struct AntigravityMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let s = min(rect.width, rect.height)
+        let ox = rect.midX - s / 2, oy = rect.midY - s / 2
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * s, y: oy + y * s) }
+        var path = Path()
+        path.move(to: p(0.50, 0.10))
+        path.addCurve(to: p(0.88, 0.84), control1: p(0.60, 0.10), control2: p(0.80, 0.58))
+        path.addCurve(to: p(0.75, 0.89), control1: p(0.91, 0.90), control2: p(0.83, 0.93))
+        path.addCurve(to: p(0.50, 0.56), control1: p(0.68, 0.77), control2: p(0.61, 0.56))
+        path.addCurve(to: p(0.25, 0.89), control1: p(0.39, 0.56), control2: p(0.32, 0.77))
+        path.addCurve(to: p(0.12, 0.84), control1: p(0.17, 0.93), control2: p(0.09, 0.90))
+        path.addCurve(to: p(0.50, 0.10), control1: p(0.20, 0.58), control2: p(0.40, 0.10))
+        path.closeSubpath()
+        return path
+    }
+}
+
 private struct BrandBadge: View {
     let client: String
     var body: some View {
@@ -2307,11 +2355,20 @@ private struct BrandBadge: View {
         func color(_ rgb: UInt32) -> Color {
             Color(red: Double(rgb >> 16)/255, green: Double((rgb >> 8) & 255)/255, blue: Double(rgb & 255)/255)
         }
-        return Image(systemName: brand.0).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-            .frame(width: 30, height: 30)
-            .background(LinearGradient(colors: [color(brand.1), color(brand.2)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .accessibilityHidden(true)
+        return Group {
+            if client == "codex" {
+                CodexMark().stroke(.white, style: StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round))
+                    .frame(width: 17, height: 17)
+            } else if client == "antigravity" {
+                AntigravityMark().fill(.white).frame(width: 17, height: 17)
+            } else {
+                Image(systemName: brand.0).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+            }
+        }
+        .frame(width: 30, height: 30)
+        .background(LinearGradient(colors: [color(brand.1), color(brand.2)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityHidden(true)
     }
 }
 
@@ -2438,14 +2495,27 @@ private struct ProviderMark: View {
     }
     var body: some View {
         Group {
-            if colorLogo, let logo = Self.fullColor[id] {
+            if id == "codex" {
+                CodexMark().stroke(
+                    colorLogo
+                        ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.55, green: 0.87, blue: 0.80), Color(red: 0.24, green: 0.72, blue: 0.64)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        : AnyShapeStyle(.foreground),
+                    style: StrokeStyle(lineWidth: max(1.1, size * 0.095), lineCap: .round, lineJoin: .round)
+                )
+            } else if id == "antigravity" {
+                AntigravityMark().fill(
+                    colorLogo
+                        ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.36, green: 0.69, blue: 1.0), Color(red: 0.26, green: 0.52, blue: 0.96), Color(red: 0.45, green: 0.42, blue: 0.98)], startPoint: .top, endPoint: .bottom))
+                        : AnyShapeStyle(.foreground)
+                )
+            } else if colorLogo, let logo = Self.fullColor[id] {
                 Image(nsImage:logo).renderingMode(.original).resizable().scaledToFit()
             } else if id == "grok" || id == "muse" {
                 Image(systemName:id == "grok" ? "circle.slash" : "infinity").resizable().scaledToFit()
             } else if let logo = Self.logos[id] {
                 Image(nsImage: logo).renderingMode(.template).resizable().scaledToFit()
             } else {
-                Image(systemName: id == "codex" ? "terminal" : id == "claude" ? "sun.max" : id == "deepseek" ? "water.waves" : "sparkles")
+                Image(systemName: id == "claude" ? "sun.max" : id == "deepseek" ? "water.waves" : "sparkles")
                     .resizable().scaledToFit()
             }
         }.frame(width: size, height: size).accessibilityHidden(true)
@@ -3212,10 +3282,6 @@ private struct PanelView: View {
                 .font(.system(size: 16, weight: .semibold, design:.rounded))
                 .frame(maxWidth:.infinity, alignment:.leading)
                 .overlay { WindowGrip().allowsHitTesting(isPinned && !model.dockTop) }
-            if isPinned {
-                Image(systemName: "line.3.horizontal").foregroundStyle(muted)
-                    .frame(width: 27, height: 28).overlay { WindowGrip().allowsHitTesting(!model.dockTop) }.help("拖动悬浮窗")
-            }
             icon(isPinnedOpen ? "pin.fill" : "pin", isPinnedOpen ? "取消固定" : "固定展开") {
                 if isPinned { isPinnedOpen.toggle(); model.pinned = isPinnedOpen } else { pin() }
             }
