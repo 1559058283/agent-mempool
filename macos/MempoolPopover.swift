@@ -4242,13 +4242,15 @@ private struct TaskPageWheelHandler: NSViewRepresentable {
     }
 }
 
+private let compactTrack = hudContrast.opacity(0.12)
+
 private struct TaskBar: View {
     let percent:Int
     let tint:Color
     @Environment(\.accessibilityReduceMotion) private var reduce
     var body: some View {
         GeometryReader { geometry in
-            Capsule().fill(hudContrast.opacity(0.14))
+            Capsule().fill(compactTrack)
                 .overlay(alignment:.leading) {
                     Capsule().fill(LinearGradient(colors:[tint.opacity(0.65),tint],startPoint:.leading,endPoint:.trailing)).frame(width:geometry.size.width * CGFloat(min(100,max(0,percent)))/100)
                 }
@@ -4257,131 +4259,372 @@ private struct TaskBar: View {
     }
 }
 
-private struct PacerStrip: View {
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @ObservedObject var model: PanelModel
-    let date: Date
+private struct LiveDot: View {
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var dim = false
+
     var body: some View {
+        Circle()
+            .fill(tint)
+            .opacity(dim ? 0.45 : 1)
+            .frame(width: 5.5, height: 5.5)
+            .overlay(Circle().stroke(surface, lineWidth: 1.25))
+            .onAppear {
+                guard !reduce else { return }
+                withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
+                    dim = true
+                }
+            }
+    }
+}
+
+private struct CompactHUDState {
+    let tasks: [CompactMeter.Turn]
+    let turn: CompactMeter.Turn?
+    let child: ChildProgress?
+    let childActive: Bool
+    let done: Bool
+    let waiting: Bool
+    let dreaming: Bool
+    let providerID: String
+    let selectedWindow: QuotaSnapshot.Window?
+    let balance: String?
+    let lowQuota: Bool
+    let quotaTint: Color
+    let statusAccent: Color?
+
+    init(model: PanelModel, date: Date) {
         let meter = model.meter?.compact
         let tasks = meter?.tasks ?? []
         let turn = meter?.running ?? tasks.first
+        let child = model.meter?.active_progress.flow?.subtask
+        let childActive = child.map { $0.state == "running" || date.timeIntervalSince1970 * 1000 - ($0.finished ?? 0) < 9000 } ?? false
+        let done = turn == nil && !childActive && meter?.ending != nil
+        let waiting = model.meter?.active_progress.flow?.waiting == true
+        let dreaming = model.meter?.active_progress.dream == true
+
         let ready = model.visibleProviders.filter { id in
-            id != "grok" && (model.quota(for:id) != nil || (id == "deepseek" && model.wallet != nil))
+            id != "grok" && (model.quota(for: id) != nil || (id == "deepseek" && model.wallet != nil))
         }
         let pool = ready.isEmpty ? model.visibleProviders : ready
-        let id = pool.isEmpty ? "" : pool[max(0,Int(date.timeIntervalSince(model.launched)/6)) % pool.count]
-        let windows = model.quota(for:id)?.windows ?? []
+        let providerID = pool.isEmpty ? "" : pool[max(0, Int(date.timeIntervalSince(model.launched) / 6)) % pool.count]
+        let windows = model.quota(for: providerID)?.windows ?? []
         let selected = windows.first { $0.minutes == model.period } ?? windows.first
-        let balance = id == "deepseek" ? model.wallet?.amount : selected?.percent
-        let child = model.meter?.active_progress.flow?.subtask
-        HStack(spacing:5) {
-            if let child, child.state == "running" || date.timeIntervalSince1970*1000-(child.finished ?? 0)<9000 {
-                ChildRing(child:child).scaleEffect(0.75).frame(width:22,height:22)
-                Text(child.activity)
-                Text(child.label).foregroundStyle(child.tint)
+        let balance = providerID == "deepseek" ? model.wallet?.amount : selected?.percent
+        let lowQuota: Bool = {
+            guard let selected else { return false }
+            let fraction = min(1, max(0, selected.remaining / 100))
+            let clock = selected.clockFraction(at: date.timeIntervalSince1970 * 1000)
+            return fraction < 0.1 || fraction + 0.01 < (clock ?? 0)
+        }()
+
+        self.tasks = tasks
+        self.turn = turn
+        self.child = child
+        self.childActive = childActive
+        self.done = done
+        self.waiting = waiting
+        self.dreaming = dreaming
+        self.providerID = providerID
+        self.selectedWindow = selected
+        self.balance = balance
+        self.lowQuota = lowQuota
+        self.quotaTint = lowQuota ? amber : pacerColor(providerID)
+        if childActive, let child {
+            self.statusAccent = child.tint
+        } else if let turn {
+            self.statusAccent = pacerColor(turn.client)
+        } else if done {
+            self.statusAccent = mint
+        } else if waiting {
+            self.statusAccent = amber
+        } else if dreaming {
+            self.statusAccent = mint
+        } else {
+            self.statusAccent = nil
+        }
+    }
+
+    var rateText: String {
+        let active = tasks.isEmpty ? turn.map { [$0] } ?? [] : tasks
+        guard !active.isEmpty else { return "—" }
+        let total = active.reduce(0.0) { $0 + ($1.at > $1.start ? Double($1.output) * 1000 / ($1.at - $1.start) : 0) }
+        return String(format: "%.0f", total)
+    }
+
+    func elapsedText(at date: Date) -> String {
+        guard let turn else { return "" }
+        let nowMs = max(date.timeIntervalSince1970 * 1000, turn.at)
+        let seconds = max(0, Int((nowMs - turn.start) / 1000))
+        if seconds < 3600 {
+            return "\(seconds / 60):\(String(format: "%02d", seconds % 60))"
+        }
+        return "\(seconds / 3600):\(String(format: "%02d", (seconds % 3600) / 60)):\(String(format: "%02d", seconds % 60))"
+    }
+}
+
+private struct PacerStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject var model: PanelModel
+    let date: Date
+    var body: some View {
+        let state = CompactHUDState(model: model, date: date)
+        let compactQuota = (state.turn != nil) || state.childActive
+        let washOpacity = colorScheme == .dark ? 0.13 : 0.075
+
+        HStack(spacing: 6) {
+            if state.childActive, let child = state.child {
+                ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
+                HStack(spacing: 4) {
+                    Text(child.activity).font(.system(size: 11.5, weight: .medium)).foregroundStyle(textColor)
+                    Text(child.label).font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(child.tint)
+                }
+            } else if let turn = state.turn {
+                let accent = pacerColor(turn.client)
+                ZStack {
+                    Circle().fill(accent.opacity(colorScheme == .dark ? 0.14 : 0.11))
+                    Circle().strokeBorder(accent.opacity(colorScheme == .dark ? 0.34 : 0.28), lineWidth: 1)
+                    if state.tasks.count > 1 {
+                        Text(String(state.tasks.count))
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(accent)
+                    } else {
+                        ProviderMark(id: turn.client, size: 11).foregroundStyle(accent)
+                    }
+                }
+                .frame(width: 22, height: 22)
+                .overlay(alignment: .bottomTrailing) {
+                    LiveDot(tint: accent)
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(state.rateText)
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    Text("t/s")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(muted)
+                }
+
+                Rectangle()
+                    .fill(rule)
+                    .frame(width: 1, height: 11)
+                    .padding(.horizontal, 2)
+
+                Text(state.elapsedText(at: date))
+                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(textColor.opacity(0.76))
             } else {
                 ZStack {
-                    Circle().strokeBorder(hudContrast.opacity(0.14),lineWidth:2.5)
-                    if let turn {
-                        Circle().inset(by:1.25).trim(from:0,to:CGFloat(turn.percent ?? 0)/100)
-                            .stroke(hudContrast,style:StrokeStyle(lineWidth:2.5,lineCap:.round)).rotationEffect(.degrees(-90))
-                        if tasks.count > 1 { Text(String(tasks.count)).font(.system(size:10,weight:.bold)) }
-                        else { ProviderMark(id:turn.client,size:12) }
-                    } else if meter?.ending != nil {
-                        Image(systemName:"checkmark.circle.fill").foregroundStyle(mint).font(.system(size:17))
-                    } else { Image(systemName:"moon.fill").foregroundStyle(muted).font(.system(size:10)) }
-                }.frame(width:22,height:22)
-                if let turn {
-                    HStack(alignment:.firstTextBaseline,spacing:2) {
-                        Text(rate(tasks.isEmpty ? [turn] : tasks))
-                        Text("t/s").font(.system(size:9,weight:.medium)).foregroundStyle(muted)
+                    Circle().fill(state.done ? mint.opacity(0.14) : state.waiting ? amber.opacity(0.14) : state.dreaming ? mint.opacity(0.13) : hudContrast.opacity(0.065))
+                    if state.done {
+                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(mint)
+                    } else if state.waiting {
+                        Circle().fill(amber).frame(width: 6.5, height: 6.5)
+                    } else if state.dreaming {
+                        Image(systemName: "sparkles").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(mint)
+                    } else {
+                        Image(systemName: "moon.fill").font(.system(size: 9.5)).foregroundStyle(muted.opacity(0.9))
                     }
+                }.frame(width: 22, height: 22)
+                Text(state.done ? "已完成" : state.waiting ? "待确认" : state.dreaming ? "整理中" : "空闲")
+                    .font(.system(size: 11.5, weight: state.done || state.waiting ? .semibold : .medium))
+                    .foregroundStyle(state.done ? mint : state.waiting ? amber : state.dreaming ? mint : muted)
+            }
+
+            Spacer(minLength: 4)
+
+            if !state.providerID.isEmpty {
+                let id = state.providerID
+                HStack(spacing: compactQuota ? 5 : 6) {
+                    ZStack {
+                        Circle().strokeBorder(compactTrack, lineWidth: 1.4)
+                        if let selected = state.selectedWindow {
+                            Circle().inset(by: 0.7).trim(from: 0, to: CGFloat(min(100, max(0, selected.remaining))) / 100)
+                                .stroke(state.quotaTint, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
+                        ProviderMark(id: id, size: 8.5).foregroundStyle(state.quotaTint)
+                    }.frame(width: 16, height: 16)
+
+                    if !compactQuota {
+                        let label = id == "antigravity" ? (model.selectedBucket?.name ?? "Antigravity") : model.name(id)
+                        Text(label)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(textColor.opacity(0.88))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if let selected = state.selectedWindow {
+                        Text(selected.shortPeriod)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(muted)
+                    }
+
+                    Text(state.balance ?? "—")
+                        .font(.system(size: 11, weight: state.lowQuota ? .bold : .semibold, design: .rounded))
+                        .foregroundStyle(state.lowQuota ? amber : textColor.opacity(0.90))
+                }
+                .padding(.leading, 4)
+                .padding(.trailing, 8)
+                .frame(height: 24)
+                .background(hudContrast.opacity(0.055), in: Capsule(style: .circular))
+                .overlay(Capsule(style: .circular).strokeBorder(rule.opacity(0.85), lineWidth: 0.75))
+                .id(id)
+                .transition(.opacity)
+                .help(model.name(id) + " · 剩余额度")
+            }
+        }
+        .foregroundStyle(textColor)
+        .monospacedDigit()
+        .lineLimit(1)
+        .minimumScaleFactor(0.78)
+        .padding(.leading, 6)
+        .padding(.trailing, 5)
+        .frame(height: compactHUDSize.height)
+        .background {
+            ZStack {
+                surface
+                if let statusAccent = state.statusAccent {
+                    LinearGradient(
+                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(washOpacity * 0.2), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
                 } else {
-                    Text(meter?.ending == nil ? "空闲" : "已完成").font(.system(size:11,weight:.medium)).foregroundStyle(muted)
+                    LinearGradient(
+                        colors: [hudContrast.opacity(colorScheme == .dark ? 0.035 : 0.02), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 }
             }
-            if let turn, let percent = turn.percent, child?.state != "running" {
-                TaskBar(percent:percent,tint:pacerColor(turn.client)).padding(.horizontal,3)
-                Text("\(percent)%").font(.system(size:11,weight:.bold)).foregroundStyle(pacerColor(turn.client)).padding(.trailing,5)
-            } else { Spacer(minLength:5) }
-            HStack(spacing:8) {
-                ZStack {
-                    Circle().strokeBorder(hudContrast.opacity(0.14),lineWidth:2)
-                    if let selected {
-                        Circle().inset(by:1).trim(from:0,to:selected.remaining/100)
-                            .stroke(pacerColor(id),style:StrokeStyle(lineWidth:2,lineCap:.round))
-                            .rotationEffect(.degrees(-90))
-                    }
-                    ProviderMark(id:id,size:10).foregroundStyle(pacerColor(id))
-                }.frame(width:18,height:18)
-                if turn == nil, let selected {
-                    Text(id == "antigravity" ? (model.selectedBucket?.name ?? "Antigravity") : model.name(id))
-                        .font(.system(size:11,weight:.medium))
-                    Text(selected.shortPeriod).font(.system(size:10)).foregroundStyle(muted)
-                }
-                Text(balance ?? "—").foregroundStyle(pacerColor(id))
-            }.id(id).transition(.opacity).help(model.name(id) + " · 剩余额度")
         }
-        .font(.system(size:13,weight:.semibold,design:.rounded)).foregroundStyle(textColor)
-        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,12).frame(height:34)
-        .background(surface).animation(reduced ? nil : .easeInOut(duration:0.32),value:id)
-        .help(turn.map { model.name($0.client) + " · " + String($0.output) + " Token" } ?? "当前空闲")
-    }
-    private func rate(_ tasks:[CompactMeter.Turn]) -> String {
-        let total = tasks.reduce(0.0) { $0 + ($1.at > $1.start ? Double($1.output)*1000/($1.at-$1.start) : 0) }
-        return tasks.isEmpty ? "—" : String(format:"%.0f",total)
+        .animation(reduced ? nil : .easeInOut(duration: 0.32), value: state.providerID)
+        .help(state.turn.map { model.name($0.client) + " · " + String($0.output) + " Token" } ?? "当前空闲")
     }
 }
 
 private struct DockStrip: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model:PanelModel
     let date:Date
     var body:some View {
-        let loaded = model.visibleProviders.filter { id in
-            id != "grok" && (model.quota(for:id) != nil || (id == "deepseek" && model.wallet != nil))
-        }
-        let providers = loaded.isEmpty ? model.visibleProviders : loaded
-        let id = providers.isEmpty ? "" : providers[max(0, Int(date.timeIntervalSince(model.launched) / 6)) % providers.count]
-        let windows = model.quota(for: id)?.windows ?? []
-        let quota = id == "deepseek" ? model.wallet?.amount : (windows.first { $0.minutes == model.period } ?? windows.first)?.percent
-        let meter = model.meter?.compact
-        let turn = meter?.running ?? meter?.tasks?.first
-        return VStack(spacing:5) {
+        let state = CompactHUDState(model: model, date: date)
+        let washOpacity = colorScheme == .dark ? 0.13 : 0.075
+
+        return VStack(spacing: 6) {
+            if state.childActive, let child = state.child {
+                ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
+                Text(child.label)
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(child.tint)
+            } else if let turn = state.turn {
+                let accent = pacerColor(turn.client)
                 ZStack {
-                    Circle().stroke(rule,lineWidth:2)
-                    if let turn {
-                        Circle().trim(from:0,to:Double(turn.percent ?? 0)/100)
-                            .stroke(pacerColor(turn.client),style:StrokeStyle(lineWidth:2,lineCap:.round)).rotationEffect(.degrees(-90))
-                        ProviderMark(id:turn.client,size:12)
+                    Circle().fill(accent.opacity(colorScheme == .dark ? 0.14 : 0.11))
+                    Circle().strokeBorder(accent.opacity(colorScheme == .dark ? 0.34 : 0.28), lineWidth: 1)
+                    if state.tasks.count > 1 {
+                        Text(String(state.tasks.count))
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(accent)
                     } else {
-                        Image(systemName:meter?.ending == nil && (meter?.history ?? []).isEmpty ? "moon.fill" : "checkmark.circle.fill").foregroundStyle(mint)
+                        ProviderMark(id: turn.client, size: 11).foregroundStyle(accent)
                     }
-                }.frame(width:19,height:19)
-                VStack(spacing:0) {
-                    Text(String(format:"%03.0f",turn.map { $0.at > $0.start ? Double($0.output)*1000/($0.at-$0.start) : 0 } ?? 0))
-                        .font(.system(size:11,weight:.bold))
-                    Text("t/s").font(.system(size:9)).foregroundStyle(muted)
                 }
-                if let percent = turn?.percent {
-                    TaskBar(percent:percent,tint:mint).frame(width:22)
-                    Text("\(percent)%").foregroundStyle(mint).font(.system(size:9,weight:.bold))
+                .frame(width: 22, height: 22)
+                .overlay(alignment: .bottomTrailing) {
+                    LiveDot(tint: accent)
                 }
-                Spacer(minLength:4)
-                Rectangle().fill(hudContrast.opacity(0.16)).frame(width:16,height:1).padding(.bottom,6)
+
+                VStack(spacing: 0) {
+                    Text(state.rateText)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                    Text("t/s").font(.system(size: 9, weight: .medium)).foregroundStyle(muted)
+                }
+
+                Rectangle()
+                    .fill(rule)
+                    .frame(width: 14, height: 1)
+
+                Text(state.elapsedText(at: date))
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(textColor.opacity(0.76))
+                    .lineLimit(1).minimumScaleFactor(0.75)
+            } else {
                 ZStack {
-                    Circle().stroke(hudContrast.opacity(0.14),lineWidth:2)
-                    if let value = (windows.first { $0.minutes == model.period } ?? windows.first)?.remaining {
-                        Circle().trim(from:0,to:value/100).stroke(pacerColor(id),lineWidth:2).rotationEffect(.degrees(-90))
+                    Circle().fill(state.done ? mint.opacity(0.14) : state.waiting ? amber.opacity(0.14) : state.dreaming ? mint.opacity(0.13) : hudContrast.opacity(0.065))
+                    if state.done {
+                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(mint)
+                    } else if state.waiting {
+                        Circle().fill(amber).frame(width: 6.5, height: 6.5)
+                    } else if state.dreaming {
+                        Image(systemName: "sparkles").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(mint)
+                    } else {
+                        Image(systemName: "moon.fill").font(.system(size: 9.5)).foregroundStyle(muted.opacity(0.9))
                     }
-                    ProviderMark(id:id,size:11)
-                }.frame(width:18,height:18).foregroundStyle(pacerColor(id))
-                VStack(spacing:0) {
-                    Text(quota?.replacingOccurrences(of:"%",with:"").replacingOccurrences(of:"¥",with:"") ?? "—")
-                        .frame(width:30).lineLimit(1).minimumScaleFactor(0.58)
-                    Text(id == "deepseek" ? "¥" : "%").font(.system(size:9))
-                }.foregroundStyle(pacerColor(id))
-            }.padding(.vertical,8).font(.system(size:11,weight:.semibold)).monospacedDigit().frame(width:32)
-             .foregroundStyle(textColor).contentShape(Rectangle())
+                }.frame(width: 22, height: 22)
+
+                Text(state.done ? "完成" : state.waiting ? "待审" : state.dreaming ? "整理" : "空闲")
+                    .font(.system(size: 10, weight: state.done || state.waiting ? .semibold : .medium))
+                    .foregroundStyle(state.done ? mint : state.waiting ? amber : state.dreaming ? mint : muted)
+            }
+
+            Spacer(minLength: 4)
+
+            if !state.providerID.isEmpty {
+                let id = state.providerID
+                VStack(spacing: 4) {
+                    ZStack {
+                        Circle().strokeBorder(compactTrack, lineWidth: 1.4)
+                        if let value = state.selectedWindow?.remaining {
+                            Circle().inset(by: 0.7).trim(from: 0, to: CGFloat(min(100, max(0, value))) / 100)
+                                .stroke(state.quotaTint, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
+                        ProviderMark(id: id, size: 8.5).foregroundStyle(state.quotaTint)
+                    }.frame(width: 16, height: 16)
+                    VStack(spacing: -1) {
+                        Text(state.balance?.replacingOccurrences(of: "%", with: "").replacingOccurrences(of: "¥", with: "") ?? "—")
+                            .font(.system(size: 10.5, weight: state.lowQuota ? .bold : .semibold, design: .rounded))
+                            .frame(width: 22).lineLimit(1).minimumScaleFactor(0.65)
+                        Text(id == "deepseek" ? "¥" : "%")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(state.lowQuota ? amber : muted)
+                    }.foregroundStyle(state.lowQuota ? amber : textColor.opacity(0.90))
+                }
+                .padding(.vertical, 5)
+                .frame(width: 24)
+                .background(hudContrast.opacity(0.055), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).strokeBorder(rule.opacity(0.85), lineWidth: 0.75))
+            }
+        }
+        .padding(.top, 5)
+        .padding(.bottom, 4)
+        .font(.system(size: 11, weight: .semibold))
+        .monospacedDigit()
+        .frame(width: 32)
+        .foregroundStyle(textColor)
+        .background {
+            ZStack {
+                surface
+                if let statusAccent = state.statusAccent {
+                    LinearGradient(
+                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(washOpacity * 0.2), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                } else {
+                    LinearGradient(
+                        colors: [hudContrast.opacity(colorScheme == .dark ? 0.035 : 0.02), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                }
+            }
+        }
+        .contentShape(Rectangle())
     }
 }
 
@@ -4397,7 +4640,7 @@ private struct IslandView: View {
             } else if let turn = model.finish {
                 TurnReceipt(model:model,turn:turn,expand:expand).id(turn.start)
             } else {
-                TimelineView(.periodic(from: model.launched, by: 2)) { tick in
+                TimelineView(.periodic(from: model.launched, by: 1)) { tick in
                     compactBar(at: tick.date)
                 }.frame(width: model.capsuleSize.width, height: model.capsuleSize.height)
             }
@@ -4426,10 +4669,19 @@ private final class HUDTrackingView: NSView {
     private let border = CAShapeLayer()
     private let contentMask = CALayer()
     private var generation = 0
+    private var isHovered = false
     private(set) var destination: CGRect?
 
-    override func mouseEntered(with event: NSEvent) { hover?(true) }
-    override func mouseExited(with event: NSEvent) { hover?(false) }
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateColors()
+        hover?(true)
+    }
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateColors()
+        hover?(false)
+    }
 
     func display<Content: View>(_ content: Content) {
         autoresizesSubviews = false
@@ -4458,7 +4710,7 @@ private final class HUDTrackingView: NSView {
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor(surface).cgColor
-            border.strokeColor = NSColor(rule).cgColor
+            border.strokeColor = NSColor(isHovered ? hudContrast.opacity(0.24) : rule).cgColor
         }
     }
 
