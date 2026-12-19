@@ -87,6 +87,7 @@ async function run() {
   if(cmd==='bookmark-add') return (await import('./bookmarks.js')).saveBookmark(positionals[0]??'',positionals[1]??'')
   if(cmd==='panel-muse'&&process.env.MEMPOOL_MUSE!=='1') return JSON.stringify({state:'disabled',grok_state:(await import('./external-meter.js')).grokDesktop()})
   if(cmd==='panel-muse') return JSON.stringify({...await (await import('./muse-quota.js')).museQuota(),grok_state:(await import('./external-meter.js')).grokDesktop()})
+  if(cmd==='panel-antigravity') return JSON.stringify(await (await import('./antigravity-quota.js')).antigravityQuota())
   if(cmd==='panel-activity') return JSON.stringify(await (await import('./usage.js')).usage())
   if(cmd==='personal')return JSON.stringify(await (await import('./personal.js')).personal(positionals[0],positionals[1],values.session?.[0],values.query))
   if(cmd==='dream') {

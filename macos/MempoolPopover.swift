@@ -243,6 +243,16 @@ private struct AntigravityQuota: Decodable {
     }
     let observed_at: Double
     let buckets: [Bucket]
+
+    func fresh(at now: Date) -> AntigravityQuota? {
+        let age = now.timeIntervalSince1970 * 1000 - observed_at
+        guard age >= 0, age < 900_000 else { return nil }
+        let active = buckets.compactMap { group -> Bucket? in
+            let windows = group.windows.filter { ($0.resets_at ?? .infinity) > now.timeIntervalSince1970 }
+            return windows.isEmpty ? nil : Bucket(id:group.id, name:group.name, windows:windows)
+        }
+        return active.isEmpty ? nil : AntigravityQuota(observed_at:observed_at, buckets:active)
+    }
 }
 private struct AgentRoute: Decodable { let primary: String; let fallback: [String] }
 private struct CompactMeter: Decodable {
@@ -992,17 +1002,17 @@ private struct MempoolSettings: View {
             HStack {
                 Text("本机识别 "+String(model.foundIDs.count)+" 个 · 显示 "+String(model.shownCount)+" 项").font(.headline)
                 Spacer()
-                Button(model.loading ? "扫描中…" : "重新扫描"){model.refresh();model.refreshMeter();model.checkMuse(force:true)}.disabled(model.loading)
+                Button(model.loading ? "扫描中…" : "重新扫描"){model.refresh();model.refreshMeter(force:true);model.checkMuse(force:true)}.disabled(model.loading)
             }
             hint("包含桌面应用、命令行工具和本地数据目录。开关只控制用量页，不会授权或导入对话。")
             ScrollView {
                 VStack(alignment:.leading,spacing:14) {
-                    choiceList("额度与余额",model.dialChoices)
+                    choiceList("额度与余额",model.quotaChoices)
                     if !model.otherIDs.isEmpty { choiceList("工具状态 · 暂无额度接口",model.otherIDs) }
                     if !model.missingIDs.isEmpty {choiceList("其他可选服务",model.missingIDs)}
                 }.padding(.trailing,8)
             }
-            hint("Grok Bot 登录状态可自动读取，周用量请点圆环手填。点击圆环下的名称可交换位置。")
+            hint("点击服务名称可交换位置。Antigravity 使用 agy 登录账号的额度，Grok Bot 周用量请点卡片手填。")
         }.onAppear {model.checkMuse()}
     }
 
@@ -1616,6 +1626,40 @@ private final class PanelModel: ObservableObject {
     }
     static let defaultProviders = ["codex", "deepseek", "antigravity"]
     static let providers = defaultProviders + ["claude", "grok", "muse"]
+    private struct AntigravityReading: Decodable { let state: String; let snapshot: AntigravityQuota? }
+    @Published private var agySnapshot: AntigravityQuota?
+    @Published private var agyState = "idle"
+    private var checkedAgyAt = Date.distantPast
+    func checkAntigravity(force: Bool = false) {
+        let cooldown: TimeInterval = (agyState == "unknown" || agyState == "timeout") ? 30 : 300
+        guard agyState != "loading", force || Date().timeIntervalSince(checkedAgyAt) >= cooldown else { return }
+        checkedAgyAt = Date()
+        agyState = "loading"
+        // Keep the network-backed CLI off the two-second progress stream.
+        Mem.load(["panel-antigravity"], as: AntigravityReading.self) { [weak self] result in
+            guard let self else { return }
+            let reading = try? result.get()
+            self.agyState = reading?.state ?? "unknown"
+            if let snapshot = reading?.snapshot { self.agySnapshot = snapshot }
+            else if self.agyState != "timeout" && self.agyState != "unknown" { self.agySnapshot = nil }
+        }
+    }
+    var agyLoading: Bool { agyState == "loading" }
+    var antigravity: AntigravityQuota? { agySnapshot?.fresh(at:Date()) ?? meter?.antigravity_quota }
+    var agyLabel: String {
+        if agyLoading { return "刷新中…" }
+        if agySnapshot?.fresh(at:Date()) != nil { return agyState == "ready" ? "agy CLI" : "上次读数" }
+        if meter?.antigravity_quota != nil { return "Codex Pacer" }
+        switch agyState {
+        case "missing": return "未找到 agy CLI"
+        case "unsupported": return "请更新 agy CLI"
+        case "login": return "请先登录 agy"
+        case "timeout": return "查询超时"
+        case "idle": return "等待读取"
+        case "unavailable", "ready": return "暂无有效额度"
+        default: return "查询失败"
+        }
+    }
     private struct MuseReading: Decodable { let state: String; let grok_state: String?; let snapshot: QuotaSnapshot? }
     @Published private var muse: MuseReading?
     @Published private var checkingMuse = false
@@ -1657,6 +1701,9 @@ private final class PanelModel: ObservableObject {
     }
     private let preferences: UserDefaults
     @Published private(set) var visibleProviders: [String]
+    @Published var showDailySummary: Bool {
+        didSet { preferences.set(showDailySummary, forKey:"showDailySummary") }
+    }
     private let walletQueue = DispatchQueue(label: "mempool.wallet", qos: .utility)
     private let readings = LiveReadings()
     var meter: Meter? { readings.meter }
@@ -1685,6 +1732,8 @@ private final class PanelModel: ObservableObject {
     }
     init(preferences: UserDefaults = UserDefaults(suiteName: "org.mempool.community.hud")!) {
         self.preferences = preferences
+        showDailySummary = preferences.object(forKey:"showDailySummary") as? Bool ?? true
+        bucket = preferences.string(forKey:"antigravityBucket") ?? "gemini"
         dockTop = preferences.bool(forKey:"dockTop")
         vertical = preferences.bool(forKey:"vertical")
         pinnedLinks = Set(preferences.stringArray(forKey:"pinnedLinkHashes") ?? [])
@@ -1707,10 +1756,10 @@ private final class PanelModel: ObservableObject {
     var otherIDs:[String] { foundIDs.filter{!Self.providers.contains($0)} }
     var shownExtras:[String] { otherIDs.filter{extraIDs.contains($0)} }
     var shownCount:Int { visibleProviders.count + shownExtras.count }
-    var dialChoices:[String] {
+    var quotaChoices:[String] {
         Self.providers.filter { foundIDs.contains($0) || visibleProviders.contains($0) || quota(for:$0) != nil || ($0=="deepseek" && wallet != nil) }
     }
-    var missingIDs:[String] { Self.providers.filter{!dialChoices.contains($0)} }
+    var missingIDs:[String] { Self.providers.filter{!quotaChoices.contains($0)} }
     func displayStatus(_ id:String)->String {
         if Self.providers.contains(id) {return readingLabel(id)}
         guard let app=agents.first(where:{$0.client==id}) else {return "未检测到"}
@@ -1732,6 +1781,7 @@ private final class PanelModel: ObservableObject {
         if let window=quota(for:id)?.windows.last {
             return (id=="grok" ? "手填 · " : window.shortPeriod+" · ") + window.percent
         }
+        if id=="antigravity" { return agyLabel }
         if id=="grok" { return grokLabel+" · 额度手填" }
         if id=="muse" { return museLabel }
         if id=="deepseek", let wallet { return wallet.amount }
@@ -1742,6 +1792,7 @@ private final class PanelModel: ObservableObject {
         if !ids.contains(provider) {provider=ids.first ?? "codex";showsQuotaDetail=false}
         visibleProviders=ids
         preferences.set(ids,forKey:"quotaProviders")
+        if ids.contains("antigravity") { checkAntigravity() }
         if ids.contains("muse") || ids.contains("grok") {checkMuse()}
     }
     func selectProvider(_ id: String, at index: Int) {
@@ -1752,11 +1803,13 @@ private final class PanelModel: ObservableObject {
         setProviders(ids)
     }
     @Published var provider = "codex"
-    @Published var bucket = "gemini"
+    @Published var bucket = "gemini" {
+        didSet { preferences.set(bucket, forKey:"antigravityBucket") }
+    }
     @Published var period = 300
 
     var selectedBucket: AntigravityQuota.Bucket? {
-        let buckets = meter?.antigravity_quota?.buckets ?? []
+        let buckets = antigravity?.buckets ?? []
         return buckets.first { $0.id == bucket } ?? buckets.first
     }
     @Published var readThrough:Double = 0
@@ -1770,7 +1823,7 @@ private final class PanelModel: ObservableObject {
             let fresh = sample.windows.filter { ($0.resets_at ?? .infinity) > now }
             return fresh.isEmpty ? nil : QuotaSnapshot(observed_at:sample.observed_at, windows:fresh)
         }
-        if provider == "antigravity", let stamp = meter?.antigravity_quota?.observed_at, let group = selectedBucket {
+        if provider == "antigravity", let stamp = antigravity?.observed_at, let group = selectedBucket {
             return QuotaSnapshot(observed_at:stamp,windows:group.windows)
         }
         return provider == "codex" ? meter?.codex_quota : provider == "claude" ? meter?.claude_quota : nil
@@ -1884,7 +1937,8 @@ private final class PanelModel: ObservableObject {
 
     private var meterWorker: Process?
     private var requests: FileHandle?
-    func refreshMeter() {
+    func refreshMeter(force: Bool = false) {
+        if visibleProviders.contains("antigravity") { checkAntigravity(force:force) }
         walletQueue.async { [weak self] in
             let history = UserDefaults(suiteName: "com.codexpacer.app")?.data(forKey: "deepseekBalanceHistory")
             let reading = WalletReading(history)
@@ -2239,6 +2293,53 @@ private struct StatusDot: View {
     }
 }
 
+private struct CodexMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let s = min(rect.width, rect.height)
+        let cx = rect.midX, cy = rect.midY
+        let a: CGFloat = 0.115 * s
+        let r: CGFloat = 0.145 * s
+        let rt3 = CGFloat(3.0).squareRoot()
+        let l = rt3 * r - a / rt3
+        let startX = -a / rt3
+        let arcCenter = CGPoint(x: l, y: -a - r)
+        let cos60: CGFloat = 0.5, sin60: CGFloat = rt3 / 2
+        let bPrev = CGPoint(x: l * cos60 - a * sin60, y: -l * sin60 - a * cos60)
+
+        var base = Path()
+        base.move(to: CGPoint(x: startX, y: -a))
+        base.addLine(to: CGPoint(x: l, y: -a))
+        base.addArc(center: arcCenter, radius: r, startAngle: .degrees(90), endAngle: .degrees(-150), clockwise: true)
+        base.addLine(to: bPrev)
+
+        var path = Path()
+        for i in 0..<6 {
+            var t = CGAffineTransform(translationX: cx, y: cy)
+            t = t.rotated(by: CGFloat(i) * .pi / 3)
+            path.addPath(base, transform: t)
+        }
+        return path
+    }
+}
+
+private struct AntigravityMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let s = min(rect.width, rect.height)
+        let ox = rect.midX - s / 2, oy = rect.midY - s / 2
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * s, y: oy + y * s) }
+        var path = Path()
+        path.move(to: p(0.50, 0.10))
+        path.addCurve(to: p(0.88, 0.84), control1: p(0.60, 0.10), control2: p(0.80, 0.58))
+        path.addCurve(to: p(0.75, 0.89), control1: p(0.91, 0.90), control2: p(0.83, 0.93))
+        path.addCurve(to: p(0.50, 0.56), control1: p(0.68, 0.77), control2: p(0.61, 0.56))
+        path.addCurve(to: p(0.25, 0.89), control1: p(0.39, 0.56), control2: p(0.32, 0.77))
+        path.addCurve(to: p(0.12, 0.84), control1: p(0.17, 0.93), control2: p(0.09, 0.90))
+        path.addCurve(to: p(0.50, 0.10), control1: p(0.20, 0.58), control2: p(0.40, 0.10))
+        path.closeSubpath()
+        return path
+    }
+}
+
 private struct BrandBadge: View {
     let client: String
     var body: some View {
@@ -2254,11 +2355,20 @@ private struct BrandBadge: View {
         func color(_ rgb: UInt32) -> Color {
             Color(red: Double(rgb >> 16)/255, green: Double((rgb >> 8) & 255)/255, blue: Double(rgb & 255)/255)
         }
-        return Image(systemName: brand.0).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-            .frame(width: 30, height: 30)
-            .background(LinearGradient(colors: [color(brand.1), color(brand.2)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .accessibilityHidden(true)
+        return Group {
+            if client == "codex" {
+                CodexMark().stroke(.white, style: StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round))
+                    .frame(width: 17, height: 17)
+            } else if client == "antigravity" {
+                AntigravityMark().fill(.white).frame(width: 17, height: 17)
+            } else {
+                Image(systemName: brand.0).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+            }
+        }
+        .frame(width: 30, height: 30)
+        .background(LinearGradient(colors: [color(brand.1), color(brand.2)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityHidden(true)
     }
 }
 
@@ -2353,7 +2463,7 @@ private extension QuotaSnapshot.Window {
         return "\(minutes)m"
     }
     var detail: String {
-        label + "剩余 " + percent + (resets_at.map { " · " + Date(timeIntervalSince1970: $0).formatted() + " 重置" } ?? "")
+        label + " · 剩余 " + percent + (resets_at.map { " · " + Date(timeIntervalSince1970: $0).formatted() + " 重置" } ?? "")
     }
     func countdown(at now: Date) -> String? {
         resets_at.map {
@@ -2385,128 +2495,86 @@ private struct ProviderMark: View {
     }
     var body: some View {
         Group {
-            if colorLogo, let logo = Self.fullColor[id] {
+            if id == "codex" {
+                CodexMark().stroke(
+                    colorLogo
+                        ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.55, green: 0.87, blue: 0.80), Color(red: 0.24, green: 0.72, blue: 0.64)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        : AnyShapeStyle(.foreground),
+                    style: StrokeStyle(lineWidth: max(1.1, size * 0.095), lineCap: .round, lineJoin: .round)
+                )
+            } else if id == "antigravity" {
+                AntigravityMark().fill(
+                    colorLogo
+                        ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.36, green: 0.69, blue: 1.0), Color(red: 0.26, green: 0.52, blue: 0.96), Color(red: 0.45, green: 0.42, blue: 0.98)], startPoint: .top, endPoint: .bottom))
+                        : AnyShapeStyle(.foreground)
+                )
+            } else if colorLogo, let logo = Self.fullColor[id] {
                 Image(nsImage:logo).renderingMode(.original).resizable().scaledToFit()
             } else if id == "grok" || id == "muse" {
                 Image(systemName:id == "grok" ? "circle.slash" : "infinity").resizable().scaledToFit()
             } else if let logo = Self.logos[id] {
                 Image(nsImage: logo).renderingMode(.template).resizable().scaledToFit()
             } else {
-                Image(systemName: id == "codex" ? "terminal" : id == "claude" ? "sun.max" : id == "deepseek" ? "water.waves" : "sparkles")
+                Image(systemName: id == "claude" ? "sun.max" : id == "deepseek" ? "water.waves" : "sparkles")
                     .resizable().scaledToFit()
             }
         }.frame(width: size, height: size).accessibilityHidden(true)
     }
 }
 
-// Geometry and split-ring layout adapted from Codex Pacer v4.10.0 (see Codex-Pacer-LICENSE.txt).
-// Adapted from Codex Pacer v4.10.0, DeepSeekDashboardView.swift (MIT, see Codex-Pacer-LICENSE.txt).
-private struct DeepSeekDialFace: View {
-    let hourly: [Double]
-    let peak: [ClosedRange<Double>]
-    let now: Double
-    var color: Color = pacerColor("deepseek")
+private struct QuotaLine: View {
+    let window: QuotaSnapshot.Window
+    let tint: Color
+    let now: Date
 
     var body: some View {
-        Canvas { context, canvas in draw(in: &context, side: min(canvas.width, canvas.height)) }
-            .accessibilityHidden(true)
-    }
-
-    private func draw(in context: inout GraphicsContext, side: CGFloat) {
-        let k = side / 108, centre = CGPoint(x: side / 2, y: side / 2), radius = side / 2 - 9 * k
-        let largest = max(0.01, hourly.max() ?? 0), currentHour = Int(now / 15)
-        for hour in 0..<24 {
-            let start = Double(hour) * 15 + 1.6, end = Double(hour) * 15 + 13.4
-            context.stroke(arc(centre, radius, start, end), with: .color(hudContrast.opacity(0.09)),
-                style: StrokeStyle(lineWidth: 2.2 * k, lineCap: .round))
-            let spent = hour < hourly.count ? hourly[hour] : 0
-            guard spent >= 0.0005, hour <= currentHour else { continue }
-            let stop = hour == currentHour ? min(end, max(start + 1, now)) : end
-            context.stroke(arc(centre, radius, start, stop), with: .color(color),
-                style: StrokeStyle(lineWidth: (2.4 + 4.2 * CGFloat(spent / largest)) * k, lineCap: .butt))
-        }
-        for span in peak where span.upperBound - span.lowerBound > 1.6 {
-            context.stroke(arc(centre, radius + 6.2 * k, span.lowerBound + 0.8, span.upperBound - 0.8),
-                with: .color(amber.opacity(0.85)), style: StrokeStyle(lineWidth: 1.5 * k, lineCap: .round))
-        }
-        let radians = (now - 90) * .pi / 180
-        var tick = Path()
-        tick.move(to: CGPoint(x: centre.x + (radius - 5 * k) * cos(radians), y: centre.y + (radius - 5 * k) * sin(radians)))
-        tick.addLine(to: CGPoint(x: centre.x + (radius + 5 * k) * cos(radians), y: centre.y + (radius + 5 * k) * sin(radians)))
-        context.stroke(tick, with: .color(Color.black), style: StrokeStyle(lineWidth: max(1.2, 2.4 * k), lineCap: .round))
-        context.stroke(tick, with: .color(Color.white), style: StrokeStyle(lineWidth: max(1, 1.7 * k), lineCap: .round))
-    }
-    private func arc(_ centre: CGPoint, _ radius: CGFloat, _ start: Double, _ end: Double) -> Path {
-        Path { $0.addArc(center: centre, radius: radius, startAngle: .degrees(start - 90), endAngle: .degrees(end - 90), clockwise: false) }
+        let clock = window.clockFraction(at:now.timeIntervalSince1970 * 1000)
+        let fraction = min(1, max(0, window.remaining / 100))
+        let low = fraction < 0.1 || fraction + 0.01 < (clock ?? 0)
+        let accent = low ? amber : tint
+        HStack(spacing:8) {
+            Text(window.label).foregroundStyle(muted).frame(width:48,alignment:.leading)
+            GeometryReader { geo in
+                let width = geo.size.width
+                Capsule().fill(hudContrast.opacity(0.10))
+                    .overlay(alignment:.leading) {
+                        Capsule().fill(accent.gradient).frame(width:width * fraction)
+                    }
+                    .overlay(alignment:.leading) {
+                        if let clock, clock > 0, clock < 1 {
+                            Capsule().fill(hudContrast).frame(width:1.5,height:10)
+                                .shadow(color:surface,radius:1).offset(x:width * clock - 0.75)
+                        }
+                    }
+            }.frame(height:6)
+            Text(window.percent).font(.system(size:15,weight:.semibold,design:.rounded))
+                .foregroundStyle(low ? amber : textColor).frame(width:46,alignment:.trailing)
+            Text(window.countdown(at:now).map { $0 + "后重置" } ?? "—")
+                .foregroundStyle(muted).frame(width:110,alignment:.trailing)
+        }.lineLimit(1).minimumScaleFactor(0.8).monospacedDigit()
+         .accessibilityElement(children:.ignore).accessibilityLabel(window.detail)
+         .help(window.detail + (clock == nil ? "" : "\n竖线表示周期剩余时间占比"))
     }
 }
 
-private struct ProviderDial: View {
-    let id: String
-    let snapshot: QuotaSnapshot?
+private struct BalanceLine: View {
+    let balance: WalletSample
+    let hourly: [Double]
     let now: Date
+
     var body: some View {
-        let windows = (snapshot?.windows ?? []).sorted { $0.minutes < $1.minutes }
-        ZStack {
-            if let main = windows.last {
-                if let short = windows.first, short.minutes != main.minutes {
-                    arc(short, start: 204, sweep: 132)
-                    arc(main, start: 348, sweep: 204)
-                    VStack(spacing: 7) {
-                        reading(short, size: 18, split: true)
-                        reading(main, size: 22, split: true)
-                    }
-                } else {
-                    arc(main, start: 125, sweep: 290)
-                    reading(main, size: 24, split: false).offset(y: -4)
-                    Text(main.shortPeriod).font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
-                        .offset(y: 43)
+        let peak = max(hourly.max() ?? 0, 0.01)
+        HStack(spacing:10) {
+            Text(balance.isStale(at:now) ? "上次余额" : "账户余额").foregroundStyle(muted)
+            Text(balance.amount).font(.system(size:18,weight:.semibold,design:.rounded)).foregroundStyle(textColor)
+            Spacer(minLength:0)
+            HStack(alignment:.bottom,spacing:2) {
+                ForEach(hourly.indices,id:\.self) { hour in
+                    Capsule().fill(hourly[hour] > 0 ? pacerColor("deepseek") : rule)
+                        .frame(width:4,height:max(2,18 * hourly[hour] / peak))
                 }
-            } else {
-                Circle().strokeBorder(hudContrast.opacity(0.13), lineWidth: 1.5)
-                ProviderMark(id: id, size: 24).foregroundStyle(muted)
-            }
-        }
-    }
-
-    private func pressing(_ window: QuotaSnapshot.Window) -> Bool {
-        guard let stamp = snapshot?.observed_at, let time = window.clockFraction(at: stamp) else { return false }
-        return window.remaining / 100 + 0.01 < time
-    }
-
-    private func reading(_ window: QuotaSnapshot.Window, size: CGFloat, split: Bool) -> some View {
-        VStack(spacing: 1) {
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                if split { Text(window.shortPeriod).font(.system(size: 9, weight: .medium)).foregroundStyle(pressing(window) ? amber : muted) }
-                Text(window.remaining.formatted(.number.precision(.fractionLength(0))))
-                    .font(.system(size: size, weight: .semibold, design: .rounded))
-                    .foregroundStyle(pressing(window) ? amber : textColor)
-                Text("%").font(.system(size: 9, weight: .semibold)).foregroundStyle(muted)
-            }
-            if let countdown = window.countdown(at: now) { Text(countdown).font(.system(size: 10,weight:.medium)).foregroundStyle(muted).frame(height:11).lineLimit(1).minimumScaleFactor(0.8) }
-        }.monospacedDigit()
-    }
-
-    private func arc(_ window: QuotaSnapshot.Window, start: Double, sweep: Double) -> some View {
-        let tint = window.minutes == 300 && pressing(window) ? amber : pacerColor(id)
-        return Canvas { context, size in
-            let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let radius = min(size.width,size.height) / 2 - 6
-            func path(_ fraction: Double) -> Path {
-                Path { $0.addArc(center: center, radius: radius, startAngle: .degrees(start),
-                                 endAngle: .degrees(start + sweep * fraction), clockwise: false) }
-            }
-            let stroke = StrokeStyle(lineWidth: 6, lineCap: .round)
-            context.stroke(path(1), with: .color(hudContrast.opacity(0.08)), style: stroke)
-            if window.remaining > 0 { context.stroke(path(min(1, window.remaining / 100)), with: .linearGradient(Gradient(colors:[tint,tint.opacity(0.65)]),startPoint:.zero,endPoint:CGPoint(x:size.width,y:size.height)), style: stroke) }
-            if let stamp = snapshot?.observed_at, let time = window.clockFraction(at: stamp) {
-                let angle = (start + sweep * time) * Double.pi / 180
-                func point(_ r: CGFloat) -> CGPoint { CGPoint(x: center.x + r * cos(angle), y: center.y + r * sin(angle)) }
-                let tick = Path { $0.move(to: point(radius - 5)); $0.addLine(to: point(radius + 5)) }
-                context.stroke(tick, with: .color(.black.opacity(0.65)), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                context.stroke(tick, with: .color(hudContrast.opacity(0.9)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-            }
-        }.accessibilityHidden(true)
+            }.help("今日每小时支出，按余额变化估算").accessibilityHidden(true)
+        }.lineLimit(1).minimumScaleFactor(0.8)
     }
 }
 
@@ -2695,7 +2763,7 @@ private struct PanelView: View {
             Spacer(minLength:0)
             icon("arrow.clockwise", model.tab == .usage ? "刷新额度" : model.tab == .memory ? "重新扫描本机 AI" : "刷新") {
                 if model.tab == .usage {
-                    model.refreshMeter()
+                    model.refreshMeter(force:true)
                     model.checkMuse(force: true)
                 } else {
                     model.refresh()
@@ -2779,33 +2847,29 @@ private struct PanelView: View {
         return VStack(spacing:0) {
             activitySummary
                 .overlay { WindowGrip().allowsHitTesting(isPinned && !model.dockTop) }
-            pacerHeader(rows.isEmpty ? "额度与余额" : "任务",count:rows.isEmpty ? nil : rows.count)
+            pacerHeader(rows.isEmpty ? "额度概览" : "任务",count:rows.isEmpty ? nil : rows.count)
             ScrollView {
                 VStack(spacing:0) {
                     if !rows.isEmpty {
-                        taskPages(rows).padding(.horizontal,11).padding(.vertical,5).islandCard()
-                        Color.clear.frame(height:18)
-                        section("额度与余额").padding(.bottom,12)
+                        taskPages(rows)
+                        hairline.padding(.vertical,10)
+                        section("额度概览").padding(.bottom,12)
                     }
                     // Countdown labels and expiring readings advance even when the meter stays idle.
                     TimelineView(.periodic(from: model.launched, by: 6)) { tick in
-                        VStack(spacing:14) {
-                            let columns = model.visibleProviders.count == 4 ? 2 : 3
-                            ForEach(Array(stride(from:0,to:model.visibleProviders.count,by:columns)),id:\.self) { start in
-                                // Leave room for the macOS scrollbar beside three 112 pt dials.
-                                HStack(alignment:.top,spacing:12) {
-                                    ForEach(Array(model.visibleProviders.enumerated().dropFirst(start).prefix(columns)),id:\.element) { i,id in
-                                        providerColumn(id,at:i,now:tick.date).frame(maxWidth:115)
-                                    }
-                                }
+                        VStack(spacing:9) {
+                            if model.showsQuotaDetail && !model.visibleProviders.contains(model.provider) {
+                                quotaDetail.padding(12).islandCard()
                             }
-                        }.frame(maxWidth:.infinity)
-                        if model.showsQuotaDetail {
-                            hairline.padding(.top,10)
-                            quotaDetail
-                        }
+                            ForEach(Array(model.visibleProviders.enumerated()),id:\.element) { i,id in
+                                providerCard(id,at:i,now:tick.date)
+                            }
+                        }.frame(maxWidth:.infinity).padding(.bottom,8)
                     }
-                    if model.shownCount==0 { Button("选择要显示的工具"){model.openSettings?()} }
+                    if model.shownCount == 0 {
+                        Text("在「管理显示」中勾选要查看的工具")
+                            .font(.system(size:12)).foregroundStyle(muted).padding(.vertical,24)
+                    }
                     ForEach(model.shownExtras,id:\.self) { id in
                         HStack {
                             Text(model.name(id)).fontWeight(.medium)
@@ -2813,10 +2877,44 @@ private struct PanelView: View {
                             Text(model.displayStatus(id)).foregroundStyle(muted)
                         }.font(.system(size:12)).frame(height:34).overlay(alignment:.top){hairline}
                     }
+                    if model.showDailySummary { dailySummary }
                 }.padding(.horizontal,16).padding(.bottom,12)
             }.scrollIndicators(.hidden)
         }.contentTransition(.numericText())
           .onChange(of:rows.count) { taskPage = min(taskPage,max(0,(rows.count-1)/3)) }
+    }
+
+    @ViewBuilder private var dailySummary: some View {
+        let usage = model.meter?.today_usage ?? [:]
+        let ids = model.visibleProviders.filter { (usage[$0]?.total_tokens ?? 0) > 0 }
+        let totals = ids.compactMap { usage[$0] }
+        if !totals.isEmpty {
+            let output = totals.compactMap(\.output)
+            let costs = totals.compactMap(\.estimated_usd)
+            VStack(spacing:12) {
+                HStack {
+                    section("今日用量")
+                    Text(ids.map(model.name).joined(separator:" · ")).font(.system(size:11)).foregroundStyle(muted).fixedSize()
+                }
+                HStack(spacing:12) {
+                    dailyMetric("会话数", totals.map(\.sessions).reduce(0,+).formatted())
+                    Rectangle().fill(rule).frame(width:1,height:30)
+                    dailyMetric("输出 Token", output.isEmpty ? "—" : output.reduce(0,+).formatted(.number.notation(.compactName).precision(.significantDigits(1...3))))
+                        .help(output.reduce(0,+).formatted() + " Token")
+                    Rectangle().fill(rule).frame(width:1,height:30)
+                    dailyMetric("估算费用", costs.count == totals.count ? String(format:"$%.2f",costs.reduce(0,+)) : "—")
+                        .help("按本地 API 参考单价估算")
+                }.padding(.horizontal,14).padding(.vertical,12)
+                 .background(hudContrast.opacity(0.035),in:RoundedRectangle(cornerRadius:14))
+            }.padding(.top,10)
+        }
+    }
+
+    private func dailyMetric(_ title: String, _ value: String) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(title).font(.system(size:11)).foregroundStyle(muted)
+            Text(value).font(.system(size:18,weight:.semibold,design:.rounded)).lineLimit(1).minimumScaleFactor(0.7)
+        }.frame(maxWidth:.infinity,alignment:.leading)
     }
 
     private func changeTaskPage(_ delta:Int) {
@@ -2854,6 +2952,26 @@ private struct PanelView: View {
         })
     }
 
+    private func visibilityToggle(_ id:String) -> some View {
+        Toggle(model.name(id), isOn:Binding(get:{ model.isShown(id) },set:{ model.setShown(id,$0) }))
+    }
+
+    private var visibilityMenu: some View {
+        Menu {
+            ForEach(PanelModel.providers,id:\.self) { id in visibilityToggle(id) }
+            if !model.otherIDs.isEmpty {
+                Menu("其他工具状态") {
+                    ForEach(model.otherIDs,id:\.self) { id in visibilityToggle(id) }
+                }
+            }
+            Divider()
+            Toggle("今日用量",isOn:$model.showDailySummary)
+        } label: {
+            Label("管理显示",systemImage:"slider.horizontal.3")
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+         .help("勾选需要的额度卡片和用量统计")
+    }
+
     private func pacerHeader(_ title:String,count:Int?) -> some View {
         HStack(spacing:0) {
             section(title + (count.map { " · " + String($0) } ?? ""))
@@ -2871,14 +2989,17 @@ private struct PanelView: View {
                     ProviderMark(id:id,size:13).frame(width:26,height:26).contentShape(Rectangle())
                 }.help("打开" + model.name(id)).accessibilityLabel("打开" + model.name(id))
             }
-            Rectangle().fill(rule).frame(width:1,height:14).padding(.horizontal,4)
-            icon("checkmark.rectangle.stack","标记已完成任务为已读") {
-                model.readThrough = Date().timeIntervalSince1970*1000
-                taskPage = 0
-            }.disabled(!model.taskRows.contains(where: { $0.done }))
+            if model.taskRows.contains(where: { $0.done }) {
+                icon("checkmark.rectangle.stack","标记已完成任务为已读") {
+                    model.readThrough = Date().timeIntervalSince1970*1000
+                    taskPage = 0
+                }
+            }
+            visibilityMenu.padding(.horizontal,5)
             Menu {
                 ForEach(PanelModel.providers,id:\.self) { id in
-                    Button(model.name(id) + " · " + extraStatus(id)) {
+                    Button(model.name(id) + " · " + model.readingLabel(id)) {
+                        if id == "antigravity" { model.checkAntigravity() }
                         model.provider = id; model.showsQuotaDetail = true
                     }
                 }
@@ -2904,16 +3025,6 @@ private struct PanelView: View {
             ?? URL(fileURLWithPath:"/Applications/" + app + ".app")
         if FileManager.default.fileExists(atPath:url.path) { NSWorkspace.shared.open(url) }
         else { model.provider = id; model.showsQuotaDetail = true }
-    }
-
-    private func extraStatus(_ id:String) -> String {
-        if let window = model.quota(for:id)?.windows.last {
-            return (id == "grok" ? "手填 · " : window.shortPeriod + " · ") + window.percent
-        }
-        if id == "grok" { return model.grokLabel + " · 手填" }
-        if id == "muse" { return model.museLabel }
-        if id == "deepseek", let wallet = model.wallet { return wallet.amount }
-        return "暂无读数"
     }
 
     private func taskRow(_ task:CompactMeter.Turn, done:Bool) -> some View {
@@ -2959,93 +3070,133 @@ private struct PanelView: View {
          .help(task.canOpen ? "打开原会话" : "该应用未提供会话链接")
     }
 
-    private func providerColumn(_ id: String, at index: Int, now: Date) -> some View {
-        let snapshot = model.quota(for: id)
-        return VStack(spacing: 7) {
-            dialButton(id, snapshot, now: now)
-            providerMenu(id, at: index)
-            if id == "antigravity", let groups = model.meter?.antigravity_quota?.buckets, groups.count > 1 {
-                Menu {
-                    Picker("模型组", selection: Binding(get: { model.selectedBucket?.id ?? "" }, set: { model.bucket = $0 })) {
-                        ForEach(groups) { Text($0.name).tag($0.id) }
+    private func providerCard(_ id:String, at index:Int, now:Date) -> some View {
+        let snapshot = model.quota(for:id)
+        let expanded = model.provider == id && model.showsQuotaDetail
+        let tint = pacerColor(id)
+        let shape = RoundedRectangle(cornerRadius:14,style:.continuous)
+        let toggle = {
+            model.provider = id
+            model.showsQuotaDetail = !expanded
+        }
+        return VStack(alignment:.leading,spacing:8) {
+            HStack(spacing:8) {
+                providerMenu(id,at:index)
+                Spacer(minLength:2)
+                if id == "antigravity", snapshot != nil {
+                    Text(model.agyLabel).foregroundStyle(muted)
+                    modelGroupMenu
+                } else if snapshot == nil && (id != "deepseek" || model.wallet == nil) {
+                    Button(action:toggle) {
+                        Text(emptyReading(id)).foregroundStyle(muted).lineLimit(1)
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(model.selectedBucket?.name ?? "模型组")
-                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
-                    }
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                 .accessibilityLabel("Antigravity 模型组").help("切换显示的模型组")
-            } else if id == "antigravity", let group = model.selectedBucket {
-                Text(group.name).foregroundStyle(muted).lineLimit(1).help(group.name)
-            } else if snapshot == nil && (id != "deepseek" || model.wallet == nil) {
-                Text(model.meter == nil ? "读取中" : extraStatus(id))
-            } else if id == "grok" { Text("手动记录").foregroundStyle(muted)
+                } else if id == "grok" {
+                    Text("手动记录").foregroundStyle(muted)
+                } else if let item = model.meter?.today_usage[id], item.total_tokens > 0 {
+                    Text("今日 " + item.total_tokens.formatted(.number.notation(.compactName).precision(.significantDigits(1...3))) + " Token")
+                        .foregroundStyle(muted).lineLimit(1)
+                }
+                Button(action:toggle) {
+                    Image(systemName:expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size:10,weight:.bold)).foregroundStyle(muted)
+                        .frame(width:22,height:22).contentShape(Rectangle())
+                }.accessibilityLabel((expanded ? "收起" : "展开") + model.name(id) + "详情")
             }
-        }.font(.system(size: 11)).foregroundStyle(textColor)
-         .frame(maxWidth: .infinity)
+            if let snapshot {
+                Button(action:toggle) {
+                    VStack(spacing:6) {
+                        ForEach(snapshot.windows.sorted { $0.minutes < $1.minutes },id:\.minutes) { window in
+                            QuotaLine(window:window,tint:tint,now:now)
+                        }
+                    }.contentShape(Rectangle())
+                }.accessibilityLabel(model.name(id) + "额度详情")
+                 .accessibilityValue(snapshot.windows.map(\.detail).joined(separator:"，"))
+            } else if id == "deepseek", let wallet = model.wallet {
+                Button(action:toggle) {
+                    BalanceLine(balance:wallet,hourly:model.walletHourly,now:now).contentShape(Rectangle())
+                }.help("最近余额采样 · " + wallet.at.formatted())
+            }
+            if expanded {
+                hairline
+                quotaDetail
+            }
+        }.font(.system(size:11,weight:.medium)).foregroundStyle(textColor)
+         .padding(.horizontal,13).padding(.vertical,11)
+         .background(hudContrast.opacity(0.04),in:shape)
+         .background(LinearGradient(colors:[tint.opacity(expanded ? 0.12 : 0.055),.clear],
+                                    startPoint:.topLeading,endPoint:.bottomTrailing),in:shape)
+         .overlay { shape.strokeBorder(expanded ? tint.opacity(0.48) : rule,lineWidth:0.7).allowsHitTesting(false) }
+    }
+
+    private func emptyReading(_ id:String) -> String {
+        if id == "antigravity" { return model.agyLabel }
+        if model.meter == nil { return "读取中…" }
+        if id == "deepseek" { return "等待 Pacer 余额" }
+        if id == "grok" { return "填写周用量" }
+        return model.readingLabel(id)
+    }
+
+    @ViewBuilder private var modelGroupMenu: some View {
+        if let groups = model.antigravity?.buckets, groups.count > 1 {
+            Menu {
+                Picker("模型组",selection:Binding(get:{model.selectedBucket?.id ?? ""},set:{model.bucket = $0})) {
+                    ForEach(groups) { Text($0.name).tag($0.id) }
+                }
+            } label: {
+                HStack(spacing:5) {
+                    Text(model.selectedBucket?.name ?? "模型组")
+                    Image(systemName:"chevron.down").font(.system(size:8,weight:.bold))
+                }.padding(.horizontal,8).frame(height:21)
+                 .background(pacerColor("antigravity").opacity(0.12),in:Capsule())
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+             .foregroundStyle(pacerColor("antigravity"))
+             .accessibilityLabel("Antigravity 模型组").help("切换显示的模型组")
+        } else if let group = model.selectedBucket {
+            Text(group.name).foregroundStyle(muted).lineLimit(1)
+        }
     }
 
     private func providerMenu(_ id: String, at index: Int) -> some View {
         HStack(spacing: 3) {
-            ProviderMark(id: id, size: 13,colorLogo:true)
+            ProviderMark(id:id,size:14,colorLogo:true).foregroundStyle(pacerColor(id))
+                .frame(width:25,height:25).background(pacerColor(id).opacity(0.13),in:RoundedRectangle(cornerRadius:8))
             Menu {
                 Picker("显示服务", selection: Binding(get: { id },
                                                    set: { model.selectProvider($0, at: index) })) {
                     ForEach(PanelModel.providers, id: \.self) { Text(model.name($0)).tag($0) }
                 }
-            } label: { HStack(spacing:3) { Text(id == "claude" ? "Claude" : model.name(id)); Image(systemName:"chevron.down").font(.system(size:8)) } }
+                Divider()
+                Button("隐藏这张卡片",systemImage:"eye.slash") { model.setShown(id,false) }
+            } label: { HStack(spacing:3) { Text(id == "claude" ? "Claude" : model.name(id)); Image(systemName:"arrow.left.arrow.right").font(.system(size:8)) } }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .help("更换这里显示的服务").accessibilityLabel("更换第" + String(index + 1) + "个服务")
+            .help("更换或隐藏这张卡片").accessibilityLabel("更换或隐藏第" + String(index + 1) + "个服务")
         }.font(.system(size: 12, weight: .semibold))
-    }
-
-    private func dialButton(_ id: String, _ snapshot: QuotaSnapshot?, now: Date) -> some View {
-        let value: String
-        let hint: String
-        if id == "deepseek" {
-            value = model.wallet?.amount ?? "尚无读数"
-            hint = model.wallet.map { "最近余额采样 · " + $0.at.formatted() } ?? "等待 Pacer 余额读数"
-        } else {
-            value = snapshot?.windows.map { $0.label + "剩余" + $0.percent }.joined(separator: "，") ?? "尚无读数"
-            hint = snapshot?.windows.map(\.detail).joined(separator: "\n") ?? "暂无额度记录，点击查看详情"
-        }
-        return Button {
-            model.showsQuotaDetail = model.provider != id || !model.showsQuotaDetail
-            model.provider = id
-        } label: {
-            walletOrQuotaDial(id, snapshot, now: now).frame(width: 112, height: 112)
-        }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel(Text(model.name(id) + "详情"))
-         .accessibilityValue(Text(value)).help(Text(hint))
-    }
-
-    @ViewBuilder private func walletOrQuotaDial(_ id: String, _ snapshot: QuotaSnapshot?, now: Date) -> some View {
-        if id == "deepseek", let balance = model.wallet {
-            ZStack {
-                let clock = Calendar.current.dateComponents([.hour,.minute], from: now)
-                DeepSeekDialFace(hourly:model.walletHourly,peak:[],now:Double(clock.hour ?? 0)*15 + Double(clock.minute ?? 0)/4)
-                VStack(spacing: 4) {
-                    (Text("¥").font(.system(size:10)) +
-                     Text(String(balance.amount.dropFirst().dropLast(3))).font(.system(size:22,weight:.bold,design:.rounded)) +
-                     Text(String(balance.amount.suffix(3))).font(.system(size:12,weight:.semibold,design:.rounded)))
-                        .minimumScaleFactor(0.6).lineLimit(1)
-                    Text(balance.isStale(at: now) ? "上次余额" : "账户余额").font(.system(size: 9)).foregroundStyle(muted)
-                }.padding(.horizontal, 8)
-            }
-        } else { ProviderDial(id: id, snapshot: snapshot, now: now) }
     }
 
     private var quotaDetail: some View {
         let snapshot = model.quota(for: model.provider)
         return VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text(model.name(model.provider)).fontWeight(.semibold)
-                Spacer()
-                if let stamp = snapshot?.observed_at {
-                    Text("更新于 " + Date(timeIntervalSince1970: stamp / 1000).formatted(.dateTime.month().day().hour().minute()))
-                        .foregroundStyle(muted)
+            if !model.visibleProviders.contains(model.provider) || snapshot != nil || model.provider == "antigravity" {
+                HStack {
+                    if !model.visibleProviders.contains(model.provider) {
+                        Text(model.name(model.provider)).fontWeight(.semibold)
+                        if model.provider == "antigravity" { modelGroupMenu }
+                    } else if snapshot != nil && model.provider != "grok" {
+                        Text("选择胶囊显示周期").foregroundStyle(muted)
+                    }
+                    Spacer()
+                    if let stamp = snapshot?.observed_at {
+                        Text("更新于 " + Date(timeIntervalSince1970: stamp / 1000).formatted(.dateTime.hour().minute()))
+                            .foregroundStyle(muted)
+                    }
+                    if model.provider == "antigravity" {
+                        Button(model.agyLoading ? "刷新中…" : "刷新") { model.checkAntigravity(force:true) }
+                            .foregroundStyle(mint).disabled(model.agyLoading)
+                    }
+                    if !model.visibleProviders.contains(model.provider) {
+                        icon("chevron.up", "收起详情") { model.showsQuotaDetail = false }
+                    }
                 }
-                icon("chevron.up", "收起详情") { model.showsQuotaDetail = false }
             }
             if model.provider == "grok" {
                 Text(model.grokLabel + " · 云端任务未同步，周用量需手填").foregroundStyle(muted)
@@ -3077,11 +3228,14 @@ private struct PanelView: View {
                         Text("Pacer 采样于 " + sample.at.formatted(.dateTime.month().day().hour().minute())).foregroundStyle(muted)
                     }
                 } else { Text("等待 Codex Pacer 更新 DeepSeek 账户余额。").foregroundStyle(muted) }
+            } else if model.provider == "antigravity" && snapshot == nil {
+                Text(model.agyLoading ? "正在查询本机 agy 登录账号的额度…" : model.agyLabel + "。请在终端确认 agy usage --json 能返回额度。")
+                    .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
             } else if let snapshot {
                 ForEach(snapshot.windows, id: \.minutes) { window in
                     Button { model.period = window.minutes } label: {
                         HStack {
-                            Text(window.label + "剩余 " + window.percent)
+                            Text(window.label + " · 剩余 " + window.percent)
                             Spacer()
                             if let reset = window.resets_at {
                                 Text(Date(timeIntervalSince1970: reset).formatted(.dateTime.month().day().hour().minute()) + " 重置")
@@ -3104,7 +3258,7 @@ private struct PanelView: View {
                     if let cost = item.estimated_usd { Text(String(format: "≈ $%.2f", cost)).help("按本地 API 参考单价估算") }
                 }.foregroundStyle(muted)
             }
-        }.font(.system(size: 11)).padding(.horizontal, 16).padding(.top, 6)
+        }.font(.system(size:11))
     }
 
     private var pageTitle: String {
@@ -3128,10 +3282,6 @@ private struct PanelView: View {
                 .font(.system(size: 16, weight: .semibold, design:.rounded))
                 .frame(maxWidth:.infinity, alignment:.leading)
                 .overlay { WindowGrip().allowsHitTesting(isPinned && !model.dockTop) }
-            if isPinned {
-                Image(systemName: "line.3.horizontal").foregroundStyle(muted)
-                    .frame(width: 27, height: 28).overlay { WindowGrip().allowsHitTesting(!model.dockTop) }.help("拖动悬浮窗")
-            }
             icon(isPinnedOpen ? "pin.fill" : "pin", isPinnedOpen ? "取消固定" : "固定展开") {
                 if isPinned { isPinnedOpen.toggle(); model.pinned = isPinnedOpen } else { pin() }
             }
@@ -4032,6 +4182,7 @@ private func pacerColor(_ id: String) -> Color {
     case "codex": return adaptive(0x8cd6c7,0x007365)
     case "claude": return adaptive(0xeb9e70,0x9b4720)
     case "deepseek": return adaptive(0x8296ff,0x4055bb)
+    case "antigravity": return adaptive(0x90caff,0x185ca7)
     case "grok": return hudContrast
     default: return adaptive(0xabcCff,0x305fb5)
     }
@@ -4091,13 +4242,15 @@ private struct TaskPageWheelHandler: NSViewRepresentable {
     }
 }
 
+private let compactTrack = hudContrast.opacity(0.12)
+
 private struct TaskBar: View {
     let percent:Int
     let tint:Color
     @Environment(\.accessibilityReduceMotion) private var reduce
     var body: some View {
         GeometryReader { geometry in
-            Capsule().fill(hudContrast.opacity(0.14))
+            Capsule().fill(compactTrack)
                 .overlay(alignment:.leading) {
                     Capsule().fill(LinearGradient(colors:[tint.opacity(0.65),tint],startPoint:.leading,endPoint:.trailing)).frame(width:geometry.size.width * CGFloat(min(100,max(0,percent)))/100)
                 }
@@ -4106,122 +4259,372 @@ private struct TaskBar: View {
     }
 }
 
-private struct PacerStrip: View {
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @ObservedObject var model: PanelModel
-    let date: Date
+private struct LiveDot: View {
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var dim = false
+
     var body: some View {
+        Circle()
+            .fill(tint)
+            .opacity(dim ? 0.45 : 1)
+            .frame(width: 5.5, height: 5.5)
+            .overlay(Circle().stroke(surface, lineWidth: 1.25))
+            .onAppear {
+                guard !reduce else { return }
+                withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
+                    dim = true
+                }
+            }
+    }
+}
+
+private struct CompactHUDState {
+    let tasks: [CompactMeter.Turn]
+    let turn: CompactMeter.Turn?
+    let child: ChildProgress?
+    let childActive: Bool
+    let done: Bool
+    let waiting: Bool
+    let dreaming: Bool
+    let providerID: String
+    let selectedWindow: QuotaSnapshot.Window?
+    let balance: String?
+    let lowQuota: Bool
+    let quotaTint: Color
+    let statusAccent: Color?
+
+    init(model: PanelModel, date: Date) {
         let meter = model.meter?.compact
         let tasks = meter?.tasks ?? []
         let turn = meter?.running ?? tasks.first
+        let child = model.meter?.active_progress.flow?.subtask
+        let childActive = child.map { $0.state == "running" || date.timeIntervalSince1970 * 1000 - ($0.finished ?? 0) < 9000 } ?? false
+        let done = turn == nil && !childActive && meter?.ending != nil
+        let waiting = model.meter?.active_progress.flow?.waiting == true
+        let dreaming = model.meter?.active_progress.dream == true
+
         let ready = model.visibleProviders.filter { id in
-            id != "grok" && (model.quota(for:id) != nil || (id == "deepseek" && model.wallet != nil))
+            id != "grok" && (model.quota(for: id) != nil || (id == "deepseek" && model.wallet != nil))
         }
         let pool = ready.isEmpty ? model.visibleProviders : ready
-        let id = pool.isEmpty ? "" : pool[max(0,Int(date.timeIntervalSince(model.launched)/6)) % pool.count]
-        let windows = model.quota(for:id)?.windows ?? []
+        let providerID = pool.isEmpty ? "" : pool[max(0, Int(date.timeIntervalSince(model.launched) / 6)) % pool.count]
+        let windows = model.quota(for: providerID)?.windows ?? []
         let selected = windows.first { $0.minutes == model.period } ?? windows.first
-        let balance = id == "deepseek" ? model.wallet?.amount : selected?.percent
-        let child = model.meter?.active_progress.flow?.subtask
-        HStack(spacing:5) {
-            if let child, child.state == "running" || date.timeIntervalSince1970*1000-(child.finished ?? 0)<9000 {
-                ChildRing(child:child).scaleEffect(0.75).frame(width:22,height:22)
-                Text(child.activity)
-                Text(child.label).foregroundStyle(child.tint)
+        let balance = providerID == "deepseek" ? model.wallet?.amount : selected?.percent
+        let lowQuota: Bool = {
+            guard let selected else { return false }
+            let fraction = min(1, max(0, selected.remaining / 100))
+            let clock = selected.clockFraction(at: date.timeIntervalSince1970 * 1000)
+            return fraction < 0.1 || fraction + 0.01 < (clock ?? 0)
+        }()
+
+        self.tasks = tasks
+        self.turn = turn
+        self.child = child
+        self.childActive = childActive
+        self.done = done
+        self.waiting = waiting
+        self.dreaming = dreaming
+        self.providerID = providerID
+        self.selectedWindow = selected
+        self.balance = balance
+        self.lowQuota = lowQuota
+        self.quotaTint = lowQuota ? amber : pacerColor(providerID)
+        if childActive, let child {
+            self.statusAccent = child.tint
+        } else if let turn {
+            self.statusAccent = pacerColor(turn.client)
+        } else if done {
+            self.statusAccent = mint
+        } else if waiting {
+            self.statusAccent = amber
+        } else if dreaming {
+            self.statusAccent = mint
+        } else {
+            self.statusAccent = nil
+        }
+    }
+
+    var rateText: String {
+        let active = tasks.isEmpty ? turn.map { [$0] } ?? [] : tasks
+        guard !active.isEmpty else { return "—" }
+        let total = active.reduce(0.0) { $0 + ($1.at > $1.start ? Double($1.output) * 1000 / ($1.at - $1.start) : 0) }
+        return String(format: "%.0f", total)
+    }
+
+    func elapsedText(at date: Date) -> String {
+        guard let turn else { return "" }
+        let nowMs = max(date.timeIntervalSince1970 * 1000, turn.at)
+        let seconds = max(0, Int((nowMs - turn.start) / 1000))
+        if seconds < 3600 {
+            return "\(seconds / 60):\(String(format: "%02d", seconds % 60))"
+        }
+        return "\(seconds / 3600):\(String(format: "%02d", (seconds % 3600) / 60)):\(String(format: "%02d", seconds % 60))"
+    }
+}
+
+private struct PacerStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject var model: PanelModel
+    let date: Date
+    var body: some View {
+        let state = CompactHUDState(model: model, date: date)
+        let compactQuota = (state.turn != nil) || state.childActive
+        let washOpacity = colorScheme == .dark ? 0.13 : 0.075
+
+        HStack(spacing: 6) {
+            if state.childActive, let child = state.child {
+                ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
+                HStack(spacing: 4) {
+                    Text(child.activity).font(.system(size: 11.5, weight: .medium)).foregroundStyle(textColor)
+                    Text(child.label).font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(child.tint)
+                }
+            } else if let turn = state.turn {
+                let accent = pacerColor(turn.client)
+                ZStack {
+                    Circle().fill(accent.opacity(colorScheme == .dark ? 0.14 : 0.11))
+                    Circle().strokeBorder(accent.opacity(colorScheme == .dark ? 0.34 : 0.28), lineWidth: 1)
+                    if state.tasks.count > 1 {
+                        Text(String(state.tasks.count))
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(accent)
+                    } else {
+                        ProviderMark(id: turn.client, size: 11).foregroundStyle(accent)
+                    }
+                }
+                .frame(width: 22, height: 22)
+                .overlay(alignment: .bottomTrailing) {
+                    LiveDot(tint: accent)
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(state.rateText)
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    Text("t/s")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(muted)
+                }
+
+                Rectangle()
+                    .fill(rule)
+                    .frame(width: 1, height: 11)
+                    .padding(.horizontal, 2)
+
+                Text(state.elapsedText(at: date))
+                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(textColor.opacity(0.76))
             } else {
                 ZStack {
-                    Circle().strokeBorder(hudContrast.opacity(0.14),lineWidth:2.5)
-                    if let turn {
-                        Circle().inset(by:1.25).trim(from:0,to:CGFloat(turn.percent ?? 0)/100)
-                            .stroke(hudContrast,style:StrokeStyle(lineWidth:2.5,lineCap:.round)).rotationEffect(.degrees(-90))
-                        if tasks.count > 1 { Text(String(tasks.count)).font(.system(size:10,weight:.bold)) }
-                        else { ProviderMark(id:turn.client,size:12) }
-                    } else if meter?.ending != nil {
-                        Image(systemName:"checkmark.circle.fill").foregroundStyle(mint).font(.system(size:17))
-                    } else { Image(systemName:"moon.fill").foregroundStyle(muted).font(.system(size:10)) }
-                }.frame(width:22,height:22)
-                HStack(alignment:.firstTextBaseline,spacing:2) {
-                    Text(rate(tasks.isEmpty ? [turn].compactMap { $0 } : tasks))
-                    Text("t/s").font(.system(size:9,weight:.medium)).foregroundStyle(muted)
-                }.foregroundStyle(turn == nil ? muted : textColor)
-            }
-            if let turn, let percent = turn.percent, child?.state != "running" {
-                TaskBar(percent:percent,tint:pacerColor(turn.client)).padding(.horizontal,3)
-                Text("\(percent)%").font(.system(size:11,weight:.bold)).foregroundStyle(pacerColor(turn.client)).padding(.trailing,5)
-            } else { Spacer(minLength:5) }
-            HStack(spacing:8) {
-                ZStack {
-                    Circle().strokeBorder(hudContrast.opacity(0.14),lineWidth:2)
-                    if let selected {
-                        Circle().inset(by:1).trim(from:0,to:selected.remaining/100)
-                            .stroke(pacerColor(id),style:StrokeStyle(lineWidth:2,lineCap:.round))
-                            .rotationEffect(.degrees(-90))
+                    Circle().fill(state.done ? mint.opacity(0.14) : state.waiting ? amber.opacity(0.14) : state.dreaming ? mint.opacity(0.13) : hudContrast.opacity(0.065))
+                    if state.done {
+                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(mint)
+                    } else if state.waiting {
+                        Circle().fill(amber).frame(width: 6.5, height: 6.5)
+                    } else if state.dreaming {
+                        Image(systemName: "sparkles").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(mint)
+                    } else {
+                        Image(systemName: "moon.fill").font(.system(size: 9.5)).foregroundStyle(muted.opacity(0.9))
                     }
-                    ProviderMark(id:id,size:10).foregroundStyle(pacerColor(id))
-                }.frame(width:18,height:18)
-                Text(balance ?? "—").foregroundStyle(pacerColor(id))
-            }.id(id).transition(.opacity).help(model.name(id) + " · 剩余额度")
+                }.frame(width: 22, height: 22)
+                Text(state.done ? "已完成" : state.waiting ? "待确认" : state.dreaming ? "整理中" : "空闲")
+                    .font(.system(size: 11.5, weight: state.done || state.waiting ? .semibold : .medium))
+                    .foregroundStyle(state.done ? mint : state.waiting ? amber : state.dreaming ? mint : muted)
+            }
+
+            Spacer(minLength: 4)
+
+            if !state.providerID.isEmpty {
+                let id = state.providerID
+                HStack(spacing: compactQuota ? 5 : 6) {
+                    ZStack {
+                        Circle().strokeBorder(compactTrack, lineWidth: 1.4)
+                        if let selected = state.selectedWindow {
+                            Circle().inset(by: 0.7).trim(from: 0, to: CGFloat(min(100, max(0, selected.remaining))) / 100)
+                                .stroke(state.quotaTint, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
+                        ProviderMark(id: id, size: 8.5).foregroundStyle(state.quotaTint)
+                    }.frame(width: 16, height: 16)
+
+                    if !compactQuota {
+                        let label = id == "antigravity" ? (model.selectedBucket?.name ?? "Antigravity") : model.name(id)
+                        Text(label)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(textColor.opacity(0.88))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if let selected = state.selectedWindow {
+                        Text(selected.shortPeriod)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(muted)
+                    }
+
+                    Text(state.balance ?? "—")
+                        .font(.system(size: 11, weight: state.lowQuota ? .bold : .semibold, design: .rounded))
+                        .foregroundStyle(state.lowQuota ? amber : textColor.opacity(0.90))
+                }
+                .padding(.leading, 4)
+                .padding(.trailing, 8)
+                .frame(height: 24)
+                .background(hudContrast.opacity(0.055), in: Capsule(style: .circular))
+                .overlay(Capsule(style: .circular).strokeBorder(rule.opacity(0.85), lineWidth: 0.75))
+                .id(id)
+                .transition(.opacity)
+                .help(model.name(id) + " · 剩余额度")
+            }
         }
-        .font(.system(size:13,weight:.semibold,design:.rounded)).foregroundStyle(textColor)
-        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,12).frame(height:34)
-        .background(surface).animation(reduced ? nil : .easeInOut(duration:0.32),value:id)
-        .help(turn.map { model.name($0.client) + " · " + String($0.output) + " Token" } ?? "当前空闲")
-    }
-    private func rate(_ tasks:[CompactMeter.Turn]) -> String {
-        let total = tasks.reduce(0.0) { $0 + ($1.at > $1.start ? Double($1.output)*1000/($1.at-$1.start) : 0) }
-        return tasks.isEmpty ? "—" : String(format:"%.0f",total)
+        .foregroundStyle(textColor)
+        .monospacedDigit()
+        .lineLimit(1)
+        .minimumScaleFactor(0.78)
+        .padding(.leading, 6)
+        .padding(.trailing, 5)
+        .frame(height: compactHUDSize.height)
+        .background {
+            ZStack {
+                surface
+                if let statusAccent = state.statusAccent {
+                    LinearGradient(
+                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(washOpacity * 0.2), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                } else {
+                    LinearGradient(
+                        colors: [hudContrast.opacity(colorScheme == .dark ? 0.035 : 0.02), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            }
+        }
+        .animation(reduced ? nil : .easeInOut(duration: 0.32), value: state.providerID)
+        .help(state.turn.map { model.name($0.client) + " · " + String($0.output) + " Token" } ?? "当前空闲")
     }
 }
 
 private struct DockStrip: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model:PanelModel
     let date:Date
     var body:some View {
-        let loaded = model.visibleProviders.filter { id in
-            id != "grok" && (model.quota(for:id) != nil || (id == "deepseek" && model.wallet != nil))
-        }
-        let providers = loaded.isEmpty ? model.visibleProviders : loaded
-        let id = providers.isEmpty ? "" : providers[max(0, Int(date.timeIntervalSince(model.launched) / 6)) % providers.count]
-        let windows = model.quota(for: id)?.windows ?? []
-        let quota = id == "deepseek" ? model.wallet?.amount : (windows.first { $0.minutes == model.period } ?? windows.first)?.percent
-        let meter = model.meter?.compact
-        let turn = meter?.running ?? meter?.tasks?.first
-        return VStack(spacing:5) {
+        let state = CompactHUDState(model: model, date: date)
+        let washOpacity = colorScheme == .dark ? 0.13 : 0.075
+
+        return VStack(spacing: 6) {
+            if state.childActive, let child = state.child {
+                ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
+                Text(child.label)
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(child.tint)
+            } else if let turn = state.turn {
+                let accent = pacerColor(turn.client)
                 ZStack {
-                    Circle().stroke(rule,lineWidth:2)
-                    if let turn {
-                        Circle().trim(from:0,to:Double(turn.percent ?? 0)/100)
-                            .stroke(pacerColor(turn.client),style:StrokeStyle(lineWidth:2,lineCap:.round)).rotationEffect(.degrees(-90))
-                        ProviderMark(id:turn.client,size:12)
+                    Circle().fill(accent.opacity(colorScheme == .dark ? 0.14 : 0.11))
+                    Circle().strokeBorder(accent.opacity(colorScheme == .dark ? 0.34 : 0.28), lineWidth: 1)
+                    if state.tasks.count > 1 {
+                        Text(String(state.tasks.count))
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(accent)
                     } else {
-                        Image(systemName:meter?.ending == nil && (meter?.history ?? []).isEmpty ? "moon.fill" : "checkmark.circle.fill").foregroundStyle(mint)
+                        ProviderMark(id: turn.client, size: 11).foregroundStyle(accent)
                     }
-                }.frame(width:19,height:19)
-                VStack(spacing:0) {
-                    Text(String(format:"%03.0f",turn.map { $0.at > $0.start ? Double($0.output)*1000/($0.at-$0.start) : 0 } ?? 0))
-                        .font(.system(size:11,weight:.bold))
-                    Text("t/s").font(.system(size:9)).foregroundStyle(muted)
                 }
-                if let percent = turn?.percent {
-                    TaskBar(percent:percent,tint:mint).frame(width:22)
-                    Text("\(percent)%").foregroundStyle(mint).font(.system(size:9,weight:.bold))
+                .frame(width: 22, height: 22)
+                .overlay(alignment: .bottomTrailing) {
+                    LiveDot(tint: accent)
                 }
-                Spacer(minLength:4)
-                Rectangle().fill(hudContrast.opacity(0.16)).frame(width:16,height:1).padding(.bottom,6)
+
+                VStack(spacing: 0) {
+                    Text(state.rateText)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                    Text("t/s").font(.system(size: 9, weight: .medium)).foregroundStyle(muted)
+                }
+
+                Rectangle()
+                    .fill(rule)
+                    .frame(width: 14, height: 1)
+
+                Text(state.elapsedText(at: date))
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(textColor.opacity(0.76))
+                    .lineLimit(1).minimumScaleFactor(0.75)
+            } else {
                 ZStack {
-                    Circle().stroke(hudContrast.opacity(0.14),lineWidth:2)
-                    if let value = (windows.first { $0.minutes == model.period } ?? windows.first)?.remaining {
-                        Circle().trim(from:0,to:value/100).stroke(pacerColor(id),lineWidth:2).rotationEffect(.degrees(-90))
+                    Circle().fill(state.done ? mint.opacity(0.14) : state.waiting ? amber.opacity(0.14) : state.dreaming ? mint.opacity(0.13) : hudContrast.opacity(0.065))
+                    if state.done {
+                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(mint)
+                    } else if state.waiting {
+                        Circle().fill(amber).frame(width: 6.5, height: 6.5)
+                    } else if state.dreaming {
+                        Image(systemName: "sparkles").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(mint)
+                    } else {
+                        Image(systemName: "moon.fill").font(.system(size: 9.5)).foregroundStyle(muted.opacity(0.9))
                     }
-                    ProviderMark(id:id,size:11)
-                }.frame(width:18,height:18).foregroundStyle(pacerColor(id))
-                VStack(spacing:0) {
-                    Text(quota?.replacingOccurrences(of:"%",with:"").replacingOccurrences(of:"¥",with:"") ?? "—")
-                        .frame(width:30).lineLimit(1).minimumScaleFactor(0.58)
-                    Text(id == "deepseek" ? "¥" : "%").font(.system(size:9))
-                }.foregroundStyle(pacerColor(id))
-            }.padding(.vertical,8).font(.system(size:11,weight:.semibold)).monospacedDigit().frame(width:32)
-             .foregroundStyle(textColor).contentShape(Rectangle())
+                }.frame(width: 22, height: 22)
+
+                Text(state.done ? "完成" : state.waiting ? "待审" : state.dreaming ? "整理" : "空闲")
+                    .font(.system(size: 10, weight: state.done || state.waiting ? .semibold : .medium))
+                    .foregroundStyle(state.done ? mint : state.waiting ? amber : state.dreaming ? mint : muted)
+            }
+
+            Spacer(minLength: 4)
+
+            if !state.providerID.isEmpty {
+                let id = state.providerID
+                VStack(spacing: 4) {
+                    ZStack {
+                        Circle().strokeBorder(compactTrack, lineWidth: 1.4)
+                        if let value = state.selectedWindow?.remaining {
+                            Circle().inset(by: 0.7).trim(from: 0, to: CGFloat(min(100, max(0, value))) / 100)
+                                .stroke(state.quotaTint, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
+                        ProviderMark(id: id, size: 8.5).foregroundStyle(state.quotaTint)
+                    }.frame(width: 16, height: 16)
+                    VStack(spacing: -1) {
+                        Text(state.balance?.replacingOccurrences(of: "%", with: "").replacingOccurrences(of: "¥", with: "") ?? "—")
+                            .font(.system(size: 10.5, weight: state.lowQuota ? .bold : .semibold, design: .rounded))
+                            .frame(width: 22).lineLimit(1).minimumScaleFactor(0.65)
+                        Text(id == "deepseek" ? "¥" : "%")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(state.lowQuota ? amber : muted)
+                    }.foregroundStyle(state.lowQuota ? amber : textColor.opacity(0.90))
+                }
+                .padding(.vertical, 5)
+                .frame(width: 24)
+                .background(hudContrast.opacity(0.055), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).strokeBorder(rule.opacity(0.85), lineWidth: 0.75))
+            }
+        }
+        .padding(.top, 5)
+        .padding(.bottom, 4)
+        .font(.system(size: 11, weight: .semibold))
+        .monospacedDigit()
+        .frame(width: 32)
+        .foregroundStyle(textColor)
+        .background {
+            ZStack {
+                surface
+                if let statusAccent = state.statusAccent {
+                    LinearGradient(
+                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(washOpacity * 0.2), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                } else {
+                    LinearGradient(
+                        colors: [hudContrast.opacity(colorScheme == .dark ? 0.035 : 0.02), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                }
+            }
+        }
+        .contentShape(Rectangle())
     }
 }
 
@@ -4237,7 +4640,7 @@ private struct IslandView: View {
             } else if let turn = model.finish {
                 TurnReceipt(model:model,turn:turn,expand:expand).id(turn.start)
             } else {
-                TimelineView(.periodic(from: model.launched, by: 2)) { tick in
+                TimelineView(.periodic(from: model.launched, by: 1)) { tick in
                     compactBar(at: tick.date)
                 }.frame(width: model.capsuleSize.width, height: model.capsuleSize.height)
             }
@@ -4266,10 +4669,19 @@ private final class HUDTrackingView: NSView {
     private let border = CAShapeLayer()
     private let contentMask = CALayer()
     private var generation = 0
+    private var isHovered = false
     private(set) var destination: CGRect?
 
-    override func mouseEntered(with event: NSEvent) { hover?(true) }
-    override func mouseExited(with event: NSEvent) { hover?(false) }
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateColors()
+        hover?(true)
+    }
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateColors()
+        hover?(false)
+    }
 
     func display<Content: View>(_ content: Content) {
         autoresizesSubviews = false
@@ -4298,7 +4710,7 @@ private final class HUDTrackingView: NSView {
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor(surface).cgColor
-            border.strokeColor = NSColor(rule).cgColor
+            border.strokeColor = NSColor(isHovered ? hudContrast.opacity(0.24) : rule).cgColor
         }
     }
 
