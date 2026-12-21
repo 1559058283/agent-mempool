@@ -169,7 +169,7 @@ private struct ChildRing: View {
                 .stroke(child.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .animation(reduced ? nil : .easeOut(duration:0.28), value:child.percent)
-            if child.state == "running" { ProviderMark(id:"codex",size:Design.icon) }
+            if child.state == "running" { ProviderMark(id:"codex",size:Design.badgeIcon) }
             else { Image(systemName:child.state == "completed" ? "checkmark" : "exclamationmark").foregroundStyle(child.tint) }
         }.frame(width:28,height:28).accessibilityLabel("Codex " + child.activity + child.label)
     }
@@ -2622,10 +2622,15 @@ private struct AntigravityMark: Shape {
 
 private struct BrandBadge: View {
     let client: String
-    var body:some View {
-        ProviderMark(id:client,size:Design.icon,colorLogo:true)
-            .frame(width:30,height:30)
-            .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.sm,style:.continuous))
+    var body: some View {
+        if ProviderMark.hasAppIcon(client) {
+            ProviderMark(id: client, size: Design.appBadge, colorLogo: true)
+                .frame(width: 30, height: 30)
+        } else {
+            ProviderMark(id: client, size: Design.icon, colorLogo: true)
+                .frame(width: 30, height: 30)
+                .background(Design.raised, in: RoundedRectangle(cornerRadius: Design.sm, style: .continuous))
+        }
     }
 }
 
@@ -2785,10 +2790,11 @@ private struct ProviderMark: View {
             images[id] = NSImage(contentsOf: dir.appendingPathComponent("provider-" + id + suffix + ".png"))
         }
     }
+    static func hasAppIcon(_ id: String) -> Bool { appIcons[id] != nil }
     var body: some View {
         Group {
-            if let icon=Self.appIcons[id] {
-                Image(nsImage:icon).renderingMode(.original).resizable().scaledToFit()
+            if colorLogo, let icon = Self.appIcons[id] {
+                Image(nsImage: icon).renderingMode(.original).resizable().scaledToFit()
             } else if id == "codex" {
                 CodexMark().stroke(
                     colorLogo
@@ -2802,14 +2808,14 @@ private struct ProviderMark: View {
                         ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.36, green: 0.69, blue: 1.0), Color(red: 0.26, green: 0.52, blue: 0.96), Color(red: 0.45, green: 0.42, blue: 0.98)], startPoint: .top, endPoint: .bottom))
                         : AnyShapeStyle(.foreground)
                 )
-            } else if let logo = Self.appIcons[id] ?? (colorLogo ? Self.fullColor[id] : nil) {
-                Image(nsImage:logo).renderingMode(.original).resizable().scaledToFit()
-            } else if let symbol=Self.symbols[id] {
-                Image(systemName:symbol).resizable().scaledToFit().foregroundStyle(id=="hermes" ? Color.purple : id=="opencode" ? Color.teal : mint)
-            } else if id == "grok" || id == "muse" {
-                Image(systemName:id == "grok" ? "circle.slash" : "infinity").resizable().scaledToFit()
+            } else if colorLogo, let logo = Self.fullColor[id] {
+                Image(nsImage: logo).renderingMode(.original).resizable().scaledToFit()
             } else if let logo = Self.logos[id] {
                 Image(nsImage: logo).renderingMode(.template).resizable().scaledToFit()
+            } else if let symbol = Self.symbols[id] {
+                Image(systemName: symbol).resizable().scaledToFit()
+            } else if id == "grok" || id == "muse" {
+                Image(systemName: id == "grok" ? "circle.slash" : "infinity").resizable().scaledToFit()
             } else {
                 Image(systemName: id == "claude" ? "sun.max" : id == "deepseek" ? "water.waves" : "sparkles")
                     .resizable().scaledToFit()
@@ -3285,7 +3291,7 @@ private struct PanelView: View {
             }
             ForEach(Array(model.visibleProviders.prefix(3)),id:\.self) { id in
                 Button { openService(id) } label: {
-                    ProviderMark(id:id,size:Design.icon).frame(width:26,height:26).contentShape(Rectangle())
+                    ProviderMark(id:id,size:Design.appMenu,colorLogo:true).frame(width:26,height:26).contentShape(Rectangle())
                 }.help("打开" + model.name(id)).accessibilityLabel("打开" + model.name(id))
             }
             if model.taskRows.contains(where: { $0.done }) {
@@ -3337,7 +3343,7 @@ private struct PanelView: View {
                         Circle().stroke(rule,lineWidth:2)
                         Circle().trim(from:0,to:CGFloat(task.percent ?? 0)/100)
                             .stroke(mint,style:StrokeStyle(lineWidth:2,lineCap:.round)).rotationEffect(.degrees(-90))
-                        ProviderMark(id:task.client,size:Design.icon)
+                        ProviderMark(id:task.client,size:Design.badgeIcon)
                     }
                 }.frame(width:28,height:28).foregroundStyle(mint)
                 VStack(alignment:.leading,spacing:Design.xs) {
@@ -3457,8 +3463,13 @@ private struct PanelView: View {
 
     private func providerMenu(_ id: String, at index: Int) -> some View {
         HStack(spacing: Design.xs) {
-            ProviderMark(id:id,size:Design.icon,colorLogo:true).foregroundStyle(mint)
-                .frame(width:25,height:25).background(mint.opacity(Design.hover),in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+            if ProviderMark.hasAppIcon(id) {
+                ProviderMark(id: id, size: Design.appMenu, colorLogo: true)
+                    .frame(width: 25, height: 25)
+            } else {
+                ProviderMark(id: id, size: Design.icon, colorLogo: true).foregroundStyle(mint)
+                    .frame(width: 25, height: 25).background(mint.opacity(Design.hover), in: RoundedRectangle(cornerRadius: Design.md, style: .continuous))
+            }
             Menu {
                 Picker("显示服务", selection: Binding(get: { id },
                                                    set: { model.selectProvider($0, at: index) })) {
@@ -4527,7 +4538,7 @@ private struct TaskPageWheelHandler: NSViewRepresentable {
     }
 }
 
-private let compactTrack = hudContrast.opacity(Design.hover)
+private let compactTrack = hudContrast.opacity(Design.track)
 
 private struct TaskBar: View {
     let percent:Int
@@ -4544,9 +4555,24 @@ private struct TaskBar: View {
     }
 }
 
-private struct LiveDot:View {
-    let tint:Color
-    var body:some View { Circle().fill(tint).frame(width:Design.sm,height:Design.sm) }
+private struct LiveDot: View {
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var dim = false
+
+    var body: some View {
+        Circle()
+            .fill(tint)
+            .opacity(dim ? Design.dotDim : Design.visible)
+            .frame(width: Design.sm, height: Design.sm)
+            .overlay(Circle().stroke(surface, lineWidth: 1.25))
+            .onAppear {
+                guard !reduce else { return }
+                withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
+                    dim = true
+                }
+            }
+    }
 }
 
 private struct CompactHUDState {
@@ -4634,14 +4660,15 @@ private struct CompactHUDState {
 
 private struct PacerStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: PanelModel
     let date: Date
     var body: some View {
         let state = CompactHUDState(model: model, date: date)
         let compactQuota = (state.turn != nil) || state.childActive
-        let washOpacity = Design.hover
+        let washOpacity = colorScheme == .dark ? Design.washDark : Design.washLight
 
-        HStack(spacing: Design.xs) {
+        HStack(spacing: Design.sm) {
             if state.childActive, let child = state.child {
                 ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
                 HStack(spacing: Design.xs) {
@@ -4651,14 +4678,14 @@ private struct PacerStrip: View {
             } else if let turn = state.turn {
                 let accent = mint
                 ZStack {
-                    Circle().fill(accent.opacity(Design.hover))
-                    Circle().strokeBorder(accent.opacity(Design.hover), lineWidth: 1)
+                    Circle().fill(accent.opacity(Design.badgeFill))
+                    Circle().strokeBorder(accent.opacity(Design.badgeStroke), lineWidth: 1)
                     if state.tasks.count > 1 {
                         Text(String(state.tasks.count))
                             .font(Design.caption)
                             .foregroundStyle(accent)
                     } else {
-                        ProviderMark(id: turn.client, size: Design.icon).foregroundStyle(accent)
+                        ProviderMark(id: turn.client, size: Design.badgeIcon).foregroundStyle(accent)
                     }
                 }
                 .frame(width: 22, height: 22)
@@ -4684,7 +4711,7 @@ private struct PacerStrip: View {
                     .foregroundStyle(textColor)
             } else {
                 ZStack {
-                    Circle().fill(state.done ? mint.opacity(Design.hover) : state.waiting ? amber.opacity(Design.hover) : state.dreaming ? mint.opacity(Design.hover) : hudContrast.opacity(Design.hover))
+                    Circle().fill(state.done ? mint.opacity(Design.badgeFill) : state.waiting ? amber.opacity(Design.badgeFill) : state.dreaming ? mint.opacity(Design.badgeFill) : hudContrast.opacity(Design.pillFill))
                     if state.done {
                         Image(systemName: "checkmark").font(Design.caption).foregroundStyle(mint)
                     } else if state.waiting {
@@ -4704,7 +4731,7 @@ private struct PacerStrip: View {
 
             if !state.providerID.isEmpty {
                 let id = state.providerID
-                HStack(spacing: Design.xs) {
+                HStack(spacing: compactQuota ? Design.xs : Design.sm) {
                     ZStack {
                         Circle().strokeBorder(compactTrack, lineWidth: 1.4)
                         if let selected = state.selectedWindow {
@@ -4712,7 +4739,7 @@ private struct PacerStrip: View {
                                 .stroke(state.quotaTint, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
                                 .rotationEffect(.degrees(-90))
                         }
-                        ProviderMark(id: id, size: Design.md).foregroundStyle(state.quotaTint)
+                        ProviderMark(id: id, size: Design.miniIcon).foregroundStyle(state.quotaTint)
                     }.frame(width: 16, height: 16)
 
                     if !compactQuota {
@@ -4736,7 +4763,7 @@ private struct PacerStrip: View {
                 .padding(.leading, Design.xs)
                 .padding(.trailing, Design.s)
                 .frame(height: 24)
-                .background(hudContrast.opacity(Design.hover), in: Capsule(style: .continuous))
+                .background(hudContrast.opacity(Design.pillFill), in: Capsule(style: .continuous))
                 .overlay(Capsule(style: .continuous).strokeBorder(rule, lineWidth: 0.75))
                 .id(id)
                 .transition(.opacity)
@@ -4747,7 +4774,7 @@ private struct PacerStrip: View {
         .monospacedDigit()
         .lineLimit(1)
         .minimumScaleFactor(0.78)
-        .padding(.leading, Design.xs)
+        .padding(.leading, Design.sm)
         .padding(.trailing, Design.xs)
         .frame(maxWidth:.infinity).frame(height: compactHUDSize.height)
         .background {
@@ -4755,13 +4782,13 @@ private struct PacerStrip: View {
                 surface
                 if let statusAccent = state.statusAccent {
                     LinearGradient(
-                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(Design.card), .clear],
+                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(Design.idleWash), .clear],
                         startPoint: .leading,
                         endPoint: .trailing
                     )
                 } else {
                     LinearGradient(
-                        colors: [hudContrast.opacity(Design.hover), .clear],
+                        colors: [hudContrast.opacity(Design.idleWash), .clear],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -4779,9 +4806,9 @@ private struct DockStrip: View {
     let date:Date
     var body:some View {
         let state = CompactHUDState(model: model, date: date)
-        let washOpacity = Design.hover
+        let washOpacity = colorScheme == .dark ? Design.washDark : Design.washLight
 
-        return VStack(spacing: Design.xs) {
+        return VStack(spacing: Design.sm) {
             if state.childActive, let child = state.child {
                 ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
                 Text(child.label)
@@ -4790,14 +4817,14 @@ private struct DockStrip: View {
             } else if let turn = state.turn {
                 let accent = mint
                 ZStack {
-                    Circle().fill(accent.opacity(Design.hover))
-                    Circle().strokeBorder(accent.opacity(colorScheme == .dark ? Design.disabled : Design.hover), lineWidth: 1)
+                    Circle().fill(accent.opacity(Design.badgeFill))
+                    Circle().strokeBorder(accent.opacity(Design.badgeStroke), lineWidth: 1)
                     if state.tasks.count > 1 {
                         Text(String(state.tasks.count))
                             .font(Design.caption)
                             .foregroundStyle(accent)
                     } else {
-                        ProviderMark(id: turn.client,size:Design.icon).foregroundStyle(accent)
+                        ProviderMark(id: turn.client, size: Design.badgeIcon).foregroundStyle(accent)
                     }
                 }
                 .frame(width: 22, height: 22)
@@ -4821,15 +4848,15 @@ private struct DockStrip: View {
                     .lineLimit(1).minimumScaleFactor(0.75)
             } else {
                 ZStack {
-                    Circle().fill(state.done ? mint.opacity(Design.hover) : state.waiting ? amber.opacity(Design.hover) : state.dreaming ? mint.opacity(Design.hover) : Design.raised)
+                    Circle().fill(state.done ? mint.opacity(Design.badgeFill) : state.waiting ? amber.opacity(Design.badgeFill) : state.dreaming ? mint.opacity(Design.badgeFill) : hudContrast.opacity(Design.pillFill))
                     if state.done {
-                        Image(systemName: "checkmark").font(Design.symbol).foregroundStyle(mint)
+                        Image(systemName: "checkmark").font(Design.caption).foregroundStyle(mint)
                     } else if state.waiting {
                         Circle().fill(amber).frame(width: 6.5, height: 6.5)
                     } else if state.dreaming {
-                        Image(systemName: "sparkles").font(Design.symbol).foregroundStyle(mint)
+                        Image(systemName: "sparkles").font(Design.caption).foregroundStyle(mint)
                     } else {
-                        Image(systemName: "moon.fill").font(Design.symbol).foregroundStyle(muted.opacity(Design.visible))
+                        Image(systemName: "moon.fill").font(Design.caption).foregroundStyle(muted)
                     }
                 }.frame(width: 22, height: 22)
 
@@ -4850,7 +4877,7 @@ private struct DockStrip: View {
                                 .stroke(state.quotaTint, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
                                 .rotationEffect(.degrees(-90))
                         }
-                        ProviderMark(id: id,size:Design.md).foregroundStyle(mint)
+                        ProviderMark(id: id, size: Design.miniIcon).foregroundStyle(state.quotaTint)
                     }.frame(width: 16, height: 16)
                     VStack(spacing:0) {
                         Text(state.balance?.replacingOccurrences(of: "%", with: "").replacingOccurrences(of: "¥", with: "") ?? "—")
@@ -4863,11 +4890,11 @@ private struct DockStrip: View {
                 }
                 .padding(.vertical, Design.xs)
                 .frame(width: 24)
-                .background(Design.raised, in: RoundedRectangle(cornerRadius:Design.md,style:.continuous))
-                .overlay(RoundedRectangle(cornerRadius:Design.md,style:.continuous).strokeBorder(rule.opacity(Design.visible), lineWidth: Design.hair))
+                .background(hudContrast.opacity(Design.pillFill), in: RoundedRectangle(cornerRadius: Design.compactRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Design.compactRadius, style: .continuous).strokeBorder(rule, lineWidth: Design.hair))
             }
         }
-        .padding(.top, Design.xs)
+        .padding(.top, Design.sm)
         .padding(.bottom, Design.xs)
         .font(Design.caption)
         .monospacedDigit()
@@ -4878,13 +4905,13 @@ private struct DockStrip: View {
                 surface
                 if let statusAccent = state.statusAccent {
                     LinearGradient(
-                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(Design.card), .clear],
+                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(Design.idleWash), .clear],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 } else {
                     LinearGradient(
-                        colors: [hudContrast.opacity(Design.card), .clear],
+                        colors: [hudContrast.opacity(Design.idleWash), .clear],
                         startPoint: .leading,
                         endPoint: .trailing
                     )
@@ -4913,7 +4940,8 @@ private struct IslandView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .glass(RoundedRectangle(cornerRadius:model.expanded ? Design.lg:model.capsuleSize.height/2,style:.continuous))
+        .background { BlackGlass().overlay(Design.film).allowsHitTesting(false) }
+        .overlay(alignment: .top) { Design.light.frame(height: Design.hair).allowsHitTesting(false) }
         .preferredColorScheme(model.scheme).tint(mint)
     }
     @ViewBuilder private func compactBar(at date: Date) -> some View {
@@ -4977,7 +5005,7 @@ private final class HUDTrackingView: NSView {
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor(surface).cgColor
-            border.strokeColor = NSColor.clear.cgColor
+            border.strokeColor = NSColor(isHovered ? hudContrast.opacity(Design.hoverBorder) : rule).cgColor
         }
     }
 
