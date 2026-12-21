@@ -37,7 +37,7 @@ export function readLine(socket:tls.TLSSocket,limit:number){
 }
 export function lanHost(loopback:boolean){
   const host=loopback?'127.0.0.1':Object.entries(os.networkInterfaces())
-    .filter(([name])=>/^(en\d+|eth\d+|wl\w+|enp\w+)$/.test(name))
+    .filter(([name])=>/^(en\d+|eth\d+|wl\w+|enp\w+|(?:Ethernet|Wi-Fi|以太网|WLAN)(?: \d+)?)$/i.test(name))
     .flatMap(([,list])=>list??[]).find(n=>!n.internal&&privateIP(n.address))?.address
   if(!host)throw Error('请连接局域网后重试')
   return host

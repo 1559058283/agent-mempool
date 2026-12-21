@@ -24,13 +24,15 @@ Add-Type -AssemblyName PresentationFramework
 <PasswordBox Name="Code" Padding="6" Margin="0,6"/>
 <Button Name="Connect" Content="连接同事"/>
 <ComboBox Name="Peers" Margin="0,10,0,0" DisplayMemberPath="label" Padding="5"/>
+<ComboBox Name="Engine" Margin="0,5,0,0" Padding="5" ToolTip="使用对方电脑上的检索引擎"/>
 <TextBox Name="Question" MaxLength="120" ToolTip="仅输入简短主题，勿发敏感信息"/>
 <Button Name="Ask" Content="查授权笔记"/>
+<Button Name="SendFile" AllowDrop="True" Margin="0,6,0,0" Background="#2B343C" Foreground="White" Content="拖入文件或 Skill 文件夹 · 点击选文件"/>
 <TextBox Name="Answer" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="126" VerticalScrollBarVisibility="Auto" Text="仅在点击查询时发送主题。"/>
 </StackPanel></StackPanel></Border></Window>
 '@
 $w=[Windows.Markup.XamlReader]::Load(([System.Xml.XmlNodeReader]::new($layout)))
-foreach($n in 'Panel Bar Summary Exit Codex Agy Reload Code Connect Peers Question Ask Answer'.Split(' ')){Set-Variable -Name $n -Value $w.FindName($n)}
+foreach($n in 'Panel Bar Summary Exit Codex Agy Reload Code Connect Peers Engine SendFile Question Ask Answer'.Split(' ')){Set-Variable -Name $n -Value $w.FindName($n)}
 if($args -contains '-Check'){Write-Output 'WPF OK';return}
 $w.Left=[Windows.SystemParameters]::WorkArea.Right-344
 $w.Top=[Windows.SystemParameters]::WorkArea.Top+22
@@ -46,8 +48,8 @@ $p.StartInfo.StandardOutputEncoding=[Text.Encoding]::UTF8
 [void]$p.Start()
 $writer=[IO.StreamWriter]::new($p.StandardInput.BaseStream,[Text.UTF8Encoding]::new($false))
 $writer.AutoFlush=$true
-function send($op,$text='',$id=''){
- if(!$p.HasExited){$writer.WriteLine((@{op=$op;text=$text;id=$id}|ConvertTo-Json -Compress))}
+function send($op,$text='',$id='',$engine='basic'){
+ if(!$p.HasExited){$writer.WriteLine((@{op=$op;text=$text;id=$id;engine=$engine}|ConvertTo-Json -Compress))}
 }
 function quotaText($rows){
  $parts=foreach($win in $rows){if($null -ne $win -and (!$win.resets_at -or $win.resets_at -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())){ $label=if($win.minutes -eq 300){'5h'}elseif($win.minutes -eq 10080){'7d'}else{"$($win.minutes)m"}; "$label $([math]::Round($win.remaining))%" }}
@@ -71,8 +73,20 @@ function render($msg){
  'list' {$Peers.ItemsSource=@($v);if($Peers.Items.Count -eq 1){$Peers.SelectedIndex=0}}
  'verify' {$Answer.Text="请双方核对 $v，等待对方确认"}
  'connect' {$Answer.Text='连接成功，请选择同事并输入主题。'}
- 'ask' {$Answer.Text=$v}
- 'error' {$Answer.Text="操作未完成 ($v)，请检查登录、网络及授权。"}
+ 'engines' {if($Peers.SelectedItem.id -eq $v.id){$Engine.ItemsSource=@($v.names);$Engine.SelectedIndex=0}}
+ 'offer' {
+   $choice=[Windows.MessageBox]::Show("来自 $($v.label) 的 $($v.name) ($($v.bytes) 字节)。保存到下载目录？不会自动打开。","接收文件",'YesNo','Question','No')
+   $decision=if($choice -eq 'Yes'){'yes'}else{'no'}
+   send 'decision' "$($v.nonce) $decision" $v.id
+ }
+ 'received' {$Answer.Text='已保存到 Downloads\Mempool。请先检查来源。'}
+ 'send' {$SendFile.IsEnabled=$true;$Answer.Text=if($v -eq 'SAVED'){'已送达'}else{'对方未接收或正在忙'}}
+ 'ask' {$Peers.IsEnabled=$true;$Ask.IsEnabled=$true;$Engine.IsEnabled=$true;$Answer.Text=$v}
+ 'error' {
+   if($v -eq 'send'){$SendFile.IsEnabled=$true}
+   if($v -eq 'ask'){$Peers.IsEnabled=$true;$Ask.IsEnabled=$true;$Engine.IsEnabled=$true}
+   if($v -eq 'engines'){$Answer.Text='对方可能离线或版本较旧，可尝试关键词。';break}
+   $Answer.Text="操作未完成 ($v)，请检查登录、网络及授权。"}
  }
 }
 $script:line=$p.StandardOutput.ReadLineAsync()
@@ -90,12 +104,34 @@ $timer.Add_Tick({
 })
 $Bar.Add_MouseLeftButtonDown({if($_.ClickCount -eq 2){$Panel.Visibility='Collapsed'}else{$w.DragMove()}})
 $w.Add_MouseEnter({$Panel.Visibility='Visible'})
-$w.Add_MouseLeave({if(!$Panel.IsKeyboardFocusWithin -and !$Peers.IsDropDownOpen){$Panel.Visibility='Collapsed'}})
+$w.Add_MouseLeave({if(!$Panel.IsKeyboardFocusWithin -and !$Peers.IsDropDownOpen -and !$Engine.IsDropDownOpen){$Panel.Visibility='Collapsed'}})
 $w.Add_KeyDown({if($_.Key -eq 'Escape'){$Panel.Visibility='Collapsed'}})
 $Exit.Add_Click({$w.Close()})
 $Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list'})
 $Connect.Add_Click({send 'connect' ($Code.Password.Trim());$Code.Clear();$Answer.Text='正在连接…'})
-$Ask.Add_Click({if($Peers.SelectedItem -and $Question.Text.Trim()){send 'ask' $Question.Text.Trim() $Peers.SelectedItem.id;$Answer.Text='正在检索…'}else{$Answer.Text='请选择同事并输入主题。'}})
+$Peers.Add_SelectionChanged({
+ $Engine.ItemsSource=@('basic');$Engine.SelectedIndex=0
+ $Answer.Text=''
+ if($Peers.SelectedItem -and $Peers.SelectedItem.canAsk){send 'engines' '' $Peers.SelectedItem.id}
+})
+$Ask.Add_Click({
+ if(!$Peers.SelectedItem -or !$Question.Text.Trim()){$Answer.Text='请选择同事并输入主题。';return}
+ if(!$Peers.SelectedItem.canAsk){$Answer.Text='对方暂未授权提问。';return}
+ if($Engine.SelectedItem -eq 'sag2-jev' -and [Windows.MessageBox]::Show('问题和授权片段可能发送至云端评分，继续吗？','Zev','YesNo','Question','No') -ne 'Yes'){return}
+ $Peers.IsEnabled=$false;$Ask.IsEnabled=$false;$Engine.IsEnabled=$false
+ send 'ask' $Question.Text.Trim() $Peers.SelectedItem.id $Engine.SelectedItem
+ $Answer.Text='正在检索…'
+})
+function sendItem([string]$file){
+ if(!$Peers.SelectedItem){$Answer.Text='请先选择同事。';return}
+ if([Windows.MessageBox]::Show("原样发送 $file 给 $($Peers.SelectedItem.label)？请确保不含敏感内容。",'发送文件','YesNo','Question','No') -ne 'Yes'){return}
+ $SendFile.IsEnabled=$false;send 'send' $file $Peers.SelectedItem.id;$Answer.Text='等待对方确认…'
+}
+$SendFile.Add_Drop({param($sender,$eventArgs)
+ $files=$eventArgs.Data.GetData([Windows.DataFormats]::FileDrop)
+ if($files.Count -eq 1){sendItem $files[0]}else{$Answer.Text='每次拖入一项。'}
+})
+$SendFile.Add_Click({$dlg=New-Object Microsoft.Win32.OpenFileDialog;if($dlg.ShowDialog()){sendItem $dlg.FileName}})
 $timer.Start()
 send 'list'
 try{[void]$w.ShowDialog()}finally{$timer.Stop();$writer.Close();if(!$p.WaitForExit(1200)){$p.Kill()};$p.Dispose()}

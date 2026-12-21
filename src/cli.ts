@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 const [, , command, action, remote, input]=process.argv
+// A per-peer subset must never replace the owner's full SAG2 index.
+if(command==='colleague' && (action==='desktop'||action==='serve'))process.env.MEMPOOL_SAG2_CACHE='off'
 if(command==='skill-shelf'){
   try{console.log(JSON.stringify(await (await import('./skill-shelf.js')).skillShelf(action,remote)))}
   catch{console.error('请检查来源、目录权限或同名安装。未执行团队脚本。');process.exitCode=1}

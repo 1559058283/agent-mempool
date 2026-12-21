@@ -16,11 +16,22 @@
 
 AI 里可用 `memory_peers` 选人，再用 `memory_ask_peer` 指定查询。自动查询仍按授权目录匹配，不会把所有问题广播给同事。
 
-## 安装与更新 · v0.6.1
+### 选择对方电脑上的检索方式
+
+- 「协作 → 查知识」先选同事，再从对方返回的列表选择。默认关键词，另支持 BM25、MiniSearch、FTS5、Xerj、SAG2、混合检索（BM25 + SAG2）和 SAG2 + Zev。扩展检索只需分享端启用。列表按安装路径、运行环境和本机服务探测生成，实际查询失败会标注回退。旧版同事仍可用关键词。
+- 远程查询只允许内置引擎。不会让对方指定可执行文件、API 地址或任意路径。Xerj 只使用本机回环服务和已授权路径的排名，摘录来自当前有效笔记。SAG2 使用最多 64 个授权候选的短摘录，独立临时检索，不改个人索引。
+- Zev 默认关闭。分享端需配置评分服务，并在「管理连接」对指定同事打开「允许对方使用我的 Zev 评分」。社区版 GUI 支持本机评分端口 `MEMPOOL_JEV_PORT`。若通过 CLI 单独配置云端服务，评分会发送脱敏主题和候选片段，可能计费。不要分享无外发许可的内容。
+- MCP 用 `memory_peer_engines({peer_id})` 获取列表，用 `memory_ask_peer({peer_id,question,engine})` 指定。文件传输没有 MCP 写入接口。
+
+### 文件和 Skill
+
+双方升级并打开胶囊，进入「协作 → 传文件」，选对方后拖入单个文件或含 SKILL.md 的目录，也可点选。局域网直传，需发送方确认及接收方在 90 秒内同意。每次最大 16 MiB，Skill 目录最多 256 个文件，自动打包 ZIP。文件原样发送，不做内容脱敏，请自行核对，勿发送密钥或未获授权的资料。接收后存入 `~/Downloads/Mempool/Received-…/`，不覆盖、不执行、不解压、不自动安装。传文件与共享知识独立。网络隔离或 VPN 阻断局域网时无法连接，没有公网中继。
+
+## 安装与更新 · v0.6.2
 
 已安装的用户在「设置 → 软件更新」点击「检查更新」，再点「立即更新并重启」。长期协作双方都建议更新，原有绑定和授权会保留。
 
-首次安装请下载 [Mempool-0.6.1.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.6.1/Mempool-0.6.1.zip) 并解压。
+Mac 首次安装请下载 [Mempool-0.6.2.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.6.2/Mempool-0.6.2.zip) 并解压。
 
 适用 macOS 15+，需要 Node.js 20+、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。打开终端进入解压后的 Mempool 目录。
 
@@ -245,4 +256,4 @@ npm run menubar:build
 
 ## Windows 内测
 
-[Windows 胶囊](windows/README.md) 使用原生 WPF，支持查看 Codex 用量、读取 agy CLI 额度和向已授权的同事提问。仍需 Windows 实机验证。
+[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.6.2/Mempool-Windows-Preview-0.6.2.zip) · [启动说明](windows/README.md)。使用原生 WPF，支持查看 Codex 用量、读取 agy CLI 额度和向已授权的同事提问。仍需 Windows 实机验证。

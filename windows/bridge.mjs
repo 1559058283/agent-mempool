@@ -3,19 +3,43 @@ import {createInterface} from 'node:readline'
 import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import {antigravityQuota} from '../dist/antigravity-quota.js'
-import {peerTools} from '../dist/colleagues.js'
+import {peerTools,sendFile,colleague} from '../dist/colleagues.js'
 import {usage} from '../dist/usage.js'
 import {redact} from '../dist/store.js'
 const emit=(kind,data)=>console.log(JSON.stringify({kind,data}))
 const peers=peerTools()
-let pair
-async function handle({op,id,text}) {
+let pair,closing=false
+const listeners=new Map()
+function listen({id,label}){
+  if(closing||listeners.has(id))return
+  const child=spawn(process.execPath,[fileURLToPath(new URL('../dist/cli.js',import.meta.url)),'colleague','desktop',id],{windowsHide:true,stdio:['pipe','pipe','ignore']})
+  listeners.set(id,child)
+  child.stdin.on('error',()=>{})
+  createInterface({input:child.stdout}).on('line',line=>{
+    if(line.startsWith('FILE '))emit('offer',{id,label,...JSON.parse(line.slice(5))})
+    if(line.startsWith('RECEIVED '))emit('received',true)
+  })
+  child.on('exit',()=>listeners.delete(id))
+}
+async function handle({op,id,text,engine}) {
   if(op==='meter'){
     const {codex_quota,today_usage}=await usage()
     emit(op,{codex:codex_quota?.windows??[],tokens:today_usage.codex.total_tokens})
   } else if(op==='quota') emit(op,await antigravityQuota())
-  else if(op==='list')emit(op,await peers.invoke('memory_peers',{}))
-  else if(op==='ask')emit(op,redact(await peers.invoke('memory_ask_peer',{peer_id:id,question:text})))
+  else if(op==='list'){
+    const rows=JSON.parse(await colleague('list','')).filter(r=>!r.expired)
+    rows.forEach(listen)
+    emit(op,rows.map(({id,label,canAsk})=>({id,label,canAsk})))
+  }
+  else if(op==='decision'){
+    if(/^[a-f0-9-]{36} (yes|no)$/.test(text))listeners.get(id)?.stdin.write(text+'\n')
+  }
+  else if(op==='send')emit(op,await sendFile(id,text))
+  else if(op==='engines'){
+    const names=await peers.invoke('memory_peer_engines',{peer_id:id})
+    emit(op,{id,names:JSON.parse(names)})
+  }
+  else if(op==='ask')emit(op,redact(await peers.invoke('memory_ask_peer',{peer_id:id,question:text,engine})))
   else if(op==='connect'){
     if(pair||!/^mp[23]:[\d.]+:\d{4,5}:[\w-]{43}$/.test(text))throw Error()
     const p=pair=spawn(process.execPath,[fileURLToPath(new URL('../dist/cli.js',import.meta.url)),'peer','connect','--target-repo','Mac 同事'],{windowsHide:true,stdio:['pipe','pipe','ignore']})
@@ -36,8 +60,12 @@ const busy=new Set()
 for await(const line of createInterface({input:process.stdin})){
   let msg
   try {msg=JSON.parse(line)} catch {continue}
-  if(!msg||busy.has(msg.op))continue
+  if(!msg)continue
+  if(msg.op==='engines'||msg.op==='decision'){handle(msg).catch(()=>emit('error',msg.op));continue}
+  if(busy.has(msg.op))continue
   busy.add(msg.op)
   handle(msg).catch(()=>emit('error',msg.op)).finally(()=>busy.delete(msg.op))
 }
+closing=true
+for(const worker of listeners.values())worker.stdin.end()
 pair?.kill()

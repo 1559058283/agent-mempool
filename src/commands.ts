@@ -53,7 +53,7 @@ async function run() {
     const names=(await import('./search/registry.js')).searchEngines()
     return values.json?JSON.stringify(names):names.join('\n')
   }
-  if(cmd==='colleague')return (await import('./colleagues.js')).colleague(positionals[0],positionals[1],values.card)
+  if(cmd==='colleague')return (await import('./colleagues.js')).colleague(positionals[0],positionals[1],values.card,values.engine)
   if(cmd==='peer')return (await import('./peer.js')).peer(positionals[0],values.card,values['target-repo'],values['target-client'],false,values['target-session'])
   if(cmd==='a2a') {
     if(process.env.MEMPOOL_COLLAB==='0')throw Error('协作插件已关闭')

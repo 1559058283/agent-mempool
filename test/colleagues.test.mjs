@@ -25,14 +25,14 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
   const cards=JSON.parse(mem('host',['a2a','catalog']))
   const list=side=>JSON.parse(mem(side,['colleague','list']))
   function start(side,script){
-    const p=spawn(process.execPath,['--input-type=module','-e',`import {peer} from '${peer}';import {servePeer} from '${mod}';try{${script}}catch{console.log('FAILED')}`],{env:env(side),cwd:root})
+    const p=spawn(process.execPath,['--input-type=module','-e',`import {peer} from '${peer}';import {servePeer,sendFile} from '${mod}';try{${script}}catch{console.log('FAILED')}`],{env:env(side),cwd:root})
     children.push(p)
     const lines=createInterface({input:p.stdout})[Symbol.asyncIterator]()
     return {read:async()=> (await lines.next()).value,send:s=>p.stdin.write(s+'\n'),stop:async()=>{p.stdin.end();if(p.exitCode===null)await once(p,'exit')}}
   }
   const mcp=(side,name,args={},extra={})=>JSON.parse(mem(side,['mcp'],JSON.stringify({id:1,jsonrpc:'2.0',method:'tools/call',params:{name,arguments:args}})+'\n',extra)).result
-  const ask=(side,id,q)=>{
-    const input=JSON.stringify({id:1,jsonrpc:'2.0',method:'tools/call',params:id===null?{name:'memory_backend_lookup',arguments:{topic:q}}:{name:q===undefined?'memory_peer_catalog':'memory_ask_peer',arguments:{peer_id:id,question:q}}})+'\n'
+  const ask=(side,id,q,engine)=>{
+    const input=JSON.stringify({id:1,jsonrpc:'2.0',method:'tools/call',params:id===null?{name:'memory_backend_lookup',arguments:{topic:q}}:{name:q===undefined?(engine==='list'?'memory_peer_engines':'memory_peer_catalog'):'memory_ask_peer',arguments:{peer_id:id,question:q,engine:q===undefined?undefined:engine}}})+'\n'
     const output=execFileSync(process.execPath,['--input-type=module','-e',`import {serve} from '${new URL('../dist/mcp.js',import.meta.url).href}';await serve(undefined,true)`],{env:env(side),cwd:root,input,encoding:'utf8'})
     const {result}=JSON.parse(output)
     return result.isError?'DENIED':result.content[0].text
@@ -56,7 +56,7 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
     assert.equal(remote.until===0,persistent)
     assert.doesNotMatch(JSON.stringify([list(person),grant,remote]),/secret|127\.0|projects\/|FakeSensitive/)
     const serve=async()=>{
-      const p=start('host',`await servePeer('${grant.id}',true)`)
+      const p=start('host',`await servePeer('${grant.id}',true,true)`)
       assert.equal(await p.read(),'READY')
       return p
     }
@@ -74,6 +74,41 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
   assert.equal(mcp('alice','memory_peer_catalog',{peer_id:alice.id},{MEMPOOL_COLLAB:'0'}).isError,true)
   assert.throws(()=>mem('alice',['colleague','ask',alice.id],'x'.repeat(513)),/512/)
   assert.match(ask('alice',alice.id,'DeltaRouter'),/Orchid/)
+  assert.match(ask('alice',alice.id,'DeltaRouter','local-bm25'),/local-bm25[\s\S]+Orchid/)
+  assert.match(ask('alice',alice.id,'DeltaRouter','sag2-jev'),/未授权 Zev/)
+  assert.equal(ask('alice',alice.id,'Orchid','shell'),'DENIED')
+  assert.equal(mem('host',['colleague','zev-on',alice.grant]),'OK')
+  assert.equal(list('host').find(r=>r.id===alice.grant).peerZev,true)
+  mem('host',['colleague','zev-off',alice.grant])
+  const options=JSON.parse(ask('alice',alice.id,undefined,'list'))
+  assert.ok(options.includes('local-bm25'))
+  assert.ok(!options.includes('sag2-jev'))
+  const payload=Buffer.alloc(140000,0xdb)
+  fs.writeFileSync(path.join(root,'fixture.bin'),payload)
+  async function transfer(person,id,server,accept){
+    const sender=start(person,`console.log(await sendFile('${id}',process.cwd()+'/fixture.bin',true))`)
+    const line=await server.read()
+    assert.match(line,/^FILE /)
+    const {name,bytes,nonce}=JSON.parse(line.slice(5))
+    assert.equal(name,'fixture.bin');assert.equal(bytes,payload.length)
+    server.send(nonce+(accept?' yes':' no'))
+    assert.equal(await sender.read(),accept?'SAVED':'DECLINED')
+    if(accept){
+      const dest=JSON.parse((await server.read()).slice(9))
+      assert.ok(dest.startsWith(path.join(root,'Downloads','Mempool')+path.sep))
+      assert.deepEqual(fs.readFileSync(dest),payload)
+    }
+  }
+  await transfer('bob',bob.id,bob.server,false)
+  assert.equal(fs.existsSync(path.join(root,'Downloads')),false)
+  await transfer('alice',alice.id,alice.server,true)
+  const receiver=start('alice',`await servePeer('${alice.id}',true,true)`)
+  assert.equal(await receiver.read(),'READY')
+  const filesOnly=list('host').find(r=>r.id===alice.grant)
+  assert.equal(filesOnly.canSend,true);assert.equal(filesOnly.canAsk,false)
+  assert.equal(ask('host',alice.grant,'Orchid'),'DENIED')
+  await transfer('host',alice.grant,receiver,true)
+  await receiver.stop()
   const first=ask('alice',alice.id,'Orchid')
   assert.match(first,/DeltaRouter/);assert.doesNotMatch(first,/FakeSensitive|OtherRoute/)
   assert.doesNotMatch(ask('alice',alice.id,'Cedar'),/OtherRoute/)

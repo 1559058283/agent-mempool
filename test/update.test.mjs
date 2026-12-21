@@ -30,6 +30,9 @@ test('release redirect avoids REST, rejects other hosts and reports fallback err
   t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
   fs.writeFileSync(path.join(tmp,'curl'),`#!/bin/bash
 case "$*" in
+  *raw.githubusercontent.com*)
+    [[ "$MODE" == manifest ]] || exit 7
+    while (( $# ));do if [[ "$1" == -o ]];then echo v1.9.5 > "$2"; exit 0;fi;shift;done;;
   *api.github.com*)
     while (( $# )); do
       case "$1" in -D) headers=$2;; -o) body=$2;; esac
@@ -37,6 +40,7 @@ case "$*" in
     done
     touch "$TMPROOT/api"
     case "$MODE" in
+      manifest) echo 429;;
       quota) printf 'x-ratelimit-remaining: 0\\r\\nx-ratelimit-reset: 1999999999\\r\\n' > "$headers"; echo 403;;
       forbidden) touch "$headers";echo 403;;
       timeout) exit 28;;
@@ -52,6 +56,7 @@ esac\n`,{mode:0o700})
   assert.equal(check('normal','github.com').stdout.trim(),'v1.2.3')
   assert.equal(fs.existsSync(path.join(tmp,'api')),false)
   assert.equal(check('normal').stdout.trim(),'v2.0.1')
+  assert.equal(check('manifest').stdout.trim(),'v1.9.5')
   assert.equal(check('quota').stdout.trim(),'1999999999')
   for(const [mode,status] of Object.entries({dns:16,timeout:17,quota:19,forbidden:20,bad:21}))
     assert.equal(check(mode).status,status,mode)

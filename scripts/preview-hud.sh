@@ -6,10 +6,15 @@ out=${1:-macos/.build/preview}
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -f "$work/review.swift" "$work/test"; rmdir "$work"' EXIT
-sed -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
+sed -e 's@private func loadOptions() {@private func loadOptions() { if CommandLine.arguments.count > 0 { status="已连接";return }@' -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
 cat >> "$work/review.swift" <<'SWIFT'
 
 private extension PanelView {
+    static func peerSample(_ model: PanelModel, page:Int) -> PanelView {
+        var view=PanelView(model:model,isPinned:true,collapse:{},pin:{})
+        view._peerPage=State(initialValue:page)
+        return view
+    }
     static func handoffSample(_ model: PanelModel, confirm: Bool) -> PanelView {
         var view = PanelView(model:model,isPinned:true,collapse:{},pin:{})
         view._page = State(initialValue:.send)
@@ -62,6 +67,17 @@ private extension PanelView {
     m.tab=tab
     try capture(PanelView(model:m,isPinned:true,collapse:{},pin:{}),tab.rawValue,expandedHUDSize)
    }
+   m.tab = .collaboration
+   m.colleagues=try JSONDecoder().decode([Colleague].self,from:Data(#"[{"id":"demo","label":"设计组","side":"guest","until":0,"canAsk":true,"canSend":true,"notes":[],"expired":false}]"#.utf8))
+   try capture(PanelView.peerSample(m,page:0),"查询",expandedHUDSize)
+   try capture(PanelView.peerSample(m,page:1),"传文件",expandedHUDSize)
+   try capture(PanelView.peerSample(m,page:2),"管理",expandedHUDSize)
+   m.colleagues=[]
+   try capture(VStack(alignment:.leading,spacing:10){
+    ForEach(["grok","muse","chatgpt","t3code","opencode","vanish","hermes","copilot","openclaw"],id:\.self){ id in
+        HStack {ProviderMark(id:id,size:20,colorLogo:true); Text(id)}
+    }
+   }.frame(width:180,height:320).background(Color(nsColor:.windowBackgroundColor)),"图标",NSSize(width:180,height:320))
    m.tab = .memory
    try capture(PanelView.handoffSample(m,confirm:false),"选择交接",expandedHUDSize)
    try capture(PanelView.handoffSample(m,confirm:true),"预览交接",expandedHUDSize)
@@ -73,11 +89,15 @@ private extension PanelView {
 }
 
 SWIFT
-/usr/bin/swiftc -parse-as-library -Onone "$work/review.swift" -o "$work/test"
+sdk=(-Onone)
+if [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ] && [[ "$(xcrun --show-sdk-version)" = 27.* ]]; then
+  sdk=(-Onone -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk -target "$(uname -m)-apple-macosx15.0")
+fi
+/usr/bin/swiftc "${sdk[@]}" -parse-as-library "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 用量 常用 记忆 协作 选择交接 预览交接 empty compact; do
+  for tab in 查询 传文件 管理 图标 用量 常用 记忆 协作 选择交接 预览交接 empty compact; do
     test -s "$out/$tab-$mode.png"
   done
 done
-echo "16 native previews in $out"
+echo "24 native previews in $out"

@@ -33,7 +33,7 @@ export function extraNotes(layers:string[],query:string){
             const lower=(title+' '+raw).toLowerCase()
             if(!keywords.some(k=>lower.includes(k.toLowerCase())))continue
             const lines=cleanLines(redactLocal(raw)).map(l=>l.slice(0,1800))
-            notes.push({hash,title,lines})
+            notes.push({hash,title,lines,path:cold?[...dir,entry.name].join('/'):undefined})
           }catch{continue}
         }
       }

@@ -982,7 +982,7 @@ private struct MempoolSettings: View {
     }
     private func quotaChoice(_ id:String)->some View {
         HStack(spacing:12) {
-            ProviderMark(id:id,size:17,colorLogo:true).frame(width:22)
+            ProviderMark(id:id,size:20,colorLogo:true).frame(width:24)
             Text(model.name(id)).font(.system(size:13,weight:.medium)).lineLimit(1)
             Spacer()
             Text(model.displayStatus(id)).font(.system(size:11)).foregroundStyle(.secondary).lineLimit(1)
@@ -1173,9 +1173,103 @@ private struct PeerQuery:Decodable,Identifiable {
     let at:Double
     let hits:[String]
 }
+private struct ChoiceChip: ViewModifier {
+    func body(content: Content) -> some View {
+        content.menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
+            .padding(.horizontal,10).frame(height:30)
+            .background(Color.primary.opacity(0.06),in:Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07),lineWidth:0.5))
+    }
+}
+
+private struct FileOffer:Decodable {
+    let nonce,name:String
+    let bytes:Int64
+}
+private struct FileDrop:View {
+    @ObservedObject var model:PanelModel
+    let peers:[Colleague]
+    @State private var selected = ""
+    @State private var hovering = false
+    private var target:Colleague? { peers.first { $0.id == selected } }
+    private func send(_ url:URL) {
+        guard let row=target,url.isFileURL,!model.sendingFile else { return }
+        model.confirming=true; defer {model.confirming=false}
+        let dialog=NSAlert()
+        dialog.messageText="发送给「"+row.label+"」？"
+        dialog.informativeText=url.lastPathComponent+"\n文件会原样发送，不做脱敏。Skill 会打包为 ZIP。请确认不含密钥或不应共享的内容。"
+        dialog.addButton(withTitle:"确认发送");dialog.addButton(withTitle:"取消")
+        guard dialog.runModal() == .alertFirstButtonReturn else {return}
+        model.sendingFile=true;model.fileState="等待 "+row.label+" 接收 · 90 秒内有效"
+        Mem.run(["colleague","send-file",row.id],input:url.path) { response in
+            model.sendingFile=false
+            let code=(try? response.get()).map{String(decoding:$0,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)}
+            switch code {
+            case "SAVED": model.fileState="已送达 "+row.label+" 的下载目录"
+            case "BUSY": model.fileState="对方忙，请稍后再发"
+            case "DECLINED": model.fileState="对方未接收或邀请已过期"
+            default: model.fileState="未确认送达。检查大小、文件类型和对方版本。"
+            }
+        }
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Label("发给",systemImage:"paperplane").fontWeight(.medium)
+                Spacer()
+                Menu {
+                    ForEach(peers) { p in Button(p.label) {selected=p.id;model.fileState=""} }
+                } label:{ Label(String((target?.label ?? "选择同事").prefix(12)),systemImage:"person.fill") }
+                .modifier(ChoiceChip()).disabled(model.sendingFile)
+            }
+            Button {
+                model.confirming=true;defer{model.confirming=false}
+                let panel=NSOpenPanel()
+                panel.canChooseDirectories=true;panel.canChooseFiles=true
+                panel.prompt="选择"
+                if panel.runModal() == .OK,let url=panel.url {send(url)}
+            } label:{
+                VStack(spacing:9) {
+                    Image(systemName:"square.and.arrow.up").font(.system(size:24))
+                    Text("拖入文件或 Skill 文件夹").fontWeight(.medium)
+                    Text("或点击选择 · 最大 16 MiB").font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth:.infinity).padding(.vertical,26)
+                    .background(Color.primary.opacity(hovering ? 0.10:0.035),in:RoundedRectangle(cornerRadius:14))
+                    .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(Color.primary.opacity(hovering ? 0.5:0.2),style:StrokeStyle(lineWidth:1,dash:[5,4])))
+            }.buttonStyle(.plain).disabled(target == nil || model.sendingFile)
+            .dropDestination(for:URL.self) { urls,_ in
+                guard urls.count==1,let url=urls.first,url.isFileURL,target != nil,!model.sendingFile else {model.fileState="请先选择同事，每次发送一项";return false}
+                DispatchQueue.main.async {send(url)};return true
+            } isTargeted: {hovering=$0}
+            if !model.fileState.isEmpty {
+                HStack { if model.sendingFile {ProgressView().controlSize(.small)};Text(model.fileState) }
+            }
+            Text("通过局域网直接传输。接收后保存在下载目录的 Mempool 文件夹，Skill 不会自动安装。").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }.padding(16).onAppear{if peers.count==1 {selected=peers[0].id}}
+    }
+}
+
 private struct RemoteLookup: View {
     let peers: [Colleague]
     let focus: FocusState<Bool>.Binding
+    @State private var engine = "basic"
+    @State private var options = ["basic"]
+    @State private var status = ""
+    @State private var revision=0
+    private let names = ["basic":"关键词","local-bm25":"BM25","fts5":"全文检索 FTS5","minisearch":"MiniSearch","xerj":"Xerj","sag2":"SAG2","hybrid":"混合 · BM25 + SAG2","sag2-jev":"SAG2 + Zev"]
+    private func loadOptions() {
+        guard let id = target?.id else { return }
+        revision += 1
+        let ticket=revision
+        engine = "basic"; options = ["basic"]; status = "正在连接…"; result=""
+        Mem.load(["colleague","engines",id],as:[String].self) { response in
+            guard selected == id && revision==ticket else { return }
+            if let list = try? response.get(), list.contains("basic") {
+                options = list.filter { names[$0] != nil }
+                status = "已连接"
+            } else { status = "仅关键词可试" }
+        }
+    }
     @State private var selected = ""
     @State private var query = ""
     @State private var result = ""
@@ -1190,7 +1284,7 @@ private struct RemoteLookup: View {
         pending = true
         result = ""
         focus.wrappedValue = false
-        Mem.run(["colleague","ask",id],input:query) { response in
+        Mem.run(["colleague","ask",id,"--engine",engine],input:query) { response in
             pending = false
             guard selected == id else { return }
             switch response {
@@ -1204,14 +1298,29 @@ private struct RemoteLookup: View {
             HStack {
                 Label("在对方电脑查",systemImage:"magnifyingglass").fontWeight(.semibold)
                 Spacer()
-                Menu(target?.label ?? "选择同事") {
+                Menu {
                     ForEach(peers) { p in
                         Button(p.label) { selected = p.id; result = "" }
                     }
-                }.fixedSize().disabled(pending)
+                } label:{ Label(String((target?.label ?? "选择同事").prefix(12)),systemImage:"person.fill") }
+                .modifier(ChoiceChip()).disabled(pending)
             }
             HStack {
-                TextField("输入关键词",text:$query).focused(focus).onSubmit(submit)
+                Menu {
+                    ForEach(options,id:\.self) { key in Button(names[key] ?? key) { engine = key; result = "" } }
+                } label:{ Label(names[engine] ?? "关键词",systemImage:"slider.horizontal.3") }
+                .modifier(ChoiceChip()).disabled(pending)
+                Spacer()
+                if status=="已连接" { Circle().fill(Color(red:0.1,green:0.7,blue:0.51)).frame(width:6,height:6) }
+                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Button(action:loadOptions) { Image(systemName:"arrow.clockwise") }.disabled(pending || target == nil).help("刷新对方检索方式")
+            }.onChange(of:selected) { _,_ in loadOptions() }
+            if engine == "sag2-jev" {
+                Text("需对方许可。问题和授权片段可能交由云端评分。").font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                TextField("搜索对方分享的内容",text:$query).textFieldStyle(.plain).padding(9)
+                    .background(Color.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:9)).focused(focus).onSubmit(submit)
                     .disabled(pending).onChange(of:query) { _,_ in result = "" }
                 if pending { ProgressView().controlSize(.small) }
                 else {
@@ -1221,7 +1330,14 @@ private struct RemoteLookup: View {
             Text(query.utf16.count > 512 ? "关键词过长，最多 512 字" : "只发送输入的关键词，仅查对方授权内容。无需检索插件。")
                 .font(.caption).foregroundStyle(.secondary)
             if !result.isEmpty && target != nil {
-                Text(verbatim:result).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                Divider().opacity(0.5)
+                HStack {
+                    Text("检索结果").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button {NSPasteboard.general.clearContents();NSPasteboard.general.setString(result,forType:.string)}
+                        label:{Label("复制",systemImage:"doc.on.doc")}.buttonStyle(InteractivePillButtonStyle())
+                }
+                Text(verbatim:result).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
             }
         }.padding(16).onAppear { if peers.count == 1 { selected = peers[0].id } }
     }
@@ -1237,6 +1353,8 @@ private struct Colleague:Decodable,Identifiable {
     var allNotes:Bool?
     var layers:[String]?
     let canAsk:Bool?
+    let peerZev:Bool?
+    let canSend:Bool?
     let history:[PeerQuery]?
     let id,label,side:String
     let until:Double
@@ -1321,7 +1439,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.1" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.2" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     private func showRelease(_ tag:String, cached:Bool=false) {
         let newer=String(tag.dropFirst()).compare(version,options:.numeric) == .orderedDescending
@@ -1513,6 +1631,14 @@ private final class PanelModel: ObservableObject {
     var pairing: Bool { linkWorker != nil }
     @Published var peerError = false
     @Published var colleagues:[Colleague] = []
+    @Published var sendingFile=false
+    @Published var fileState=""
+    @Published var incoming:[String:FileOffer]=[:]
+    func decide(_ id:String,_ accept:Bool){
+        guard let offer=incoming.removeValue(forKey:id), let pipe=listeners[id]?.standardInput as? Pipe else {return}
+        try? pipe.fileHandleForWriting.write(contentsOf:Data((offer.nonce+(accept ? " yes\n":" no\n")).utf8))
+        fileState=accept ? "正在接收…":"已拒收"
+    }
     @Published var serving:Set<String> = []
     @Published var lastingPair = false
     private var listeners:[String:Process] = [:]
@@ -1526,7 +1652,7 @@ private final class PanelModel: ObservableObject {
                 self.pairState="无法读取长期授权，请检查协作插件。"; return
             }
             self.colleagues=rows
-            let hosts=Set(rows.filter{($0.side=="host" || $0.allNotes==true || !($0.layers ?? []).isEmpty) && !$0.expired}.map(\.id))
+            let hosts=Set(rows.filter{!$0.expired}.map(\.id))
             for id in Array(self.listeners.keys) where !hosts.contains(id) {
                 if let old=self.listeners.removeValue(forKey:id), old.isRunning {old.terminate()}
                 self.serving.remove(id); self.connectionIssue[id]=nil
@@ -1543,7 +1669,7 @@ private final class PanelModel: ObservableObject {
         refreshColleagues()
     }
     private func listen(_ id:String) {
-        let p=Mem.command(["colleague","serve",id]), out=Pipe()
+        let p=Mem.command(["colleague","desktop",id]), out=Pipe()
         p.standardInput=Pipe();p.standardOutput=out;p.standardError=FileHandle.nullDevice
         do { try p.run() } catch { connectionIssue[id]="本机服务启动失败"; return }
         listeners[id]=p
@@ -1551,6 +1677,18 @@ private final class PanelModel: ObservableObject {
             do {
                 for try await line in PeerLines.stream(out) where listeners[id]===p {
                     if line=="READY" { serving.insert(id); connectionIssue[id]=nil }
+                    if line.hasPrefix("FILE "),let offer=try? JSONDecoder().decode(FileOffer.self,from:Data(line.dropFirst(5).utf8)){
+                        incoming[id]=offer
+                        notice("收到文件请求，请在协作页确认")
+                        DispatchQueue.main.asyncAfter(deadline:.now()+90){[weak self] in
+                            if self?.incoming[id]?.nonce==offer.nonce { self?.incoming[id]=nil }
+                        }
+                    }
+                    if line=="FILE_FAILED" {fileState="未收到完整文件，请稍后重试";notice(fileState,success:false)}
+                    if line.hasPrefix("RECEIVED ") {
+                        fileState="已存入下载目录 · Mempool"
+                        notice(fileState)
+                    }
                     if line.hasPrefix("OFFLINE ") {
                         serving.remove(id)
                         connectionIssue[id] = String(line.dropFirst(8))
@@ -1558,6 +1696,7 @@ private final class PanelModel: ObservableObject {
                 }
             } catch {}
             guard listeners[id]===p else { return }
+            incoming[id]=nil
             serving.remove(id)
             if connectionIssue[id] == nil { connectionIssue[id]="连接已中断" }
             try? await Task.sleep(nanoseconds: 10_000_000_000)
@@ -1634,6 +1773,24 @@ private final class PanelModel: ObservableObject {
                 }
                 self.notice(action=="scope-none" ? "已收回全部分享":"已更新我分享的范围")
             }
+            self.refreshColleagues()
+        }
+    }
+    func peerScoring(_ row: Colleague, enabled: Bool) {
+        guard !row.expired, savingShare.insert(row.id).inserted else { return }
+        if enabled {
+            confirming=true;defer{confirming=false}
+            let dialog = NSAlert()
+            dialog.messageText = "允许「"+row.label+"」使用你的 Zev 评分服务？"
+            dialog.informativeText = "仅处理你已分享的内容。使用云端时，脱敏问题和候选片段会发至评分服务，可能产生费用。可随时关闭。"
+            dialog.addButton(withTitle:"允许")
+            dialog.addButton(withTitle:"取消")
+            guard dialog.runModal() == .alertFirstButtonReturn else { savingShare.remove(row.id); return }
+        }
+        Mem.run(["colleague",enabled ? "zev-on":"zev-off",row.id]) { [weak self] result in
+            guard let self else { return }
+            self.savingShare.remove(row.id)
+            if case .failure = result { self.notice("保存失败，请检查绑定",success:false) }
             self.refreshColleagues()
         }
     }
@@ -2540,7 +2697,19 @@ private struct ProviderMark: View {
     let id: String
     let size: CGFloat
     var colorLogo = false
-    // Use the installed Pacer marks when available; a standalone install uses SF Symbols.
+    private static let appIcons:[String:NSImage] = {
+        let roots=["/Applications",NSHomeDirectory()+"/Applications"]
+        let apps=["chatgpt":["ChatGPT"],"t3code":["T3 Code","T3 Code (Beta)"],"vanish":["Vanish"],"grok":["Grok Bot"],"muse":["Muse"],"opencode":["OpenCode"],"hermes":["Hermes"],"cursor":["Cursor"],"vscode":["Visual Studio Code"],"qoder":["Qoder","Qoder CN"],"windsurf":["Windsurf"],"trae":["Trae","Trae CN"],"claude":["Claude"]]
+        var found=[String:NSImage]()
+        for (key,names) in apps {
+            let paths=roots.flatMap{root in names.map{root+"/"+$0+".app"}}
+            if let path=paths.first(where:{FileManager.default.fileExists(atPath:$0)}) {
+                found[key]=NSWorkspace.shared.icon(forFile:path)
+            }
+        }
+        return found
+    }()
+    private static let symbols=["kiro":"k.square.fill","zed":"z.square.fill","hermes":"paperplane.fill","opencode":"chevron.left.forwardslash.chevron.right","vanish":"bubble.left.and.bubble.right.fill","openclaw":"pawprint.fill","copilot":"eyeglasses","github-copilot":"eyeglasses","cursor":"cursorarrow","qoder":"q.square.fill","vscode":"chevron.left.slash.chevron.right","chatgpt":"bubble.left.fill","t3code":"3.square.fill","windsurf":"wind","trae":"t.square.fill","aider":"hammer.fill","goose":"bird.fill","gemini":"sparkle","gemini-cli":"sparkle"]
     private static let logos = images("-outline")
     private static let fullColor = images("")
     private static func images(_ suffix:String) -> [String:NSImage] {
@@ -2565,8 +2734,10 @@ private struct ProviderMark: View {
                         ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.36, green: 0.69, blue: 1.0), Color(red: 0.26, green: 0.52, blue: 0.96), Color(red: 0.45, green: 0.42, blue: 0.98)], startPoint: .top, endPoint: .bottom))
                         : AnyShapeStyle(.foreground)
                 )
-            } else if colorLogo, let logo = Self.fullColor[id] {
+            } else if colorLogo, let logo = Self.appIcons[id] ?? Self.fullColor[id] {
                 Image(nsImage:logo).renderingMode(.original).resizable().scaledToFit()
+            } else if let symbol=Self.symbols[id] {
+                Image(systemName:symbol).resizable().scaledToFit().foregroundStyle(id=="hermes" ? Color.purple : id=="opencode" ? Color.teal : pacerColor(id))
             } else if id == "grok" || id == "muse" {
                 Image(systemName:id == "grok" ? "circle.slash" : "infinity").resizable().scaledToFit()
             } else if let logo = Self.logos[id] {
@@ -2641,6 +2812,7 @@ private struct PanelView: View {
     let collapse: () -> Void
     let pin: () -> Void
     @State private var peer: CollaborationPeer?
+    @State private var peerPage=0
     @State private var grants: Set<String> = []
     @State private var review: [SharedNote] = []
     @State private var catalog: [SharedNote] = []
@@ -2809,7 +2981,7 @@ private struct PanelView: View {
                         if selected {Capsule().fill(mint).frame(width:3,height:18).offset(x:-4)}
                     }
                     .overlay(alignment:.topTrailing) {
-                        if (tab == .collaboration && model.peers.contains(where: { $0.pending && $0.expiry > Date() })) || (tab == .memory && (!(model.data?.dreams ?? []).isEmpty || !(model.data?.pending ?? []).isEmpty)) {
+                        if (tab == .collaboration && (!model.incoming.isEmpty || model.peers.contains(where: { $0.pending && $0.expiry > Date() }))) || (tab == .memory && (!(model.data?.dreams ?? []).isEmpty || !(model.data?.pending ?? []).isEmpty)) {
                             Circle().fill(amber).frame(width:5,height:5).padding(4)
                         }
                     }
@@ -5518,6 +5690,12 @@ private extension PanelView {
                 )).toggleStyle(.switch).controlSize(.small).tint(mint)
                     .disabled(model.savingShare.contains(c.id))
                     .accessibilityLabel("向"+c.label+"开放全部知识库")
+                if !scope.isEmpty || c.peerZev == true {
+                    Toggle("允许对方使用我的 Zev 评分",isOn:Binding(
+                        get:{ c.peerZev == true },set:{ model.peerScoring(c,enabled:$0) }
+                    )).toggleStyle(.switch).controlSize(.small).tint(mint)
+                        .disabled(model.savingShare.contains(c.id))
+                }
                 HStack(alignment:.firstTextBaseline) {
                     Text(c.sharesEverything ? "已全部开放 · 包含后续新增内容" :
                          scope.isEmpty ? "未分享" : "已部分开放 · "+scope.joined(separator:"、"))
@@ -5703,10 +5881,59 @@ private extension PanelView {
                 }
             } else {
                 scroll {
-                    let available = model.colleagues.filter { $0.canAsk == true && !$0.expired }
-                    if !model.pairing && !available.isEmpty {
-                        card { RemoteLookup(peers:available,focus:$searching) }
+                    let active=model.colleagues.filter{!$0.expired}
+                    let available=active.filter{$0.canAsk==true}
+                    let receivers=active.filter{$0.canSend==true}
+                    ForEach(active) { row in
+                        if let offer=model.incoming[row.id] {
+                            card {
+                                VStack(alignment:.leading,spacing:8){
+                                    Text(row.label+" 想发给你一个文件").fontWeight(.semibold)
+                                    Text(verbatim:offer.name).lineLimit(2).truncationMode(.middle)
+                                    Text(ByteCountFormatter.string(fromByteCount:offer.bytes,countStyle:.file)+" · 仅保存，请检查来源").foregroundStyle(muted)
+                                    HStack {
+                                        Button("拒收"){model.decide(row.id,false)}
+                                        Spacer()
+                                        Button("保存到下载"){model.decide(row.id,true)}.buttonStyle(InteractivePillButtonStyle(prominent:true))
+                                    }
+                                }.padding(14)
+                            }
+                        }
                     }
+                    if !model.pairing {
+                        Picker("协作",selection:$peerPage){
+                            Text("查知识").tag(0);Text("传文件").tag(1);Text("管理连接").tag(2)
+                        }.pickerStyle(.segmented).labelsHidden()
+                    }
+                    if !model.pairing && peerPage != 2 {
+                        if peerPage == 0 && !available.isEmpty {
+                            card { RemoteLookup(peers:available,focus:$searching) }
+                        } else if peerPage == 1 && !receivers.isEmpty {
+                            card { FileDrop(model:model,peers:receivers) }
+                        } else {
+                            card {
+                                VStack(spacing:12) {
+                                    Image(systemName:"person.2").font(.title2).foregroundStyle(mint)
+                                    Text(active.isEmpty ? "连接第一位同事":peerPage==0 ? "暂无可查询的知识库":"暂无可接收的同事").fontWeight(.semibold)
+                                    Text("双方打开新版胶囊，保持局域网互通。查知识还需要对方授权。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                                    Button("管理连接"){peerPage=2}.buttonStyle(InteractivePillButtonStyle(prominent:true))
+                                }.padding(18)
+                            }
+                        }
+                        HStack {
+                            Button {model.refreshColleagues()} label:{Label("刷新连接",systemImage:"arrow.clockwise")}
+                                .buttonStyle(InteractivePillButtonStyle())
+                            Spacer()
+                            if peerPage==1 {
+                                Button {
+                                    let dir=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/Mempool")
+                                    if FileManager.default.fileExists(atPath:dir.path) {NSWorkspace.shared.open(dir)}
+                                    else {model.notice("还没有收到文件")}
+                                } label:{Label("已收文件",systemImage:"folder")}
+                                .buttonStyle(InteractivePillButtonStyle())
+                            }
+                        }
+                    } else {
                     if !model.pairing || model.nearbyActive { nearbyCard }
                     if !model.nearbyActive { directPairCard }
                     section("长期协作","每位同事单独授权。分享方会记录查询时间、脱敏关键词和命中标题。")
@@ -5734,7 +5961,8 @@ private extension PanelView {
                         peerList(true)
                         peerList(false)
                     }
-                    section("共享边界","本机试问不会发消息。接收后请在目标项目使用已配置的 MCP 领取。远程申请需要另行接入消息网关。")
+                    }
+                    if peerPage==2 {section("共享边界","本机试问不会发消息。接收后请在目标项目使用已配置的 MCP 领取。远程申请需要另行接入消息网关。") }
                 }
             }
         }.onAppear { model.refreshPeers() }

@@ -1,6 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
+# Finder launches do not inherit the system proxy. Respect explicit shell routing.
+if [[ -z ${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-} && -x /usr/sbin/scutil ]]; then
+  proxy=$(/usr/sbin/scutil --proxy 2>/dev/null | awk '
+    $1=="HTTPSEnable"{on=$3} $1=="HTTPSProxy"{host=$3} $1=="HTTPSPort"{port=$3}
+    END{if(on==1 && (host=="127.0.0.1"||host=="localhost") && port~/^[0-9]+$/ && port>0 && port<=65535) print "http://127.0.0.1:" port}' || true)
+  if [[ -n $proxy ]]; then export HTTPS_PROXY="$proxy"; fi
+fi
 tag=${1:-}
 repo=1559058283/agent-mempool
 version='^v[0-9]+\.[0-9]+\.[0-9]+$'
@@ -21,6 +28,11 @@ if [[ $tag == --check ]]; then
     case $? in 6) exit 16;; 28) exit 17;; *) exit 18;; esac
   }
   if [[ $code == 429 ]] || { [[ $code == 403 ]] && grep -Eiq '^x-ratelimit-remaining:[[:space:]]*0[[:space:]]*$' "$tmp/headers"; }; then
+    # A release manifest is independent of the anonymous API quota.
+    if curl -q -fsS --connect-timeout 4 --max-time 8 -o "$tmp/version" "https://raw.githubusercontent.com/$repo/main/release.txt" >/dev/null; then
+      candidate=$(head -1 "$tmp/version" 2>/dev/null || true)
+      if [[ $candidate =~ $version ]]; then echo "$candidate";exit 0;fi
+    fi
     awk 'tolower($1)=="x-ratelimit-reset:" {print int($2);exit}' "$tmp/headers"
     exit 19
   fi
