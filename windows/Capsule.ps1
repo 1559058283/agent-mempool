@@ -13,6 +13,7 @@ Add-Type -AssemblyName PresentationFramework
 <Button Name="Exit" DockPanel.Dock="Right" Content="×" Background="Transparent" Foreground="White" ToolTip="退出"/>
 <TextBlock Name="Summary" Text="读取中…" HorizontalAlignment="Center" VerticalAlignment="Center"/>
 </DockPanel>
+<Button Name="Receipt" Visibility="Collapsed" Margin="0,6,0,0" HorizontalContentAlignment="Left" Background="#254642" Foreground="White"/>
 <StackPanel Name="Panel" Visibility="Collapsed" Margin="0,10,0,8">
 <TextBlock Text="用量与额度" FontSize="17" FontWeight="SemiBold"/>
 <TextBlock Name="Codex" Margin="0,9" TextWrapping="Wrap"/>
@@ -32,7 +33,7 @@ Add-Type -AssemblyName PresentationFramework
 </StackPanel></StackPanel></Border></Window>
 '@
 $w=[Windows.Markup.XamlReader]::Load(([System.Xml.XmlNodeReader]::new($layout)))
-foreach($n in 'Panel Bar Summary Exit Codex Agy Reload Code Connect Peers Engine SendFile Question Ask Answer'.Split(' ')){Set-Variable -Name $n -Value $w.FindName($n)}
+foreach($n in 'Receipt Panel Bar Summary Exit Codex Agy Reload Code Connect Peers Engine SendFile Question Ask Answer'.Split(' ')){Set-Variable -Name $n -Value $w.FindName($n)}
 if($args -contains '-Check'){Write-Output 'WPF OK';return}
 $w.Left=[Windows.SystemParameters]::WorkArea.Right-344
 $w.Top=[Windows.SystemParameters]::WorkArea.Top+22
@@ -56,6 +57,20 @@ function quotaText($rows){
  if(!$parts){return '暂无读数'}
  return $parts -join '   '
 }
+$hideReceipt=New-Object Windows.Threading.DispatcherTimer
+$hideReceipt.Interval=[TimeSpan]::FromSeconds(6)
+$hideReceipt.Add_Tick({$Receipt.Visibility='Collapsed';$hideReceipt.Stop()})
+$Receipt.Add_Click({
+ if($Receipt.Tag){Invoke-Item -LiteralPath (Join-Path $HOME 'Downloads\Mempool')}
+ $Receipt.Visibility='Collapsed';$hideReceipt.Stop()
+})
+function fileNotice($text,$received=$false){
+ $Answer.Text=$text
+ $Receipt.Tag=$received
+ $Receipt.Content=$text
+ $Receipt.Visibility='Visible'
+ $hideReceipt.Stop();$hideReceipt.Start()
+}
 function render($msg){
  $v=$msg.data
  switch($msg.kind){
@@ -74,12 +89,12 @@ function render($msg){
  'verify' {$Answer.Text="请双方核对 $v，等待对方确认"}
  'connect' {$Answer.Text='连接成功，请选择同事并输入主题。'}
  'engines' {if($Peers.SelectedItem.id -eq $v.id){$Engine.ItemsSource=@($v.names);$Engine.SelectedIndex=0}}
- 'received' {$Answer.Text='已保存到 Downloads\Mempool。请先检查来源。'}
- 'send' {$SendFile.IsEnabled=$true;$Answer.Text=if($v -eq 'SAVED'){'已送达'}else{'对方未接收或正在忙'}}
+ 'received' {fileNotice '已收到文件 · 打开下载目录' $true}
+ 'send' {$SendFile.IsEnabled=$true;if($v -eq 'SAVED'){fileNotice '文件已送达'}else{fileNotice '对方未接收或正在忙'}}
  'ask' {$Peers.IsEnabled=$true;$Ask.IsEnabled=$true;$Engine.IsEnabled=$true;$Answer.Text=$v}
  'error' {
-   if($v -eq 'receive'){$Answer.Text='文件接收未完成，请重新发送。';break}
-   if($v -eq 'send'){$SendFile.IsEnabled=$true}
+   if($v -eq 'receive'){fileNotice '文件接收未完成，请重新发送。';break}
+   if($v -eq 'send'){$SendFile.IsEnabled=$true;fileNotice '文件未送达，请检查连接。';break}
    if($v -eq 'ask'){$Peers.IsEnabled=$true;$Ask.IsEnabled=$true;$Engine.IsEnabled=$true}
    if($v -eq 'engines'){$Answer.Text='对方可能离线或版本较旧，可尝试关键词。';break}
    $Answer.Text="操作未完成 ($v)，请检查登录、网络及授权。"}
@@ -100,7 +115,7 @@ $timer.Add_Tick({
 })
 $Bar.Add_MouseLeftButtonDown({if($_.ClickCount -eq 2){$Panel.Visibility='Collapsed'}else{$w.DragMove()}})
 $w.Add_MouseEnter({$Panel.Visibility='Visible'})
-$w.Add_MouseLeave({if(!$Panel.IsKeyboardFocusWithin -and !$Peers.IsDropDownOpen -and !$Engine.IsDropDownOpen){$Panel.Visibility='Collapsed'}})
+$w.Add_MouseLeave({if(!$script:choosing -and !$Panel.IsKeyboardFocusWithin -and !$Peers.IsDropDownOpen -and !$Engine.IsDropDownOpen){$Panel.Visibility='Collapsed'}})
 $w.Add_KeyDown({if($_.Key -eq 'Escape'){$Panel.Visibility='Collapsed'}})
 $Exit.Add_Click({$w.Close()})
 $Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list'})
@@ -127,7 +142,13 @@ $SendFile.Add_Drop({param($sender,$eventArgs)
  $files=$eventArgs.Data.GetData([Windows.DataFormats]::FileDrop)
  if($files.Count -eq 1){sendItem $files[0]}else{$Answer.Text='每次拖入一项。'}
 })
-$SendFile.Add_Click({$dlg=New-Object Microsoft.Win32.OpenFileDialog;if($dlg.ShowDialog()){sendItem $dlg.FileName}})
+$SendFile.Add_Click({
+ $script:choosing=$true
+ try {
+  $dlg=New-Object Microsoft.Win32.OpenFileDialog
+  if($dlg.ShowDialog($w)){sendItem $dlg.FileName}
+ } finally {$script:choosing=$false}
+})
 $timer.Start()
 send 'list'
 try{[void]$w.ShowDialog()}finally{$timer.Stop();$writer.Close();if(!$p.WaitForExit(1200)){$p.Kill()};$p.Dispose()}

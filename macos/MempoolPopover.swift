@@ -1179,11 +1179,38 @@ private struct FileDrop:View {
     let peers:[Colleague]
     @State private var selected = ""
     @State private var hovering = false
-    private var target:Colleague? { peers.first { $0.id == selected } }
-    private func send(_ url:URL) {
-        guard let row=target,url.isFileURL,!model.sendingFile else { return }
+    private var target:Colleague? {
+        selected.isEmpty && peers.count == 1 ? peers.first : peers.first { $0.id == selected }
+    }
+    private func chooseFile() {
+        guard let row=target,!model.sendingFile else {return}
+        model.beginShareDialog()
+        NSApp.activate(ignoringOtherApps:true)
+        DispatchQueue.main.async {
+            let panel=NSOpenPanel()
+            panel.canChooseDirectories=true
+            panel.canChooseFiles=true
+            panel.prompt="选择"
+            panel.level = .modalPanel
+            panel.begin { result in
+                model.endShareDialog()
+                guard result == .OK,let url=panel.url else {return}
+                DispatchQueue.main.async { send(url,to:row) }
+            }
+            panel.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps:true)
+        }
+    }
+    private func send(_ url:URL,to row:Colleague) {
+        guard url.isFileURL,!model.sendingFile else {return}
+        guard model.colleagues.contains(where:{$0.id==row.id && !$0.expired && $0.canSend==true}) else {
+            model.fileResult("对方已离线，请刷新连接",success:false)
+            return
+        }
+        NSApp.activate(ignoringOtherApps:true)
         model.beginShareDialog(); defer {model.endShareDialog()}
         let dialog=NSAlert()
+        dialog.window.level = .modalPanel
         dialog.messageText="发送给「"+row.label+"」？"
         dialog.informativeText=url.lastPathComponent+"\n文件会原样发送，不做脱敏。Skill 会打包为 ZIP。请确认不含密钥或不应共享的内容。"
         dialog.addButton(withTitle:"确认发送");dialog.addButton(withTitle:"取消")
@@ -1192,12 +1219,14 @@ private struct FileDrop:View {
         Mem.run(["colleague","send-file",row.id],input:url.path) { response in
             model.sendingFile=false
             let code=(try? response.get()).map{String(decoding:$0,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)}
+            let message:String
             switch code {
-            case "SAVED": model.fileState="已送达 "+row.label+" 的下载目录"
-            case "BUSY": model.fileState="对方忙，请稍后再发"
-            case "DECLINED": model.fileState="对方未接收或邀请已过期"
-            default: model.fileState="未确认送达。检查大小、文件类型和对方版本。"
+            case "SAVED": message="文件已送达 "+row.label
+            case "BUSY": message="对方忙，请稍后再发"
+            case "DECLINED": message="对方未接收或邀请已过期"
+            default: message="未确认送达，请检查文件或连接"
             }
+            model.fileResult(message,success:code=="SAVED")
         }
     }
     var body:some View {
@@ -1210,29 +1239,24 @@ private struct FileDrop:View {
                 } label:{ Label(String((target?.label ?? "选择同事").prefix(12)),systemImage:"person.fill") }
                 .modifier(ChoiceChip()).disabled(model.sendingFile)
             }
-            Button {
-                model.beginShareDialog(); defer {model.endShareDialog()}
-                let panel=NSOpenPanel()
-                panel.canChooseDirectories=true;panel.canChooseFiles=true
-                panel.prompt="选择"
-                if panel.runModal() == .OK,let url=panel.url {send(url)}
-            } label:{
+            Button(action:chooseFile) {
                 VStack(spacing:Design.s) {
                     Image(systemName:"tray.and.arrow.down").font(Design.symbol).foregroundStyle(mint)
                     Text(hovering ? "松开以确认发送":"拖入或选择文件、Skill · 最大 16 MiB").font(Design.body)
                 }.frame(maxWidth:.infinity).padding(.vertical,Design.xl)
                     .background(hovering ? hudContrast.opacity(Design.hover):Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                    .contentShape(Rectangle())
                     .animation(Design.hoverMotion,value:hovering)
             }.buttonStyle(.plain).disabled(target == nil || model.sendingFile)
             .dropDestination(for:URL.self) { urls,_ in
-                guard urls.count==1,let url=urls.first,url.isFileURL,target != nil,!model.sendingFile else {model.fileState="请先选择同事，每次发送一项";return false}
-                DispatchQueue.main.async {send(url)};return true
+                guard urls.count==1,let url=urls.first,url.isFileURL,let row=target,!model.sendingFile else {model.fileState="请先选择同事，每次发送一项";return false}
+                DispatchQueue.main.async {send(url,to:row)};return true
             } isTargeted: {hovering=$0}
             if !model.fileState.isEmpty {
                 HStack { if model.sendingFile {ProgressView().controlSize(.small)};Text(model.fileState) }
             }
             Text("双方绑定后自动收件。仅保存到下载目录，不会打开文件或安装 Skill。").font(Design.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }.padding(Design.l).onAppear{if peers.count==1 {selected=peers[0].id}}
+        }.padding(Design.l)
     }
 }
 
@@ -1478,7 +1502,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.3" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.4" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     private func showRelease(_ tag:String, cached:Bool=false) {
         let newer=String(tag.dropFirst()).compare(version,options:.numeric) == .orderedDescending
@@ -1672,6 +1696,52 @@ private final class PanelModel: ObservableObject {
     @Published var colleagues:[Colleague] = []
     @Published var sendingFile=false
     @Published var fileState=""
+    private var receipt:NSPanel?
+    private var dismissReceipt:DispatchWorkItem?
+    func fileResult(_ message:String,success:Bool,received:Bool=false) {
+        fileState=message
+        dismissReceipt?.cancel()
+        receipt?.orderOut(nil)
+        let panel=NSPanel(contentRect:NSRect(x:0,y:0,width:320,height:64),
+            styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        panel.level = .statusBar
+        panel.hidesOnDeactivate=false
+        panel.isOpaque=false
+        panel.backgroundColor = .clear
+        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
+        let banner=HStack(spacing:Design.m) {
+            Image(systemName:success ? (received ? "tray.and.arrow.down.fill":"checkmark.circle.fill") : "exclamationmark.triangle.fill")
+                .foregroundStyle(success ? mint:amber)
+            VStack(alignment:.leading,spacing:Design.xs) {
+                Text(message).font(Design.emphasis).lineLimit(1)
+                if received { Text("下载 / Mempool").font(Design.caption).foregroundStyle(muted) }
+            }
+            Spacer(minLength:0)
+            if received {
+                Button("查看") { [weak panel] in
+                    NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/Mempool"))
+                    panel?.orderOut(nil)
+                }.buttonStyle(InteractivePillButtonStyle(prominent:true))
+            }
+            Button { [weak panel] in panel?.orderOut(nil)} label:{Image(systemName:"xmark").frame(width:20,height:20)}
+                .buttonStyle(.plain).accessibilityLabel("关闭通知")
+        }.padding(.horizontal,Design.l).frame(width:320,height:64)
+         .foregroundStyle(textColor).glass(RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+         .preferredColorScheme(scheme)
+        panel.contentView=NSHostingView(rootView:banner)
+        let hud=NSApp.windows.first{$0 is HUDPanel && $0.isVisible}
+        if let area=(hud?.screen ?? NSScreen.main)?.visibleFrame {
+            let x=area.maxX-panel.frame.width-Design.l
+            let y=area.maxY-panel.frame.height-Design.l
+            let overlaps=hud?.frame.intersects(CGRect(x:x,y:y,width:320,height:64)) == true
+            panel.setFrameOrigin(NSPoint(x:overlaps ? area.minX+Design.l : x,y:y))
+        }
+        receipt=panel
+        panel.orderFrontRegardless()
+        let work=DispatchWorkItem { [weak panel] in panel?.orderOut(nil) }
+        dismissReceipt=work
+        DispatchQueue.main.asyncAfter(deadline:.now()+6,execute:work)
+    }
     @Published var serving:Set<String> = []
     @Published var lastingPair = false
     private var listeners:[String:Process] = [:]
@@ -1710,10 +1780,10 @@ private final class PanelModel: ObservableObject {
             do {
                 for try await line in PeerLines.stream(out) where listeners[id]===p {
                     if line=="READY" { serving.insert(id); connectionIssue[id]=nil }
-                    if line=="FILE_FAILED" {fileState="未收到完整文件，请稍后重试";notice(fileState,success:false)}
+                    if line=="FILE_FAILED" {fileResult("文件接收失败，请让对方重发",success:false)}
                     if line.hasPrefix("RECEIVED ") {
-                        fileState="已自动保存到下载目录 · Mempool"
-                        notice(fileState)
+                        let sender=colleagues.first{$0.id==id}?.label ?? "同事"
+                        fileResult("已收到 "+sender+" 的文件",success:true,received:true)
                     }
                     if line.hasPrefix("OFFLINE ") {
                         serving.remove(id)
@@ -4257,10 +4327,6 @@ private extension View {
 private struct WindowGrip: NSViewRepresentable {
     final class DragView: NSView {
         override var mouseDownCanMoveWindow: Bool { false }
-        override func resetCursorRects() {
-            super.resetCursorRects()
-            if window?.isMovable == true { addCursorRect(bounds, cursor: .openHand) }
-        }
         override func mouseDown(with event: NSEvent) { (window as? HUDPanel)?.beginMove(event) }
     }
     func makeNSView(context: Context) -> DragView { DragView() }

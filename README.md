@@ -32,11 +32,13 @@ MCP 先查 `memory_peer_engines`，再给 `memory_ask_peer` 传 `engine: "auto"`
 
 双方升级并打开胶囊，进入「协作 → 传文件」，选对方后拖入单个文件或含 SKILL.md 的目录，也可点选。局域网直传，发送方确认后，已绑定且在线的新版桌面端双向自动收件，无需另开开关。仅绑定可信同事，解绑或绑定到期后停止互传。磁盘可用空间不足 512 MiB 时拒收。每次最大 16 MiB，Skill 目录最多 256 个文件，自动打包 ZIP。文件原样发送，不做内容脱敏，请自行核对，勿发送密钥或未获授权的资料。接收后存入 `~/Downloads/Mempool/Received-…/`，不覆盖、不执行、不解压、不自动安装。传文件与共享知识独立。网络隔离或 VPN 阻断局域网时无法连接，没有公网中继。
 
-## 安装与更新 · v0.6.3
+发送成功或失败会有提示。收件后点击横幅即可打开下载目录，横幅 6 秒后自动消失。
+
+## 安装与更新 · v0.6.4
 
 已安装的用户在「设置 → 软件更新」点击「检查更新」，再点「立即更新并重启」。长期协作双方都建议更新，原有绑定和授权会保留。
 
-Mac 首次安装请下载 [Mempool-0.6.3.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.6.3/Mempool-0.6.3.zip) 并解压。
+Mac 首次安装请下载 [Mempool-0.6.4.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.6.4/Mempool-0.6.4.zip) 并解压。
 
 适用 macOS 15+，需要 Node.js 20+、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。打开终端进入解压后的 Mempool 目录。
 
@@ -261,4 +263,4 @@ npm run menubar:build
 
 ## Windows 内测
 
-[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.6.3/Mempool-Windows-Preview-0.6.3.zip) · [启动说明](windows/README.md)。使用原生 WPF，支持查看 Codex 用量、读取 agy CLI 额度和向已授权的同事提问。仍需 Windows 实机验证。
+[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.6.4/Mempool-Windows-Preview-0.6.4.zip) · [启动说明](windows/README.md)。使用原生 WPF，支持查看 Codex 用量、读取 agy CLI 额度和向已授权的同事提问。仍需 Windows 实机验证。
