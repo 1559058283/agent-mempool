@@ -43,7 +43,7 @@ cat > "$stage/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>org.mempool.community</string>
 <key>CFBundleIconFile</key><string>Mempool.icns</string>
 <key>CFBundleName</key><string>Mempool Community</string>
-<key>CFBundleExecutable</key><string>mempool</string>
+<key>CFBundleExecutable</key><string>MempoolPopover</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
@@ -55,6 +55,7 @@ version=$(node -p 'require("./package.json").version')
 plutil -replace CFBundleShortVersionString -string "$version" "$stage/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$stage/Contents/Info.plist"
 plutil -lint "$stage/Contents/Info.plist"
+codesign --force --deep --sign - "$stage"
 "$bin/mempool" --cli --help >/dev/null
 if [[ ${1:-} == --upgrade && -e "$app" ]]; then
   node scripts/detach-legacy-skill.mjs

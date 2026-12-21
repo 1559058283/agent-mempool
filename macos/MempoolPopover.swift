@@ -4854,9 +4854,9 @@ private final class HUDPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) { escape?() }
 }
 
-private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let model = PanelModel()
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private var item: NSStatusItem?
     private let popover = NSPopover()
     private let tracking = HUDTrackingView()
     private var capsuleSize: NSSize { model.capsuleSize }
@@ -4919,10 +4919,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if let image = NSImage(contentsOf:root.appendingPathComponent("Mempool.icns")) ?? NSImage(contentsOf:root.appendingPathComponent("macos/Mempool.icns")) {
             NSApp.applicationIconImage = image
         }
-        item.button?.image = NSImage(systemSymbolName:"brain.head.profile",accessibilityDescription:"Agent Mempool") ?? NSImage(systemSymbolName:"brain",accessibilityDescription:"Mempool")
-        item.button?.image?.isTemplate = true
-        item.button?.target = self
-        item.button?.action = #selector(toggle)
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.autosaveName = "org.mempool.community.status"
+        statusItem.isVisible = true
+        statusItem.button?.image = Self.statusBarIcon()
+        statusItem.button?.imagePosition = .imageOnly
+        statusItem.button?.toolTip = "Mempool"
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusItemClicked)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        item = statusItem
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             if self.popover.isShown || self.panel?.isVisible == true {
@@ -5136,6 +5142,75 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if let panel, !panel.frame.contains(NSEvent.mouseLocation) { schedule(false) }
     }
 
+    private static func statusBarIcon() -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            NSColor.black.setStroke()
+            let pitch: CGFloat = 4.6
+            let halfDx: CGFloat = 1.7
+            let halfDy: CGFloat = 4.5
+            for offset in [-pitch, 0, pitch] {
+                let cx = 9.0 + offset
+                let path = NSBezierPath()
+                path.lineWidth = 2.4
+                path.lineCapStyle = .round
+                path.move(to: NSPoint(x: cx - halfDx, y: 9.0 - halfDy))
+                path.line(to: NSPoint(x: cx + halfDx, y: 9.0 + halfDy))
+                path.stroke()
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Agent Mempool"
+        return image
+    }
+
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            showStatusMenu()
+            return
+        }
+        toggle()
+    }
+
+    private func showStatusMenu() {
+        guard let statusItem = item, let button = statusItem.button else { return }
+        let menu = NSMenu()
+        menu.delegate = self
+        let toggleTitle = (panel?.isVisible == true && expanded) ? "收起面板" : "展开面板"
+        let toggleItem = NSMenuItem(title: toggleTitle, action: #selector(toggle), keyEquivalent: "")
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+
+        let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettingsFromMenu), keyEquivalent: "")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "退出应用", action: #selector(quitFromMenu), keyEquivalent: "")
+        quitItem.target = self
+        quitItem.isEnabled = !model.updating
+        menu.addItem(quitItem)
+
+        statusItem.menu = menu
+        button.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        item?.menu = nil
+    }
+
+    @objc private func openSettingsFromMenu() {
+        settings()
+    }
+
+    @objc private func quitFromMenu() {
+        guard !model.updating else { return }
+        model.quitApplication()
+    }
+
     @objc private func toggle() {
         if panel?.isVisible == true {
             if expanded { model.pinned = false }
@@ -5143,7 +5218,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             if expanded { panel?.makeKey() }
             return
         }
-        guard let button = item.button else { return }
+        guard let button = item?.button else { return }
         if popover.isShown { popover.performClose(nil); return }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         model.refresh()
@@ -5151,7 +5226,55 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 }
 
 @main private enum MempoolPopover {
+    private static func configureBundleEnvironment() {
+        let env = ProcessInfo.processInfo.environment
+        guard env["MEMPOOL_CLI"] == nil else { return }
+        let execURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        let resURL = execURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources")
+        let nodePathFile = resURL.appendingPathComponent("node-path")
+        let cliURL = resURL.appendingPathComponent("dist/cli.js")
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: nodePathFile.path), fm.fileExists(atPath: cliURL.path),
+              let rawNode = try? String(contentsOf: nodePathFile, encoding: .utf8) else { return }
+        let nodePath = rawNode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !nodePath.isEmpty, fm.isExecutableFile(atPath: nodePath) else { return }
+
+        umask(0o077)
+        setenv("MEMPOOL_NODE", nodePath, 1)
+        let nodeDir = URL(fileURLWithPath: nodePath).deletingLastPathComponent().path
+        let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        setenv("PATH", nodeDir + ":" + existingPath, 1)
+        let home = fm.homeDirectoryForCurrentUser.appendingPathComponent(".agent-mempool-community").path
+        setenv("MEMPOOL_HOME", home, 1)
+        setenv("MEMPOOL_CLI", cliURL.path, 1)
+        setenv("MEMPOOL_COLLAB", "0", 1)
+        setenv("MEMPOOL_MUSE", "0", 1)
+        setenv("MEMPOOL_XERJ_SYNC", "0", 1)
+        setenv("MEMPOOL_ENABLE_LLM", "0", 1)
+        setenv("MEMPOOL_LOCAL_SEARCH_ONLY", "1", 1)
+        unsetenv("MEMPOOL_A2A_MODEL")
+        unsetenv("MEMPOOL_A2A_PROVIDER")
+        unsetenv("MEMPOOL_JEV_CLOUD")
+
+        let pluginsPath = URL(fileURLWithPath: home).appendingPathComponent("plugins").path
+        if let attrs = try? fm.attributesOfItem(atPath: pluginsPath),
+           attrs[.type] as? FileAttributeType == .typeRegular,
+           let content = try? String(contentsOfFile: pluginsPath, encoding: .utf8) {
+            for line in content.split(whereSeparator: \.isNewline) {
+                switch String(line) {
+                case "collaboration": setenv("MEMPOOL_COLLAB", "1", 1)
+                case "muse": setenv("MEMPOOL_MUSE", "1", 1)
+                case "search": setenv("MEMPOOL_LOCAL_SEARCH_ONLY", "0", 1)
+                case "xerj-sync": setenv("MEMPOOL_XERJ_SYNC", "1", 1)
+                case "llm": setenv("MEMPOOL_ENABLE_LLM", "1", 1)
+                default: break
+                }
+            }
+        }
+    }
+
     static func main() {
+        configureBundleEnvironment()
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.setActivationPolicy(.accessory)
