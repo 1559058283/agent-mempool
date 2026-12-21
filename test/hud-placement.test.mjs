@@ -47,6 +47,8 @@ for bounds in [CGRect(x:0,y:25,width:1280,height:700),CGRect(x:-1920,y:-210,widt
 
 test('HUD spring reserves all frames and reverses from the presented shape on every edge',darwin,t=>{
   checkSwift(t,section('private let expandedHUDSize','private enum HUDTab:')+
+    section('private let compactHUDSize', 'private struct Meter:').split('\n')[0]+'\n'+
+    fs.readFileSync(new URL('../macos/DesignTokens.swift',import.meta.url),'utf8').split('\n').find(x=>x.includes('static let sm:')).replace('static let','enum Design { static let')+' }\n'+
     section('private struct IslandPlacement:', '// Codex Pacer v4.10.0, IslandView')+`
 func checkMotion() {
     let bounds = CGRect(x:-1920, y:-210, width:1920, height:1040)

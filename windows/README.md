@@ -9,4 +9,4 @@ Windows 10/11 桌面，Node.js 20+，Windows PowerShell 5.1 和 WPF。解压后�
 - 本机验证命令 powershell.exe -NoProfile -STA -File .\windows\Capsule.ps1 -Check 只检查窗口加载。首次实机还需检查显示缩放、连接和退出。
 
 选择同事后，下方列表显示分享端支持的检索方式。basic 为关键词，hybrid 为 BM25 + SAG2。SAG2 + Zev 需对方为你单独开放，可能产生费用或向云端发送候选片段。
-双方升级后可拖入普通文件或 Skill 目录（需含 SKILL.md）直接传输，单项上限 16 MiB。发送前自行检查内容，文件不做脱敏。对方 90 秒内同意后才传输，存入用户目录下的 Downloads\Mempool，不会自动执行或安装。
+双方升级后可拖入普通文件或 Skill 目录（需含 SKILL.md）直接传输，单项上限 16 MiB。发送前自行检查内容，文件不做脱敏。配对后双方在线即自动接收，存入用户目录下的 Downloads\Mempool，不会自动执行或安装。

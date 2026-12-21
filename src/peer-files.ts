@@ -11,10 +11,13 @@ const limit=16*1024*1024
 const reject=()=>Error('仅支持 16 MiB 内普通文件或单个 Skill 目录，请排除凭据和符号链接')
 const privateName=/(^config\.ya?ml$|^history\.jsonl$|^secrets?$|^\.|密码仓|^auth\.json$|credential|secret|token|\.env($|\.)|\.(pem|p12|key|pfx)$|^id_(rsa|ed25519))/i
 export type Offer={op:'file',name:string,bytes:number}
-export function validate({name,bytes}:Offer){
+function validateName(name:string){
   if(typeof name!=='string'||!name||name.length>150||privateName.test(name)||redact(name)!==name||
-    /[\\/:*?"<>|\p{Cc}\p{Cf}]|[. ]$/u.test(name)||/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)||
-    !Number.isSafeInteger(bytes)||bytes<1||bytes>limit)throw reject()
+    /[\\/:*?"<>|\p{Cc}\p{Cf}]|[. ]$/u.test(name)||/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name))throw reject()
+}
+export function validate({name,bytes}:Offer){
+  validateName(name)
+  if(!Number.isSafeInteger(bytes)||bytes<1||bytes>limit)throw reject()
 }
 export function prepareFile(file:string){
   if(!path.isAbsolute(file)||file.split(path.sep).includes('密码仓')||fs.realpathSync(file).split(path.sep).includes('密码仓'))throw reject()
@@ -31,7 +34,8 @@ export function prepareFile(file:string){
       if(depth>10)throw reject()
       for(const part of fs.readdirSync(dir)){
         if(['.git','.DS_Store','node_modules','__pycache__'].includes(part))continue
-        if(privateName.test(part)||/[\r\n\\]/.test(part)||part.startsWith('-'))throw reject()
+        validateName(part)
+        if(part.startsWith('-'))throw reject()
         const item=path.join(dir,part),st=fs.lstatSync(item)
         if(st.isDirectory()){visit(item,depth+1);continue}
         if(!st.isFile()||st.nlink!==1||(total+=st.size)>limit||files.length>=256)throw reject()
@@ -54,27 +58,8 @@ export function prepareFile(file:string){
   validate(header)
   return {header,data}
 }
-function confirm(socket:TLSSocket,offer:Offer){
-  const nonce=randomUUID()
-  return new Promise<boolean>(resolve=>{
-    function finish(ok:boolean){
-      clearTimeout(timer);process.stdin.off('data',answer);socket.off('close',stop);resolve(ok)
-    }
-    const stop=()=>finish(false)
-    const timer=setTimeout(stop,90000)
-    function answer(data:Buffer){
-      const text=String(data).trim()
-      if(text===nonce+' yes'||text===nonce+' no')finish(text.endsWith(' yes'))
-    }
-    socket.once('close',stop)
-    process.stdin.on('data',answer)
-    console.log('FILE '+JSON.stringify({nonce,name:offer.name,bytes:offer.bytes}))
-  })
-}
 export async function receiveFile(socket:TLSSocket,offer:Offer,check:()=>void){
   validate(offer)
-  socket.setTimeout(95000)
-  if(!await confirm(socket,offer))return socket.end('"DECLINED"\n')
   check()
   socket.setTimeout(20000)
   socket.write('"ACCEPT"\n')
@@ -94,6 +79,9 @@ export async function receiveFile(socket:TLSSocket,offer:Offer,check:()=>void){
   const dir=path.join(downloads,'Mempool')
   fs.mkdirSync(dir,{recursive:true,mode:0o700})
   if(fs.lstatSync(dir).isSymbolicLink())throw reject()
+  // Unattended transfers must leave room for the rest of the system.
+  const disk=fs.statfsSync(dir)
+  if(disk.bavail*disk.bsize-data.length<512*1024*1024)throw reject()
   const folder=fs.mkdtempSync(path.join(dir,'Received-'))
   const target=path.join(folder,offer.name)
   fs.writeFileSync(target,data,{flag:'wx',mode:0o600})

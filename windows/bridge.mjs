@@ -10,16 +10,16 @@ const emit=(kind,data)=>console.log(JSON.stringify({kind,data}))
 const peers=peerTools()
 let pair,closing=false
 const listeners=new Map()
-function listen({id,label}){
+function listen({id}){
   if(closing||listeners.has(id))return
   const child=spawn(process.execPath,[fileURLToPath(new URL('../dist/cli.js',import.meta.url)),'colleague','desktop',id],{windowsHide:true,stdio:['pipe','pipe','ignore']})
   listeners.set(id,child)
   child.stdin.on('error',()=>{})
   createInterface({input:child.stdout}).on('line',line=>{
-    if(line.startsWith('FILE '))emit('offer',{id,label,...JSON.parse(line.slice(5))})
+    if(line==='FILE_FAILED')emit('error','receive')
     if(line.startsWith('RECEIVED '))emit('received',true)
   })
-  child.on('exit',()=>listeners.delete(id))
+  child.on('exit',()=>{listeners.delete(id)})
 }
 async function handle({op,id,text,engine}) {
   if(op==='meter'){
@@ -30,9 +30,6 @@ async function handle({op,id,text,engine}) {
     const rows=JSON.parse(await colleague('list','')).filter(r=>!r.expired)
     rows.forEach(listen)
     emit(op,rows.map(({id,label,canAsk})=>({id,label,canAsk})))
-  }
-  else if(op==='decision'){
-    if(/^[a-f0-9-]{36} (yes|no)$/.test(text))listeners.get(id)?.stdin.write(text+'\n')
   }
   else if(op==='send')emit(op,await sendFile(id,text))
   else if(op==='engines'){
@@ -61,7 +58,7 @@ for await(const line of createInterface({input:process.stdin})){
   let msg
   try {msg=JSON.parse(line)} catch {continue}
   if(!msg)continue
-  if(msg.op==='engines'||msg.op==='decision'){handle(msg).catch(()=>emit('error',msg.op));continue}
+  if(msg.op==='engines'){handle(msg).catch(()=>emit('error',msg.op));continue}
   if(busy.has(msg.op))continue
   busy.add(msg.op)
   handle(msg).catch(()=>emit('error',msg.op)).finally(()=>busy.delete(msg.op))

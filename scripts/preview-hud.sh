@@ -81,6 +81,7 @@ private extension PanelView {
    m.tab = .memory
    try capture(PanelView.handoffSample(m,confirm:false),"选择交接",expandedHUDSize)
    try capture(PanelView.handoffSample(m,confirm:true),"预览交接",expandedHUDSize)
+   try capture(MempoolSettings(model:m,clock:DreamClock(),page:0,navigate:{_ in}),"开始使用",NSSize(width:740,height:584))
    try capture(PacerStrip(model:m,date:m.launched),"compact",compactHUDSize)
    m.tab = .usage;m.readings.meter=nil
    try capture(PanelView(model:m,isPinned:true,collapse:{},pin:{}),"empty",expandedHUDSize)
@@ -93,11 +94,11 @@ sdk=(-Onone)
 if [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ] && [[ "$(xcrun --show-sdk-version)" = 27.* ]]; then
   sdk=(-Onone -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk -target "$(uname -m)-apple-macosx15.0")
 fi
-/usr/bin/swiftc "${sdk[@]}" -parse-as-library "$work/review.swift" -o "$work/test"
+/usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 查询 传文件 管理 图标 用量 常用 记忆 协作 选择交接 预览交接 empty compact; do
+  for tab in 查询 传文件 管理 图标 用量 常用 记忆 协作 选择交接 预览交接 empty compact 开始使用; do
     test -s "$out/$tab-$mode.png"
   done
 done
-echo "24 native previews in $out"
+echo "26 native previews in $out"

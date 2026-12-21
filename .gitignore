@@ -37,3 +37,4 @@
 !/windows/bridge.mjs
 !/windows/README.md
 !/release.txt
+!/macos/DesignTokens.swift

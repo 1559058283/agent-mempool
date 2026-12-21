@@ -38,6 +38,16 @@ test('只用对方启用的引擎，Xerj 命中仅限已授权路径，云端授
  assert.ok(!(await capabilities()).includes('sag2-jev'))
  assert.match((await sharedSearch([note],'NeonQuartz','sag2-jev',false)).result,/未授权/)
  assert.equal(scored,0)
+ const other={hash:'other',title:'Different',lines:['unrelated']}
+ const mixed=await sharedSearch([other,note],'NeonQuartz','local-bm25,xerj',false)
+ assert.deepEqual(mixed.used,['local-bm25','xerj'])
+ assert.deepEqual(mixed.rankings.xerj,['demo'])
+ assert.deepEqual(mixed.selected,[note])
+ assert.doesNotMatch(mixed.result,/fakeprivatevalue|private-sentinel/)
+ const automatic=await sharedSearch([note],'NeonQuartz','auto',true)
+ assert.ok(automatic.used.includes('local-bm25'))
+ assert.equal(scored,0)
+ for(const bad of ['sag2,sag2-jev','xerj,xerj','local-bm25,bogus'])await assert.rejects(sharedSearch([note],'NeonQuartz',bad,true))
  const engines=await capabilities(true)
  assert.ok(engines.includes('xerj'))
  for(const engine of engines){

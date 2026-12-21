@@ -22,3 +22,21 @@ test('bridge returns no private data for empty store or malformed invitation',t=
  assert.equal(rows.find(r=>r.kind==='error').data,'connect')
  assert.equal(rows.find(r=>r.kind==='meter').data.tokens,0)
 })
+test('Windows reports automatic receipt without exposing file paths or asking for approval',t=>{
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'win-offer-'))
+ t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+ fs.mkdirSync(path.join(tmp,'windows'))
+ fs.mkdirSync(path.join(tmp,'dist'))
+ fs.copyFileSync('windows/bridge.mjs',path.join(tmp,'windows/bridge.mjs'))
+ fs.writeFileSync(path.join(tmp,'package.json'),'{"type":"module"}')
+ for(const [file,body] of Object.entries({
+  'antigravity-quota':'export const antigravityQuota=null',
+  usage:'export const usage=null',store:'export const redact=s=>s',
+  colleagues:`export const peerTools=()=>({}),sendFile=null,colleague=()=>JSON.stringify([{id:'demo',label:'sample'}])`,
+  cli:`console.log('RECEIVED private-fixture.txt')`
+ }))fs.writeFileSync(path.join(tmp,'dist',file+'.js'),body)
+ const result=execFileSync(process.execPath,['windows/bridge.mjs'],{cwd:tmp,input:'{"op":"list"}\n',encoding:'utf8',timeout:5000})
+ const events=result.trim().split('\n').map(s=>JSON.parse(s))
+ assert.deepEqual(events.filter(e=>e.kind==='received'),[{kind:'received',data:true}])
+ assert.doesNotMatch(result,/private-fixture|offer|cancelled/)
+})

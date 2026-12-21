@@ -1,6 +1,6 @@
 {
   "name": "agent-mempool",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "build": "tsc && chmod +x dist/cli.js",
-    "test": "npm run build && node --test test/*.test.mjs",
+    "test": "sh scripts/check-design-tokens.sh && npm run build && node --test test/*.test.mjs",
     "prepack": "npm run build",
     "menubar:build": "sh scripts/build-menubar.sh",
     "menubar": "npm run build && sh scripts/build-menubar.sh --run"

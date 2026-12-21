@@ -12,9 +12,9 @@ private struct TeamAccessButton: View {
     @State private var message = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: Design.xs) {
             Button(cluster == nil ? "保存 Token…" : name + "账号与密码…", action: save)
-            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary) }
+            if !message.isEmpty { Text(message).font(Design.caption).foregroundStyle(.secondary) }
         }
     }
 
@@ -164,12 +164,12 @@ private struct ChildRing: View {
     @Environment(\.accessibilityReduceMotion) var reduced
     var body: some View {
         ZStack {
-            Circle().stroke(hudContrast.opacity(0.12), lineWidth: 2)
+            Circle().stroke(hudContrast.opacity(Design.hover), lineWidth: 2)
             Circle().trim(from: 0, to: CGFloat(child.percent ?? 0)/100)
                 .stroke(child.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .animation(reduced ? nil : .easeOut(duration:0.28), value:child.percent)
-            if child.state == "running" { ProviderMark(id:"codex",size:12) }
+            if child.state == "running" { ProviderMark(id:"codex",size:Design.icon) }
             else { Image(systemName:child.state == "completed" ? "checkmark" : "exclamationmark").foregroundStyle(child.tint) }
         }.frame(width:28,height:28).accessibilityLabel("Codex " + child.activity + child.label)
     }
@@ -324,14 +324,6 @@ private struct Transfer: Equatable {
     let id = UUID()
     let from, to, project: String
 }
-private func lightColor(_ agent: String?) -> Color {
-    switch agent {
-    case "gemini", "antigravity": return .blue
-    case "codex": return adaptive(0xd7d7db,0x454854)
-    case "claude", "claude-code": return Color(red: 0.88, green: 0.54, blue: 0.39)
-    default: return mint
-    }
-}
 private let workflowStages = ["设计","开发","审查","测试","沉淀"]
 private struct WorkflowLight: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -351,7 +343,7 @@ private struct WorkflowLight: View, Equatable {
         let labels: [String]?
     }
     var body: some View {
-        let moving = !reduced && (flight != nil || flow?.state == "running" || flow?.waiting == true)
+        let moving = !reduced && (flight != nil || (flow?.state == "running" && flow?.waiting != true))
         Group {
             if moving {
                 TimelineView(.animation(minimumInterval: 1.0/30)) { tick in
@@ -408,7 +400,7 @@ private struct WorkflowLight: View, Equatable {
             let pair = flight?.labels
             let labels = pair ?? names
             let pitch = size.width / CGFloat(labels.count)
-            let width = min(pitch - 10, pair == nil ? 54 : 134)
+            let width = min(pitch - Design.s, pair == nil ? 58 : 134)
             let y: CGFloat = 35
             func x(_ i: Int) -> CGFloat { pitch * (CGFloat(i) + 0.5) }
             let seconds = date?.timeIntervalSinceReferenceDate ?? 0
@@ -416,36 +408,32 @@ private struct WorkflowLight: View, Equatable {
                 let current = pair == nil && flow?.index == i && flow?.state != "done"
                 let finished = pair == nil && (flow?.state == "done" || i < (flow?.index ?? 0))
                 let waiting = current && flow?.waiting == true
-                let color = waiting ? amber : current ? lightColor(flow?.agent) :
-                    pair != nil ? lightColor(label) : finished ? mint.opacity(0.68) : muted.opacity(0.62)
+                let color = waiting ? amber : (current || pair != nil || finished) ? mint : muted
                 let center = CGPoint(x:x(i), y:y)
                 let rect = CGRect(x:center.x - width/2, y:y-13, width:width, height:26).insetBy(dx:0.5,dy:0.5)
-                let badge = Path(roundedRect:rect, cornerRadius:10, style:.continuous)
+                let badge = Path(roundedRect:rect, cornerRadius:Design.md,style:.continuous)
                 if i > 0 {
                     var link = Path()
                     link.move(to:CGPoint(x:x(i-1)+width/2, y:y))
                     link.addLine(to:CGPoint(x:rect.minX, y:y))
                     ctx.stroke(link, with:.color(rule), lineWidth:1)
                 }
-                ctx.fill(badge, with:.color(color.opacity(current ? 0.13 : 0.07)))
-                ctx.stroke(badge, with:.color(color.opacity(current ? 0.58 : 0.28)), lineWidth:1)
+                ctx.fill(badge, with:.color(color.opacity(current ? Design.hover : Design.card)))
+                ctx.stroke(badge, with:.color(color.opacity(current ? Design.disabled : Design.hover)), lineWidth:1)
                 if waiting {
-                    let pulse = 0.5 + 0.5 * sin(seconds * .pi / 1.3)
-                    var halo = ctx
-                    halo.addFilter(.shadow(color:amber.opacity(0.38 + 0.44*pulse), radius:4))
-                    halo.stroke(badge, with:.color(amber.opacity(0.45 + 0.5*pulse)), lineWidth:1.5)
+                    ctx.fill(Path(ellipseIn:CGRect(x:rect.minX+4,y:y-3,width:6,height:6)),with:.color(amber))
                 } else if current && flow?.state == "running", date != nil {
                     let angle = seconds.truncatingRemainder(dividingBy:2) * .pi
                     let sweep = Gradient(stops:[
-                        .init(color:.clear,location:0.60), .init(color:color.opacity(0.35),location:0.82),
+                        .init(color:.clear,location:0.60), .init(color:color.opacity(Design.disabled),location:0.82),
                         .init(color:color,location:0.97), .init(color:.clear,location:1)
                     ])
                     var rim = ctx
-                    rim.addFilter(.shadow(color:color.opacity(0.6),radius:3))
+                    rim.addFilter(.shadow(color:color.opacity(Design.disabled),radius:3))
                     rim.stroke(badge,with:.conicGradient(sweep,center:center,angle:.radians(angle)),lineWidth:2)
                 }
-                let text = Text(label).font(.system(size:12,weight:current ? .semibold : .medium)).foregroundColor(color)
-                ctx.draw(text,at:center)
+                let text = Text(label).font(Design.emphasis).foregroundColor(color)
+                ctx.draw(text,at:waiting ? CGPoint(x:center.x+Design.xs,y:center.y):center)
             }
             guard let f = flight, let date else { return }
             let t = min(1,max(0,date.timeIntervalSince(f.start)/Self.duration))
@@ -463,16 +451,11 @@ private struct WorkflowLight: View, Equatable {
             let trail = arc.trimmedPath(from:lower,to:progress)
             guard let head = trail.currentPoint else { return }
             let tail = arc.trimmedPath(from:0,to:lower).currentPoint ?? start
-            let color = lightColor(f.agent)
+            let color = mint
             ctx.opacity = min(1,t*12,(1-t)*10)
-            let beam = GraphicsContext.Shading.linearGradient(Gradient(colors:[.clear,color.opacity(0.45),color]),
+            let beam = GraphicsContext.Shading.linearGradient(Gradient(colors:[.clear,color.opacity(Design.disabled),color]),
                                                               startPoint:tail,endPoint:head)
-            var glow = ctx
-            glow.opacity *= 0.5
-            glow.addFilter(.blur(radius:2.5))
-            glow.stroke(trail,with:beam,style:StrokeStyle(lineWidth:6,lineCap:.round))
             ctx.stroke(trail,with:beam,style:StrokeStyle(lineWidth:2,lineCap:.round))
-            ctx.addFilter(.shadow(color:color,radius:3))
             ctx.fill(Path(ellipseIn:CGRect(x:head.x-2.5,y:head.y-2.5,width:5,height:5)),with:.color(.white))
         }
     }
@@ -621,7 +604,7 @@ private struct PersonalLibrary: View {
         let rows=filtered
         let ids=Set(rows.map(\.id))
         let all = !ids.isEmpty && ids.isSubset(of:selection)
-        return VStack(alignment:.leading,spacing:8) {
+        return VStack(alignment:.leading,spacing:Design.s) {
             HStack {
                 Text(scanning ? "正在扫描本机会话…":"可读取 "+String(choices.count)+" 条 · 已选 "+String(selection.count)).fontWeight(.medium)
                 Spacer()
@@ -640,23 +623,23 @@ private struct PersonalLibrary: View {
                         }message:{Text("仅做本地脱敏归档。已获冷池授权的同事也能检索这些内容。不会自动发送给模型。")}
                 }
                 ScrollView{
-                    LazyVStack(spacing:8){
+                    LazyVStack(spacing:Design.s){
                         ForEach(rows){item in
                             HStack {
                                 Toggle(isOn:Binding(get:{selection.contains(item.id)},set:{if $0{selection.insert(item.id)}else{selection.remove(item.id)}})){
-                                    VStack(alignment:.leading,spacing:3){
+                                    VStack(alignment:.leading,spacing:Design.xs){
                                         Text(item.title).lineLimit(1).help(item.title)
-                                        Text(item.client+" · "+item.day).font(.caption).foregroundStyle(.secondary)
+                                        Text(item.client+" · "+item.day).font(Design.caption).foregroundStyle(.secondary)
                                     }
                                 }.toggleStyle(.checkbox)
                                 Spacer()
                                 Button("归档并预览"){source=item.id;run(["prepare-id",item.id])}
                             }
                         }
-                    }.padding(.trailing,10)
+                    }.padding(.trailing,Design.s)
                 }.frame(height:160)
             } else if !scanning {Text("暂未发现可读取的对话。可以先手写笔记。")}
-            if !progress.isEmpty {Text(progress).font(.callout).foregroundStyle(.secondary)}
+            if !progress.isEmpty {Text(progress).font(Design.body).foregroundStyle(.secondary)}
         }
     }
     private func run(_ args:[String],input:String?=nil) {
@@ -673,23 +656,23 @@ private struct PersonalLibrary: View {
         }
     }
     private func layer(_ icon:String,_ title:String,_ hint:String,_ color:Color)->some View {
-        HStack(spacing:10){
+        HStack(spacing:Design.s){
             Image(systemName:icon).foregroundStyle(color).frame(width:21)
             Text(title).fontWeight(.semibold)
-            Text(hint).foregroundStyle(.secondary).font(.callout).fixedSize(horizontal:false,vertical:true)
+            Text(hint).foregroundStyle(.secondary).font(Design.body).fixedSize(horizontal:false,vertical:true)
         }
     }
     var body:some View {
-        VStack(alignment:.leading,spacing:12) {
-            HStack {Text("个人知识库").font(.headline);Spacer()
-                Label("默认私有",systemImage:"lock.fill").font(.caption).foregroundStyle(.secondary)}
-            layer("snowflake","冷池","免费全量归档所选对话，保留原文方便回查。",.blue)
-            layer("square.stack.3d.up","温池","大模型增量提炼新内容，审核后保存可复用的笔记。",.orange)
-            layer("flame.fill","热池","按当前问题唤醒相关笔记，减少无关上下文。",.red)
-            Divider()
+        VStack(alignment:.leading,spacing:Design.m) {
+            HStack {Text("个人知识库").font(Design.emphasis);Spacer()
+                Label("默认私有",systemImage:"lock.fill").font(Design.caption).foregroundStyle(.secondary)}
+            layer("snowflake","冷池","免费全量归档所选对话，保留原文方便回查。",mint)
+            layer("square.stack.3d.up","温池","大模型增量提炼新内容，审核后保存可复用的笔记。",mint)
+            layer("flame.fill","热池","按当前问题唤醒相关笔记，减少无关上下文。",mint)
+            hairline
             if let s=state {
                 let count = s.notes.filter { $0.approved }.count
-                Text("归档 \(s.cold) 份  ·  待审 \(s.notes.count-count) 条  ·  有效笔记 \(count) 条").font(.callout).foregroundStyle(.secondary)
+                Text("归档 \(s.cold) 份  ·  待审 \(s.notes.count-count) 条  ·  有效笔记 \(count) 条").font(Design.body).foregroundStyle(.secondary)
             }
             if let s=state {
                 Menu {
@@ -714,19 +697,19 @@ private struct PersonalLibrary: View {
                 TextField("直接写下一条经验，仅保存在本机",text:$text,axis:.vertical).lineLimit(2...5)
                 Button("保存个人笔记"){run(["save"],input:text)}.disabled(text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || text.count>1000)
             }
-            if !error.isEmpty {Text(error).foregroundStyle(.orange).textSelection(.enabled)}
+            if !error.isEmpty {Text(error).foregroundStyle(amber).textSelection(.enabled)}
     }
     @ViewBuilder private func batch(_ s:PersonalState)->some View {
-                if !s.notice.isEmpty {Text(s.notice).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+                if !s.notice.isEmpty {Text(s.notice).font(Design.body).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
                 if s.remaining>0 && (prepared==source || source.isEmpty) {
-                    Divider()
+                    hairline
                     Text("当前会话待提炼 · 剩余 "+String(s.remaining)+" 批").fontWeight(.medium)
                     let hint = s.model.isEmpty ? "可仅保留冷池。要提炼，请先配置并启用模型插件。" : "\(s.model) · 预计输入约 \(s.estimate) Tokens，输出上限 1200。可能产生费用。"
-                    Text(hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    Text(hint).font(Design.body).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                     DisclosureGroup("查看本批将发送的脱敏片段"){
                         ScrollView {Text(s.preview).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}.frame(height:130)
                     }
-                    if s.reserve+s.used>s.limit { Text("本批需预留 "+String(s.reserve)+" Tokens，超出今日余额，已暂停。可调整上限或明天继续。").foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true) }
+                    if s.reserve+s.used>s.limit { Text("本批需预留 "+String(s.reserve)+" Tokens，超出今日余额，已暂停。可调整上限或明天继续。").foregroundStyle(amber).fixedSize(horizontal:false,vertical:true) }
                     Button("用大模型提炼本批"){confirm=true}.disabled(s.model.isEmpty || s.reserve+s.used>s.limit)
                         .alert("确认将本批片段发送给模型？",isPresented:$confirm){
                             Button("仅保留冷池",role:.cancel){}
@@ -736,14 +719,14 @@ private struct PersonalLibrary: View {
     }
     @ViewBuilder private func notes(_ s:PersonalState)->some View {
                 ForEach(s.notes.filter{!$0.approved}){n in
-                    Divider()
+                    hairline
                     Text(n.title).fontWeight(.medium)
                     Text(n.body).textSelection(.enabled)
-                    DisclosureGroup("核对原文"){Text(n.evidence).font(.callout).textSelection(.enabled)}
+                    DisclosureGroup("核对原文"){Text(n.evidence).font(Design.body).textSelection(.enabled)}
                     HStack {Button("确认入库"){run(["approve",n.id])};Button("丢弃"){run(["reject",n.id])}}
                 }
                 if s.notes.contains(where:{$0.approved}){
-                    Divider()
+                    hairline
                     TextField("搜索我的笔记",text:$filter)
                     ForEach(s.notes.filter{$0.approved && (filter.isEmpty || ($0.title+$0.body).localizedCaseInsensitiveContains(filter))}){n in
                         HStack {Text(n.title).fontWeight(.medium);Spacer();Button("移除"){run(["reject",n.id])}}
@@ -761,7 +744,7 @@ private struct MempoolSettings: View {
     let accent = mint
     private func setting(_ title:String, _ binding:Binding<Bool>)->some View {
         HStack {
-            Text(title).font(.system(size:13,weight:.medium))
+            Text(title).font(Design.body)
             Spacer()
             Toggle(title,isOn:binding).labelsHidden()
         }.frame(minHeight:26)
@@ -770,35 +753,35 @@ private struct MempoolSettings: View {
     let symbols = ["sparkles","circle.lefthalf.filled","moon.stars","tray.full","arrow.down.circle","gauge.with.dots.needle.33percent","puzzlepiece.extension"]
     var body: some View {
         HStack(spacing:0) {
-            VStack(alignment:.leading,spacing:6) {
-                Label("Mempool",systemImage:"brain.head.profile").font(.system(size:16,weight:.bold)).padding(.bottom,22).padding(.leading,8)
+            VStack(alignment:.leading,spacing:Design.xs) {
+                Label("Mempool",systemImage:"brain.head.profile").font(Design.title).padding(.bottom,Design.xl).padding(.leading,Design.s)
                 ForEach(items.indices,id:\.self) { i in
                     Button {page=i} label:{
-                        HStack(spacing:9) {
+                        HStack(spacing:Design.s) {
                             Image(systemName:symbols[i]).frame(width:18)
-                            Text(items[i]);Spacer();if i==4 && !model.release.isEmpty { Circle().fill(Color.red).frame(width:7,height:7) }
-                        }.padding(10).background(page==i ? accent.opacity(0.13) : .clear,in:RoundedRectangle(cornerRadius:9))
+                            Text(items[i]);Spacer();if i==4 && !model.release.isEmpty { Circle().fill(mint).frame(width:Design.sm,height:Design.sm) }
+                        }.padding(Design.s).background(page==i ? accent.opacity(Design.hover) : .clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
                     }.foregroundStyle(page==i ? accent : muted).buttonStyle(InteractivePillButtonStyle())
                 }
                 Spacer()
                 Button(action:model.quitApplication) {
                     Label("退出应用",systemImage:"power").frame(maxWidth:.infinity,alignment:.leading)
-                        .padding(9).contentShape(Rectangle())
+                        .padding(Design.s).contentShape(Rectangle())
                 }.buttonStyle(InteractivePillButtonStyle()).disabled(model.updating)
-                Label("自动保存",systemImage:"checkmark.circle").font(.caption).foregroundStyle(.secondary).padding(.leading,8)
-            }.padding(.horizontal,12).padding(.vertical,24).frame(width:180).background(hudContrast.opacity(0.035))
-            Divider()
-            VStack(alignment:.leading,spacing:16) {
-                Text(items[page]).font(.system(size:23,weight:.bold)).id(page)
+                Label("自动保存",systemImage:"checkmark.circle").font(Design.caption).foregroundStyle(.secondary).padding(.leading,Design.s)
+            }.padding(.horizontal,Design.m).padding(.vertical,Design.xl).frame(width:180).background(Design.raised)
+            Rectangle().fill(rule).frame(width:Design.hair)
+            VStack(alignment:.leading,spacing:Design.l) {
+                Text(items[page]).font(Design.title).id(page)
                 if page==0 {welcome} else if page==6 {pluginGuide} else if page==1 {appearance} else if page==2 {schedule} else if page==5 {quotaSettings} else if page==3 {preferences} else {
                     group {
-                        Text("Mempool Community  ·  v"+model.version).font(.headline)
+                        Text("Mempool Community  ·  v"+model.version).font(Design.emphasis)
                         setting("启动时检查更新",$model.autoCheck)
                         hint("仅查询 GitHub 公开版本。点击更新后才下载源码并在本机编译。记忆、授权和设置保留。")
-                        Divider()
+                        hairline
                         HStack {
                             if model.updating { ProgressView().controlSize(.small) }
-                            Text(model.updateStatus).font(.callout)
+                            Text(model.updateStatus).font(Design.body)
                             Spacer()
                             Button("检查更新"){model.checkUpdate()}.disabled(model.updating)
                         }
@@ -808,20 +791,20 @@ private struct MempoolSettings: View {
                     }
                 }
                 Spacer(minLength:0)
-            }.padding(28).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            }.padding(Design.xl).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         }.frame(width:740,height:584).background(surface)
         .preferredColorScheme(model.scheme).foregroundStyle(textColor).tint(accent).toggleStyle(.switch).controlSize(.regular).buttonStyle(ControlButton())
     }
     func group<Content:View>(@ViewBuilder _ content:()->Content)->some View {
-        VStack(alignment:.leading,spacing:13){content()}.padding(16).frame(maxWidth:.infinity,alignment:.leading)
-            .background(hudContrast.opacity(0.048),in:RoundedRectangle(cornerRadius:14))
-            .overlay(RoundedRectangle(cornerRadius:14).stroke(hudContrast.opacity(0.07)))
+        VStack(alignment:.leading,spacing:Design.m){content()}.padding(Design.l).frame(maxWidth:.infinity,alignment:.leading)
+            .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+            .overlay(RoundedRectangle(cornerRadius:Design.lg,style:.continuous).stroke(Design.raised))
     }
-    func hint(_ s:String)->some View {Text(s).font(.system(size:12)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).lineSpacing(3)}
+    func hint(_ s:String)->some View {Text(s).font(Design.body).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).lineSpacing(Design.xs)}
     func step(_ icon:String,_ title:String,_ info:String)->some View {
-        HStack(alignment:.top,spacing:14) {
-            Image(systemName:icon).font(.system(size:17)).foregroundStyle(accent).frame(width:34,height:34).background(accent.opacity(0.1),in:RoundedRectangle(cornerRadius:10))
-            VStack(alignment:.leading,spacing:5){Text(title).fontWeight(.semibold);hint(info)}
+        HStack(alignment:.top,spacing:Design.m) {
+            Image(systemName:icon).font(Design.symbol).foregroundStyle(accent).frame(width:34,height:34).background(accent.opacity(Design.hover),in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+            VStack(alignment:.leading,spacing:Design.xs){Text(title).fontWeight(.semibold);hint(info)}
         }
     }
     struct Shelf:Decodable {
@@ -869,19 +852,19 @@ private struct MempoolSettings: View {
     var skillPicker:some View {
         group {
             HStack {
-                Label("团队 Skill",systemImage:"puzzlepiece.extension").font(.headline)
+                Label("团队 Skill",systemImage:"puzzlepiece.extension").font(Design.emphasis)
                 Spacer()
                 if loadingTools {ProgressView().controlSize(.small)}
             }
             hint("打开即安装到 Codex 和 Claude Code，新会话生效。关闭仅移除胶囊创建的链接。")
             if !shelfHint.isEmpty {hint(shelfHint)}
             ForEach(tools.filter { $0.state != "external" } + tools.filter { $0.state == "external" },id:\.name){ item in
-                Divider()
-                HStack(alignment:.top,spacing:12){
-                    VStack(alignment:.leading,spacing:5){
+                hairline
+                HStack(alignment:.top,spacing:Design.m){
+                    VStack(alignment:.leading,spacing:Design.xs){
                         Text(item.name).fontWeight(.medium)
                         hint(item.detail)
-                        if let source=item.source { Text(source).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true) }
+                        if let source=item.source { Text(source).font(Design.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true) }
                         if item.name == "gitlab" || item.name == "paas" {
                             TeamAccessButton(name: item.name)
                         } else if let clusters = item.archery, let test = clusters["test"], let prod = clusters["prod"] {
@@ -892,24 +875,24 @@ private struct MempoolSettings: View {
                         }
                     }
                     Spacer()
-                    if item.state=="external" {Label("已有安装",systemImage:"checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)}
+                    if item.state=="external" {Label("已有安装",systemImage:"checkmark.circle.fill").font(Design.caption).foregroundStyle(.secondary)}
                     else {
                         Toggle(item.name,isOn:Binding(get:{item.state=="on"},set:{shelf($0 ? "on":"off",item.name)})).labelsHidden().toggleStyle(.switch).controlSize(.regular)
                     }
                 }
             }
-            Divider()
+            hairline
             DisclosureGroup("高级 · 添加其他 Skill") {
                 HStack {
                     Button("选文件夹"){addShelf(false)}
                     Button("添加仓库"){addShelf(true)}
-                }.padding(.top,6)
+                }.padding(.top,Design.xs)
             }
         }.disabled(loadingTools).onAppear {shelf("list")}
     }
     var welcome:some View {
         ScrollView {
-            VStack(alignment:.leading,spacing:14) {
+            VStack(alignment:.leading,spacing:Design.m) {
                 group {PersonalLibrary(model:model)}
                 hint("本地记忆开箱可用。共享和团队工具都可以跳过，稍后在这里调整。")
                 skillPicker
@@ -927,17 +910,17 @@ private struct MempoolSettings: View {
                     step("folder","项目目录 · 可选","自动整理只处理这些项目已导入的归档，保存前可以审核。")
                     folderPicker
                 }
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,6)
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,Design.xs)
         }
     }
     var pluginGuide: some View {
         ScrollView {
-            VStack(alignment:.leading,spacing:14) {
+            VStack(alignment:.leading,spacing:Design.m) {
                 skillPicker
                 step("internaldrive","内置 · 无需另装","会话导入、项目笔记和 BM25 本地搜索可直接使用，无需模型密钥或搜索服务。")
                 let env = ProcessInfo.processInfo.environment
                 group {
-                    Text("本次启动的功能开关").font(.headline)
+                    Text("本次启动的功能开关").font(Design.emphasis)
                     feature("协作","collaboration",env["MEMPOOL_COLLAB"] != "0","双方确认后才能共享。跨 AI 提问还需连接 MCP。")
                     feature("Muse 用量","muse",env["MEMPOOL_MUSE"] == "1","使用已安装并登录的 Muse CLI。")
                     feature("扩展检索","search",env["MEMPOOL_LOCAL_SEARCH_ONLY"] != "1","按需配置 FTS5、MiniSearch、Xerj 或 SAG2。")
@@ -953,14 +936,14 @@ private struct MempoolSettings: View {
                     hint("开启仅代表允许使用。工具安装、登录和服务连通需单独确认。")
                 }
                 step("person.2","团队工具 · 单独安装","社区版不含公司交付流程。工单、MR、流水线、日志和数据库 Skill 由团队经内部渠道分发。")
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,6)
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,Design.xs)
         }
     }
     func feature(_ title:String,_ key:String,_ enabled:Bool,_ detail:String)->some View {
-        VStack(alignment:.leading,spacing:3) {
+        VStack(alignment:.leading,spacing:Design.xs) {
             HStack {
                 Text(title).fontWeight(.medium)
-                Text(key).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text(key).font(Design.caption).fixedSize().foregroundStyle(.secondary)
                 Spacer()
                 Text(enabled ? "开启":"关闭").foregroundStyle(enabled ? accent:muted)
             }
@@ -981,36 +964,36 @@ private struct MempoolSettings: View {
         }
     }
     private func quotaChoice(_ id:String)->some View {
-        HStack(spacing:12) {
-            ProviderMark(id:id,size:20,colorLogo:true).frame(width:24)
-            Text(model.name(id)).font(.system(size:13,weight:.medium)).lineLimit(1)
+        HStack(spacing:Design.m) {
+            ProviderMark(id:id,size:Design.icon,colorLogo:true).frame(width:24)
+            Text(model.name(id)).font(Design.body).lineLimit(1)
             Spacer()
-            Text(model.displayStatus(id)).font(.system(size:11)).foregroundStyle(.secondary).lineLimit(1)
+            Text(model.displayStatus(id)).font(Design.caption).foregroundStyle(.secondary).lineLimit(1)
             Toggle(model.name(id),isOn:Binding(get:{model.isShown(id)},set:{ model.setShown(id,$0) })).labelsHidden()
         }.frame(height:34)
     }
     private func choiceList(_ title:String,_ ids:[String])->some View {
-        VStack(alignment:.leading,spacing:6) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            VStack(spacing:4) {
+        VStack(alignment:.leading,spacing:Design.xs) {
+            Text(title).font(Design.caption).foregroundStyle(.secondary)
+            VStack(spacing:Design.xs) {
                 ForEach(ids,id:\.self) { id in quotaChoice(id) }
-            }.padding(10).background(hudContrast.opacity(0.045),in:RoundedRectangle(cornerRadius:12))
+            }.padding(Design.s).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
         }
     }
     private var quotaSettings:some View {
-        VStack(alignment:.leading,spacing:12) {
+        VStack(alignment:.leading,spacing:Design.m) {
             HStack {
-                Text("本机识别 "+String(model.foundIDs.count)+" 个 · 显示 "+String(model.shownCount)+" 项").font(.headline)
+                Text("本机识别 "+String(model.foundIDs.count)+" 个 · 显示 "+String(model.shownCount)+" 项").font(Design.emphasis)
                 Spacer()
                 Button(model.loading ? "扫描中…" : "重新扫描"){model.refresh();model.refreshMeter(force:true);model.checkMuse(force:true)}.disabled(model.loading)
             }
             hint("包含桌面应用、命令行工具和本地数据目录。开关只控制用量页，不会授权或导入对话。")
             ScrollView {
-                VStack(alignment:.leading,spacing:14) {
+                VStack(alignment:.leading,spacing:Design.m) {
                     choiceList("额度与余额",model.quotaChoices)
                     if !model.otherIDs.isEmpty { choiceList("工具状态 · 暂无额度接口",model.otherIDs) }
                     if !model.missingIDs.isEmpty {choiceList("其他可选服务",model.missingIDs)}
-                }.padding(.trailing,8)
+                }.padding(.trailing,Design.s)
             }
             hint("点击服务名称可交换位置。Antigravity 使用 agy 登录账号的额度，Grok Bot 周用量请点卡片手填。")
         }.onAppear {model.checkMuse()}
@@ -1018,7 +1001,7 @@ private struct MempoolSettings: View {
 
     var appearance:some View {
         Group {
-            HStack(spacing:12) {
+            HStack(spacing:Design.m) {
                 ThemeTile(key:"system",title:"跟随系统",model:model)
                 ThemeTile(key:"light",title:"浅色",model:model)
                 ThemeTile(key:"dark",title:"深色",model:model)
@@ -1034,7 +1017,7 @@ private struct MempoolSettings: View {
             group {
                 setting("固定在屏幕顶部中央",$model.dockTop)
                 setting("自由悬浮时竖排",$model.vertical).disabled(model.dockTop)
-                Divider()
+                hairline
                 HStack {
                     hint("拖到屏幕边缘自动吸附。")
                     Spacer()
@@ -1048,8 +1031,8 @@ private struct MempoolSettings: View {
             hint("仅在胶囊运行时生效。全程本地摘录，不调用模型，不自动批准。")
             group {
                 folderPicker
-                if !FileManager.default.fileExists(atPath:clock.folder) {Text("请先选择有效的项目目录").foregroundStyle(.orange)}
-                Divider()
+                if !FileManager.default.fileExists(atPath:clock.folder) {Text("请先选择有效的项目目录").foregroundStyle(amber)}
+                hairline
                 HStack {setting("每晚整理",$clock.night);Spacer(minLength:24)
                     Picker("时间",selection:$clock.hour){ForEach(0..<24,id:\.self){Text(String(format:"%02d:00",$0))}}.labelsHidden().frame(width:106)}
                 HStack {setting("电脑空闲时整理",$clock.idle);Spacer(minLength:24)
@@ -1168,7 +1151,16 @@ private struct MigrationDelivery: Decodable {
     let title: String
     let file, resume, reference, instruction, coverage, archivePath: String?
 }
+private let engineNames = ["auto":"自动混合","basic":"关键词","local-bm25":"BM25","fts5":"FTS5","minisearch":"MiniSearch","xerj":"Xerj","sag2":"SAG2","hybrid":"BM25 + SAG2","sag2-jev":"SAG2 + Zev"]
+private let localEngines = ["local-bm25","xerj","sag2","fts5","minisearch"]
 private struct PeerQuery:Decodable,Identifiable {
+    let engine,reason,outcome:String?
+    let used:[String]?
+    let ms:Int?
+    var summary:String {
+        let names = (used ?? []).compactMap { engineNames[$0] }.joined(separator:" + ")
+        return [names,ms.map { String($0)+" ms" } ?? "",reason ?? ""].filter { !$0.isEmpty }.joined(separator:" · ")
+    }
     let id,query:String
     let at:Double
     let hits:[String]
@@ -1176,16 +1168,12 @@ private struct PeerQuery:Decodable,Identifiable {
 private struct ChoiceChip: ViewModifier {
     func body(content: Content) -> some View {
         content.menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
-            .padding(.horizontal,10).frame(height:30)
-            .background(Color.primary.opacity(0.06),in:Capsule())
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07),lineWidth:0.5))
+            .padding(.horizontal,Design.s).frame(height:30)
+            .background(Design.raised,in:Capsule(style:.continuous))
+            .overlay(Capsule(style:.continuous).strokeBorder(Design.raised,lineWidth:0.5))
     }
 }
 
-private struct FileOffer:Decodable {
-    let nonce,name:String
-    let bytes:Int64
-}
 private struct FileDrop:View {
     @ObservedObject var model:PanelModel
     let peers:[Colleague]
@@ -1194,13 +1182,13 @@ private struct FileDrop:View {
     private var target:Colleague? { peers.first { $0.id == selected } }
     private func send(_ url:URL) {
         guard let row=target,url.isFileURL,!model.sendingFile else { return }
-        model.confirming=true; defer {model.confirming=false}
+        model.beginShareDialog(); defer {model.endShareDialog()}
         let dialog=NSAlert()
         dialog.messageText="发送给「"+row.label+"」？"
         dialog.informativeText=url.lastPathComponent+"\n文件会原样发送，不做脱敏。Skill 会打包为 ZIP。请确认不含密钥或不应共享的内容。"
         dialog.addButton(withTitle:"确认发送");dialog.addButton(withTitle:"取消")
         guard dialog.runModal() == .alertFirstButtonReturn else {return}
-        model.sendingFile=true;model.fileState="等待 "+row.label+" 接收 · 90 秒内有效"
+        model.sendingFile=true;model.fileState="正在发送给 "+row.label+"…"
         Mem.run(["colleague","send-file",row.id],input:url.path) { response in
             model.sendingFile=false
             let code=(try? response.get()).map{String(decoding:$0,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)}
@@ -1213,7 +1201,7 @@ private struct FileDrop:View {
         }
     }
     var body:some View {
-        VStack(alignment:.leading,spacing:12) {
+        VStack(alignment:.leading,spacing:Design.m) {
             HStack {
                 Label("发给",systemImage:"paperplane").fontWeight(.medium)
                 Spacer()
@@ -1223,19 +1211,18 @@ private struct FileDrop:View {
                 .modifier(ChoiceChip()).disabled(model.sendingFile)
             }
             Button {
-                model.confirming=true;defer{model.confirming=false}
+                model.beginShareDialog(); defer {model.endShareDialog()}
                 let panel=NSOpenPanel()
                 panel.canChooseDirectories=true;panel.canChooseFiles=true
                 panel.prompt="选择"
                 if panel.runModal() == .OK,let url=panel.url {send(url)}
             } label:{
-                VStack(spacing:9) {
-                    Image(systemName:"square.and.arrow.up").font(.system(size:24))
-                    Text("拖入文件或 Skill 文件夹").fontWeight(.medium)
-                    Text("或点击选择 · 最大 16 MiB").font(.caption).foregroundStyle(.secondary)
-                }.frame(maxWidth:.infinity).padding(.vertical,26)
-                    .background(Color.primary.opacity(hovering ? 0.10:0.035),in:RoundedRectangle(cornerRadius:14))
-                    .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(Color.primary.opacity(hovering ? 0.5:0.2),style:StrokeStyle(lineWidth:1,dash:[5,4])))
+                VStack(spacing:Design.s) {
+                    Image(systemName:"tray.and.arrow.down").font(Design.symbol).foregroundStyle(mint)
+                    Text(hovering ? "松开以确认发送":"拖入或选择文件、Skill · 最大 16 MiB").font(Design.body)
+                }.frame(maxWidth:.infinity).padding(.vertical,Design.xl)
+                    .background(hovering ? hudContrast.opacity(Design.hover):Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                    .animation(Design.hoverMotion,value:hovering)
             }.buttonStyle(.plain).disabled(target == nil || model.sendingFile)
             .dropDestination(for:URL.self) { urls,_ in
                 guard urls.count==1,let url=urls.first,url.isFileURL,target != nil,!model.sendingFile else {model.fileState="请先选择同事，每次发送一项";return false}
@@ -1244,8 +1231,8 @@ private struct FileDrop:View {
             if !model.fileState.isEmpty {
                 HStack { if model.sendingFile {ProgressView().controlSize(.small)};Text(model.fileState) }
             }
-            Text("通过局域网直接传输。接收后保存在下载目录的 Mempool 文件夹，Skill 不会自动安装。").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }.padding(16).onAppear{if peers.count==1 {selected=peers[0].id}}
+            Text("双方绑定后自动收件。仅保存到下载目录，不会打开文件或安装 Skill。").font(Design.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }.padding(Design.l).onAppear{if peers.count==1 {selected=peers[0].id}}
     }
 }
 
@@ -1256,7 +1243,31 @@ private struct RemoteLookup: View {
     @State private var options = ["basic"]
     @State private var status = ""
     @State private var revision=0
-    private let names = ["basic":"关键词","local-bm25":"BM25","fts5":"全文检索 FTS5","minisearch":"MiniSearch","xerj":"Xerj","sag2":"SAG2","hybrid":"混合 · BM25 + SAG2","sag2-jev":"SAG2 + Zev"]
+    private var parts:[String] { engine.components(separatedBy:",") }
+    private func choose(_ key:String) {
+        result=""
+        guard options.contains("auto"),key != "auto",key != "basic" else { engine=key;return }
+        var keys=parts.filter { $0 != "auto" && $0 != "basic" }
+        if keys.contains(key) { keys.removeAll { $0==key } }
+        else {
+            if key=="sag2-jev" { keys.removeAll { $0=="sag2" } }
+            if key=="sag2" { keys.removeAll { $0=="sag2-jev" } }
+            keys.append(key)
+        }
+        engine=keys.isEmpty ? "auto":keys.joined(separator:",")
+    }
+    private var enginePicker:some View {
+        Menu {
+            ForEach(options,id:\.self) { key in
+                Button { choose(key) } label: {
+                    if parts.contains(key) { Label(engineNames[key] ?? key,systemImage:"checkmark") }
+                    else { Text(engineNames[key] ?? key) }
+                }
+            }
+        } label: {
+            Label(parts.count>1 ? "混合 · "+String(parts.count)+" 路":engineNames[engine] ?? "关键词",systemImage:"slider.horizontal.3")
+        }.modifier(ChoiceChip()).disabled(pending)
+    }
     private func loadOptions() {
         guard let id = target?.id else { return }
         revision += 1
@@ -1265,7 +1276,8 @@ private struct RemoteLookup: View {
         Mem.load(["colleague","engines",id],as:[String].self) { response in
             guard selected == id && revision==ticket else { return }
             if let list = try? response.get(), list.contains("basic") {
-                options = list.filter { names[$0] != nil }
+                options = list.filter { engineNames[$0] != nil && (!list.contains("auto") || $0 != "hybrid") }
+                if options.contains("auto") { engine="auto" }
                 status = "已连接"
             } else { status = "仅关键词可试" }
         }
@@ -1294,7 +1306,7 @@ private struct RemoteLookup: View {
         }
     }
     var body: some View {
-        VStack(alignment:.leading,spacing:10) {
+        VStack(alignment:.leading,spacing:Design.s) {
             HStack {
                 Label("在对方电脑查",systemImage:"magnifyingglass").fontWeight(.semibold)
                 Spacer()
@@ -1306,40 +1318,65 @@ private struct RemoteLookup: View {
                 .modifier(ChoiceChip()).disabled(pending)
             }
             HStack {
-                Menu {
-                    ForEach(options,id:\.self) { key in Button(names[key] ?? key) { engine = key; result = "" } }
-                } label:{ Label(names[engine] ?? "关键词",systemImage:"slider.horizontal.3") }
-                .modifier(ChoiceChip()).disabled(pending)
+                enginePicker
                 Spacer()
-                if status=="已连接" { Circle().fill(Color(red:0.1,green:0.7,blue:0.51)).frame(width:6,height:6) }
-                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                if status=="已连接" { Circle().fill(mint).frame(width:6,height:6) }
+                Text(status).font(Design.caption).foregroundStyle(.secondary).lineLimit(2)
                 Button(action:loadOptions) { Image(systemName:"arrow.clockwise") }.disabled(pending || target == nil).help("刷新对方检索方式")
             }.onChange(of:selected) { _,_ in loadOptions() }
-            if engine == "sag2-jev" {
-                Text("需对方许可。问题和授权片段可能交由云端评分。").font(.caption).foregroundStyle(.secondary)
+            if parts.count>1 {
+                Text(parts.compactMap { engineNames[$0] }.joined(separator:" + ")).font(Design.caption).foregroundStyle(.secondary)
+            }
+            if parts.contains("sag2-jev") {
+                Text("需对方许可。问题和授权片段可能交由云端评分。").font(Design.caption).foregroundStyle(.secondary)
             }
             HStack {
-                TextField("搜索对方分享的内容",text:$query).textFieldStyle(.plain).padding(9)
-                    .background(Color.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:9)).focused(focus).onSubmit(submit)
+                TextField("搜索对方分享的内容",text:$query).textFieldStyle(.plain).padding(Design.s)
+                    .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous)).focused(focus).onSubmit(submit)
                     .disabled(pending).onChange(of:query) { _,_ in result = "" }
                 if pending { ProgressView().controlSize(.small) }
                 else {
                     Button("查询",action:submit).buttonStyle(InteractivePillButtonStyle(prominent:true)).disabled(!valid)
                 }
             }
-            Text(query.utf16.count > 512 ? "关键词过长，最多 512 字" : "只发送输入的关键词，仅查对方授权内容。无需检索插件。")
-                .font(.caption).foregroundStyle(.secondary)
+            Text(query.utf16.count > 512 ? "关键词过长，最多 512 字" : "对方只记录匹配关键词和检索结果标题等信息。")
+                .font(Design.caption).foregroundStyle(.secondary)
             if !result.isEmpty && target != nil {
-                Divider().opacity(0.5)
+                hairline
                 HStack {
-                    Text("检索结果").font(.caption).foregroundStyle(.secondary)
+                    Text("检索结果").font(Design.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button {NSPasteboard.general.clearContents();NSPasteboard.general.setString(result,forType:.string)}
                         label:{Label("复制",systemImage:"doc.on.doc")}.buttonStyle(InteractivePillButtonStyle())
                 }
-                Text(verbatim:result).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                Text(verbatim:result).lineSpacing(Design.xs).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
             }
-        }.padding(16).onAppear { if peers.count == 1 { selected = peers[0].id } }
+        }.padding(Design.l).onAppear { if peers.count == 1 { selected = peers[0].id } }
+    }
+}
+
+// NSSwitch loses its tint when the floating panel resigns key to an alert.
+private struct ShareSwitchStyle: ToggleStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(spacing:Design.s) {
+                configuration.label
+                Capsule(style:.continuous)
+                    .fill(configuration.isOn ? mint : muted)
+                    .frame(width:32,height:Design.icon)
+                    .overlay(alignment:configuration.isOn ? .trailing:.leading) {
+                        Circle().fill(surface).frame(width:Design.ring,height:Design.ring).frame(width:Design.icon)
+                    }
+                    .animation(reduceMotion ? nil : Design.hoverMotion,value:configuration.isOn)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? Design.visible : Design.disabled)
+        .accessibilityRepresentation {
+            Toggle(isOn:configuration.$isOn) { configuration.label }.toggleStyle(.switch)
+        }
     }
 }
 
@@ -1353,7 +1390,9 @@ private struct Colleague:Decodable,Identifiable {
     var allNotes:Bool?
     var layers:[String]?
     let canAsk:Bool?
-    let peerZev:Bool?
+    var peerZev:Bool?
+    var engines:[String]?
+    var enabledEngines:[String] { engines ?? localEngines }
     let canSend:Bool?
     let history:[PeerQuery]?
     let id,label,side:String
@@ -1439,7 +1478,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.2" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.3" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     private func showRelease(_ tag:String, cached:Bool=false) {
         let newer=String(tag.dropFirst()).compare(version,options:.numeric) == .orderedDescending
@@ -1633,12 +1672,6 @@ private final class PanelModel: ObservableObject {
     @Published var colleagues:[Colleague] = []
     @Published var sendingFile=false
     @Published var fileState=""
-    @Published var incoming:[String:FileOffer]=[:]
-    func decide(_ id:String,_ accept:Bool){
-        guard let offer=incoming.removeValue(forKey:id), let pipe=listeners[id]?.standardInput as? Pipe else {return}
-        try? pipe.fileHandleForWriting.write(contentsOf:Data((offer.nonce+(accept ? " yes\n":" no\n")).utf8))
-        fileState=accept ? "正在接收…":"已拒收"
-    }
     @Published var serving:Set<String> = []
     @Published var lastingPair = false
     private var listeners:[String:Process] = [:]
@@ -1677,16 +1710,9 @@ private final class PanelModel: ObservableObject {
             do {
                 for try await line in PeerLines.stream(out) where listeners[id]===p {
                     if line=="READY" { serving.insert(id); connectionIssue[id]=nil }
-                    if line.hasPrefix("FILE "),let offer=try? JSONDecoder().decode(FileOffer.self,from:Data(line.dropFirst(5).utf8)){
-                        incoming[id]=offer
-                        notice("收到文件请求，请在协作页确认")
-                        DispatchQueue.main.asyncAfter(deadline:.now()+90){[weak self] in
-                            if self?.incoming[id]?.nonce==offer.nonce { self?.incoming[id]=nil }
-                        }
-                    }
                     if line=="FILE_FAILED" {fileState="未收到完整文件，请稍后重试";notice(fileState,success:false)}
                     if line.hasPrefix("RECEIVED ") {
-                        fileState="已存入下载目录 · Mempool"
+                        fileState="已自动保存到下载目录 · Mempool"
                         notice(fileState)
                     }
                     if line.hasPrefix("OFFLINE ") {
@@ -1696,7 +1722,6 @@ private final class PanelModel: ObservableObject {
                 }
             } catch {}
             guard listeners[id]===p else { return }
-            incoming[id]=nil
             serving.remove(id)
             if connectionIssue[id] == nil { connectionIssue[id]="连接已中断" }
             try? await Task.sleep(nanoseconds: 10_000_000_000)
@@ -1705,8 +1730,22 @@ private final class PanelModel: ObservableObject {
             refreshColleagues()
         }
     }
+    // An NSAlert moves the pointer outside the HUD. Ignore that exit until the
+    // pointer comes back, with a bounded grace period if the user moves away.
+    private var shareDialogOpen = false
+    private var returnUntil: TimeInterval = 0
+    func beginShareDialog() { shareDialogOpen = true }
+    func endShareDialog() {
+        shareDialogOpen = false
+        returnUntil = ProcessInfo.processInfo.systemUptime + 8
+    }
+    func resumeHover() { returnUntil = 0 }
+    var holdingShare: Bool {
+        shareDialogOpen || !savingShare.isEmpty ||
+            (tab == .collaboration && ProcessInfo.processInfo.systemUptime < returnUntil)
+    }
     func editSharing(_ row:Colleague) {
-        confirming=true;defer{confirming=false}
+        beginShareDialog(); defer { endShareDialog() }
         let alert=NSAlert()
         alert.messageText="我分享给「"+row.label+"」的记忆"
         alert.informativeText="双方各自授权。原来单选的笔记会保留，可用「全部收回」移除。勾选的范围含今后新增内容，直到撤销或绑定到期。冷池可能含个人对话和内部资料，对方可反复查询脱敏摘录，已读内容无法收回。请确认有权分享。"
@@ -1745,7 +1784,7 @@ private final class PanelModel: ObservableObject {
     @Published var savingShare = Set<String>()
     func setFullShare(_ row:Colleague, enabled:Bool) {
         guard !row.expired, enabled != row.sharesEverything, !savingShare.contains(row.id) else { return }
-        confirming=true; defer { confirming=false }
+        beginShareDialog(); defer { endShareDialog() }
         let check=NSAlert()
         check.messageText = enabled ? "向「"+row.label+"」开放全部知识库？" : "收回「"+row.label+"」的全部查询权限？"
         check.informativeText = enabled
@@ -1757,47 +1796,75 @@ private final class PanelModel: ObservableObject {
         guard check.runModal() == .alertFirstButtonReturn else {return}
         saveSharing(row,enabled ? "scope-layers":"scope-none",enabled ? Colleague.shareOptions.map{$0.0}:[])
     }
-    private func saveSharing(_ row:Colleague,_ action:String,_ picks:[String]) {
-        guard savingShare.insert(row.id).inserted else {return}
-        let scope=picks.filter{$0 != "project"}
-        Mem.run(["colleague",action,row.id]+picks.flatMap{["--card",$0]}) { [weak self] result in
-            guard let self else {return}
-            self.savingShare.remove(row.id)
-            switch result {
-            case .failure:self.notice("未保存，请检查绑定是否过期",success:false)
-            case .success:
-                if let i=self.colleagues.firstIndex(where:{$0.id==row.id}) {
-                    self.colleagues[i].allNotes=picks.contains("project")
-                    self.colleagues[i].layers=scope
-                    if action=="scope-none" { self.colleagues[i].notes=[] }
-                }
-                self.notice(action=="scope-none" ? "已收回全部分享":"已更新我分享的范围")
+    private func persistShare(_ row:Colleague, args:[String], success:String, update:@escaping (inout Colleague)->Void) {
+        guard !row.expired, savingShare.insert(row.id).inserted else { return }
+        Mem.run(["colleague",args[0],row.id]+args.dropFirst()) { [weak self] result in
+            guard let self else { return }
+            if case .success=result, let index=self.colleagues.firstIndex(where:{$0.id==row.id}) {
+                update(&self.colleagues[index])
+                self.notice(success)
+            } else {
+                self.notice("未保存，请检查绑定并重试",success:false)
             }
+            self.savingShare.remove(row.id)
             self.refreshColleagues()
         }
     }
+    private func saveSharing(_ row:Colleague,_ action:String,_ picks:[String]) {
+        persistShare(row,args:[action]+picks.flatMap{["--card",$0]},success:action=="scope-none" ? "已收回全部分享":"已更新我分享的范围") { current in
+            current.allNotes=picks.contains("project")
+            current.layers=picks.filter{$0 != "project"}
+            if action=="scope-none" { current.notes=[]; current.peerZev=false }
+        }
+    }
+    func engineAccess(_ row:Colleague,key:String,enabled:Bool) {
+        var keys=row.enabledEngines.filter { $0 != key }
+        if enabled { keys.append(key) }
+        persistShare(row,args:["engines-set","--engine="+keys.joined(separator:",")],success:"已更新检索权限") { current in
+            current.engines=keys
+            if !keys.contains("sag2") { current.peerZev=false }
+        }
+    }
+    func addCase(_ row:Colleague,_ item:PeerQuery) {
+        beginShareDialog(); defer { endShareDialog() }
+        let alert=NSAlert()
+        alert.messageText="收为本地评测题"
+        alert.informativeText="请补全脱敏问题和独立核实的预期答案。命中不等于答对。解除绑定时一并清除。"
+        let q=NSTextField(string:item.query=="关键词查询" ? "":item.query)
+        let expected=NSTextField(string:"")
+        q.placeholderString="脱敏问题";expected.placeholderString="预期证据或应答未知"
+        let fields=NSStackView(views:[q,expected])
+        fields.orientation = .vertical
+        fields.alignment = .width
+        fields.frame=NSRect(x:0,y:0,width:320,height:64)
+        alert.accessoryView=fields
+        alert.window.initialFirstResponder=q
+        alert.addButton(withTitle:"加入题库");alert.addButton(withTitle:"取消")
+        guard alert.runModal() == .alertFirstButtonReturn else {return}
+        let payload=["id":item.id,"question":q.stringValue,"expected":expected.stringValue]
+        guard let data=try? JSONEncoder().encode(payload) else { return }
+        Mem.run(["colleague","eval",row.id],input:String(decoding:data,as:UTF8.self)) { result in
+            if case .success=result {self.notice("已加入本地评测题库")}
+            else {self.notice("未收录，请检查是否重复或内容为空",success:false)}
+        }
+    }
     func peerScoring(_ row: Colleague, enabled: Bool) {
-        guard !row.expired, savingShare.insert(row.id).inserted else { return }
+        guard !row.expired, !savingShare.contains(row.id) else { return }
         if enabled {
-            confirming=true;defer{confirming=false}
+            beginShareDialog(); defer { endShareDialog() }
             let dialog = NSAlert()
             dialog.messageText = "允许「"+row.label+"」使用你的 Zev 评分服务？"
             dialog.informativeText = "仅处理你已分享的内容。使用云端时，脱敏问题和候选片段会发至评分服务，可能产生费用。可随时关闭。"
             dialog.addButton(withTitle:"允许")
             dialog.addButton(withTitle:"取消")
-            guard dialog.runModal() == .alertFirstButtonReturn else { savingShare.remove(row.id); return }
+            guard dialog.runModal() == .alertFirstButtonReturn else { return }
         }
-        Mem.run(["colleague",enabled ? "zev-on":"zev-off",row.id]) { [weak self] result in
-            guard let self else { return }
-            self.savingShare.remove(row.id)
-            if case .failure = result { self.notice("保存失败，请检查绑定",success:false) }
-            self.refreshColleagues()
-        }
+        persistShare(row,args:[enabled ? "zev-on":"zev-off"],success:enabled ? "已允许 Zev 评分":"已关闭 Zev 评分") { $0.peerZev=enabled }
     }
     func backendLookup(_ row:Colleague) {
         let disable=row.backendDefault == true
         if !disable {
-            confirming=true; defer {confirming=false}
+            beginShareDialog(); defer { endShareDialog() }
             let alert=NSAlert()
             alert.messageText="后端问题优先查「"+row.label+"」分享的笔记？"
             alert.informativeText="仅在支持 MCP 的 AI 识别出后端知识问题时使用。自动检索只发送对方已有的笔记标题，不转发会话或执行查库。将替换之前的默认同事。"
@@ -1810,7 +1877,7 @@ private final class PanelModel: ObservableObject {
         }
     }
     func removeColleague(_ row:Colleague) {
-        confirming=true; defer {confirming=false}
+        beginShareDialog(); defer { endShareDialog() }
         let alert=NSAlert()
         alert.messageText="解除与 "+row.label+" 的这份绑定？"
         alert.informativeText="后续查询将停止。已交付的摘录无法收回，反方向的授权需另行解除。"
@@ -2060,7 +2127,7 @@ private final class PanelModel: ObservableObject {
         for window in NSApp.windows where window is HUDPanel {window.appearance=NSApp.appearance}
     }
     var finishLayout: (() -> Void)?
-    var finishSize: CGSize { CGSize(width:580,height:otherFinishes>0 ? 112 : 86) }
+    var finishSize: CGSize { compactHUDSize }
     private var finishWork: DispatchWorkItem?
     private var notified = Set<String>()
     private func applyMeter(_ value: Meter) {
@@ -2302,65 +2369,23 @@ private struct TurnReceipt: View {
     @ObservedObject var model:PanelModel
     let turn:CompactMeter.Turn
     let expand:()->Void
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var ready = false
-    var elapsed:String {
-        let s=max(1,Int((turn.at-turn.start)/1000))
-        return s<60 ? "\(s) 秒" : "\(s/60) 分 \(s%60) 秒"
-    }
-    func reveal<V:View>(_ v:V,_ i:Int)->some View {
-        v.offset(y:ready || reduced ? 0 : -5).opacity(ready || reduced ? 1 : 0)
-            .animation(reduced ? nil : .easeOut(duration:0.16).delay(0.055+Double(i)*0.035),value:ready)
-    }
-    var divider:some View { Rectangle().fill(rule).frame(width:1,height:28) }
     var body:some View {
         Button {
             if turn.canOpen {model.clearFinish();model.openTurn(turn)}
             else {model.tab = .usage;expand()}
         } label:{
-            VStack(spacing:4) {
-                reveal(HStack(spacing:7) {
-                    ProviderMark(id:turn.client,size:19)
-                    Text(model.name(turn.client)).foregroundStyle(muted)
-                    Text("·").foregroundStyle(muted)
-                    Text(verbatim:turn.title ?? "本轮完成").fontWeight(.semibold).truncationMode(.tail)
-                    if turn.canOpen { Image(systemName:"arrow.up.right").font(.system(size:10,weight:.semibold)).foregroundStyle(muted) }
-                }.font(.system(size:13.5,weight:.medium)).frame(height:32).padding(.horizontal,30),0)
-                HStack(spacing:0) {
-                    reveal(HStack(spacing:7) {
-                        Image(systemName:"checkmark.circle.fill").font(.system(size:18)).scaleEffect(ready || reduced ? 1 : 0.65)
-                        Text("已完成").font(.system(size:16,weight:.semibold))
-                    }.foregroundStyle(mint).frame(maxWidth:.infinity),1)
-                    if let name=turn.model,!name.isEmpty {
-                        divider
-                        reveal(Text(name).font(.system(size:15,weight:.semibold)).foregroundStyle(pacerColor(turn.client)).minimumScaleFactor(0.72).padding(.horizontal,6).frame(maxWidth:.infinity),2)
-                    }
-                    if turn.output>0 && turn.at>turn.start {
-                        divider
-                        reveal(HStack(alignment:.firstTextBaseline,spacing:3) {
-                            Text(turn.speed.replacingOccurrences(of:" t/s",with:"")).font(.system(size:22,weight:.semibold))
-                            Text("t/s").foregroundStyle(muted)
-                        }.frame(maxWidth:.infinity),3)
-                    }
-                    divider
-                    reveal(Text(elapsed).font(.system(size:17,weight:.medium)).frame(maxWidth:.infinity),4)
-                }.frame(height:42).padding(.horizontal,12)
-                if model.otherFinishes>0 {
-                    Text("另有 \(model.otherFinishes) 项完成   ·   悬停查看全部").font(.system(size:12)).foregroundStyle(muted)
-                        .frame(maxWidth:.infinity).frame(height:24).overlay(alignment:.top){hairline}.padding(.horizontal,18)
-                }
-            }.lineLimit(1).monospacedDigit().foregroundStyle(textColor).frame(width:model.finishSize.width,height:model.finishSize.height,alignment:.top)
-                .background(LinearGradient(colors:[mint.opacity(ready ? 0.01 : 0.14),.clear],startPoint:.bottom,endPoint:.center))
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).help(turn.canOpen ? "打开原会话" : "打开任务列表")
-        .overlay(alignment:.topTrailing){
-            Button {model.clearFinish()} label:{Image(systemName:"xmark").font(.system(size:11,weight:.semibold)).frame(width:25,height:25)}
-                .buttonStyle(InteractivePillButtonStyle()).foregroundStyle(muted).padding(5).help("关闭提醒")
-        }.onAppear {withAnimation(reduced ? nil : .easeOut(duration:0.32)){ready=true}}
+            HStack(spacing:Design.s) {
+                Image(systemName:"checkmark").font(Design.symbol).foregroundStyle(mint)
+                Text(turn.output.formatted()).font(Design.emphasis)
+                Text("Token").font(Design.caption).foregroundStyle(muted)
+            }.frame(width:compactHUDSize.width,height:compactHUDSize.height).contentShape(Capsule(style:.continuous))
+        }.buttonStyle(InteractivePillButtonStyle()).help(turn.title ?? "查看本轮输出")
+        .accessibilityLabel("本轮完成，输出 "+String(turn.output)+" Token")
+        .accessibilityAction(named:"关闭提醒"){model.clearFinish()}
     }
 }
 
-private func adaptive(_ dark:Int,_ light:Int)->Color {
+func adaptive(_ dark:Int,_ light:Int)->Color {
     Color(nsColor:NSColor(name:nil) { appearance in
         let mode=dreamPrefs.string(forKey:"appearance") ?? "dark"
         let isDark = mode == "system" ? appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua : mode == "dark"
@@ -2368,16 +2393,6 @@ private func adaptive(_ dark:Int,_ light:Int)->Color {
         return NSColor(srgbRed:CGFloat((v>>16)&255)/255,green:CGFloat((v>>8)&255)/255,blue:CGFloat(v&255)/255,alpha:1)
     })
 }
-private let surface = adaptive(0x0c0d10,0xfafafa)
-private let hudContrast = adaptive(0xf6f7f9,0x15171a)
-private let mint = adaptive(0x76e2c6,0x006b58)
-private let islandBase = adaptive(0x121518,0xf3f5f6)
-private let amber = adaptive(0xffb965,0x985400)
-private let ink = adaptive(0x1c2024,0xffffff)
-private let textColor = hudContrast
-private let muted = adaptive(0xa5a7b0,0x5c616a)
-private let rule = hudContrast.opacity(0.11)
-private var hairline:some View {Rectangle().fill(rule).frame(height:0.5)}
 
 private struct ControlButton: ButtonStyle {
     var primary=false
@@ -2391,16 +2406,16 @@ private struct ControlButton: ButtonStyle {
         let primary,enabled,reduced:Bool
         @State private var hover=false
         var body:some View {
-            let shape=RoundedRectangle(cornerRadius:10,style:.continuous)
-            configuration.label.font(.system(size:13,weight:.medium))
-                .lineLimit(1).padding(.horizontal,14).frame(height:34)
+            let shape=RoundedRectangle(cornerRadius:Design.md,style:.continuous)
+            configuration.label.font(Design.body)
+                .lineLimit(1).padding(.horizontal,Design.m).frame(height:34)
                 .foregroundStyle(primary ? surface : textColor)
-                .background(primary ? hudContrast.opacity(hover ? 0.86 : 1) : hudContrast.opacity(hover ? 0.10 : 0.045),in:shape)
-                .overlay(shape.strokeBorder(primary ? .clear : rule,lineWidth:0.75))
-                .contentShape(shape).opacity(enabled ? 1 : 0.46)
-                .scaleEffect(configuration.isPressed && enabled && !reduced ? 0.96 : 1)
-                .animation(reduced ? nil : .easeOut(duration:0.12),value:configuration.isPressed)
-                .animation(reduced ? nil : .easeOut(duration:0.13),value:hover)
+                .background(primary ? mint : hudContrast.opacity(hover ? Design.hover : Design.card),in:shape)
+                .overlay(shape.strokeBorder(primary ? .clear : rule,lineWidth:Design.hair))
+                .contentShape(shape).opacity(enabled ? Design.visible : Design.disabled)
+                .scaleEffect(configuration.isPressed && enabled && !reduced ? Design.press : 1)
+                .animation(reduced ? nil : Design.hoverMotion,value:configuration.isPressed)
+                .animation(reduced ? nil : Design.hoverMotion,value:hover)
                 .onHover {hover=$0 && enabled}
         }
     }
@@ -2414,27 +2429,27 @@ private struct ThemeTile:View {
         let fill:Color=key=="dark" ? Color(white:0.10) : Color(white:0.98)
         let line:Color=key=="dark" ? .white : .black
         Button {model.theme=key} label:{
-            VStack(alignment:.leading,spacing:7) {
-                HStack(spacing:6) {
+            VStack(alignment:.leading,spacing:Design.s) {
+                HStack(spacing:Design.xs) {
                     Circle().fill(key=="dark" ? Color.mint : Color.teal).frame(width:7,height:7)
-                    Capsule().fill(line.opacity(0.68)).frame(width:29,height:4)
+                    Capsule(style:.continuous).fill(line.opacity(Design.disabled)).frame(width:29,height:4)
                     Spacer()
                     Image(systemName:key=="dark" ? "moon.fill" : key=="light" ? "sun.max.fill" : "circle.lefthalf.filled").foregroundStyle(key=="system" ? Color.white : line)
-                }.padding(.horizontal,11).frame(height:35)
+                }.padding(.horizontal,Design.m).frame(height:35)
                  .background(fill).background(.clear)
-                 .overlay {if key=="system" { Color.black.opacity(0.85).mask(HStack(spacing:0){Color.clear;Color.black}).allowsHitTesting(false).overlay(alignment:.trailing){Image(systemName:"circle.lefthalf.filled").foregroundStyle(.white).padding(.trailing,11)} } }
-                 .clipShape(RoundedRectangle(cornerRadius:9))
-                HStack {Text(title).font(.system(size:12,weight:.medium));Spacer()
+                 .overlay {if key=="system" { Color.black.opacity(Design.visible).mask(HStack(spacing:0){Color.clear;Color.black}).allowsHitTesting(false).overlay(alignment:.trailing){Image(systemName:"circle.lefthalf.filled").foregroundStyle(.white).padding(.trailing,Design.m)} } }
+                 .clipShape(RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                HStack {Text(title).font(Design.body);Spacer()
                     if selected {Image(systemName:"checkmark.circle.fill").foregroundStyle(mint)}}
-            }.padding(8)
+            }.padding(Design.s)
              .background {
                 let border:CGFloat = selected ? 2 : 1
-                RoundedRectangle(cornerRadius:12,style:.circular)
-                    .fill(selected ? mint : hudContrast.opacity(0.10))
+                RoundedRectangle(cornerRadius:Design.md,style:.continuous)
+                    .fill(selected ? mint : hudContrast.opacity(Design.hover))
                     .overlay {
-                        RoundedRectangle(cornerRadius:12-border,style:.circular)
+                        RoundedRectangle(cornerRadius:Design.md,style:.continuous)
                             .fill(ink)
-                            .overlay { RoundedRectangle(cornerRadius:12-border,style:.circular).fill(hudContrast.opacity(hover ? 0.075 : 0.026)) }
+                            .overlay { RoundedRectangle(cornerRadius:Design.md,style:.continuous).fill(hudContrast.opacity(hover ? Design.hover : Design.card)) }
                             .padding(border)
                     }
              }
@@ -2443,7 +2458,7 @@ private struct ThemeTile:View {
     }
 }
 
-private struct BlackGlass: NSViewRepresentable {
+struct BlackGlass: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .hudWindow
@@ -2457,53 +2472,34 @@ private struct BlackGlass: NSViewRepresentable {
 
 private extension View {
     func choicePill() -> some View {
-        menuStyle(.borderlessButton).font(.system(size:12,weight:.medium,design:.rounded))
-            .lineLimit(1).padding(.horizontal,10).frame(height:28)
-            .background(hudContrast.opacity(0.08),in:Capsule())
+        menuStyle(.borderlessButton).font(Design.body)
+            .lineLimit(1).padding(.horizontal,Design.s).frame(height:28)
+            .background(hudContrast.opacity(Design.hover),in:Capsule(style:.continuous))
     }
 
     func reviewField() -> some View {
-        textFieldStyle(.plain).padding(.horizontal,10).frame(height:32)
-            .background(hudContrast.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
+        textFieldStyle(.plain).padding(.horizontal,Design.s).frame(height:32)
+            .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
     }
 
     func islandCard() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius:Design.lg,style:.continuous)
         return background(ink, in: shape)
             .clipShape(shape)
-            .overlay { shape.strokeBorder(rule, lineWidth: 0.5).allowsHitTesting(false) }
+            .overlay { shape.strokeBorder(rule, lineWidth: Design.hair).allowsHitTesting(false) }
     }
 
     func glass<S: InsettableShape>(_ shape: S) -> some View {
-        background {
-            BlackGlass().overlay(ink.opacity(0.84)).allowsHitTesting(false)
-        }
-        .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(LinearGradient(colors: [hudContrast.opacity(0.20), hudContrast.opacity(0.08), hudContrast.opacity(0.04)],
-                                               startPoint: .top, endPoint: .bottom), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-
-        .tint(mint)
+        modifier(ShellGlass(shape:shape))
     }
 }
 
 private struct StatusDot: View {
     let online: Bool
     var pulse = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var body: some View {
-        ZStack {
-            if online && pulse && !reduceMotion {
-                TimelineView(.animation(minimumInterval: 1/24, paused: false)) { time in
-                    let glow = (1 + sin(time.date.timeIntervalSinceReferenceDate * 2)) / 2
-                    Circle().fill(mint.opacity(0.08 + 0.12 * glow))
-                        .frame(width: 12, height: 12).scaleEffect(0.85 + 0.20 * glow)
-                }
-            }
-            Circle().fill(online ? mint : muted).frame(width: 6, height: 6)
-        }.frame(width: 12, height: 12).accessibilityHidden(true)
+    var body:some View {
+        Circle().fill(online ? mint : muted).frame(width:Design.sm,height:Design.sm)
+            .frame(width:Design.m,height:Design.m).accessibilityHidden(true)
     }
 }
 
@@ -2556,33 +2552,10 @@ private struct AntigravityMark: Shape {
 
 private struct BrandBadge: View {
     let client: String
-    var body: some View {
-        let brand: (String, UInt32, UInt32) = switch client {
-        case "codex": ("terminal", 0x3B404E, 0x272A34)
-        case "claude": ("sun.max.fill", 0xDE8A6F, 0xD97757)
-        case "antigravity": ("sparkles", 0x61A4FF, 0x3B82F6)
-        case "hermes": ("paperplane.fill", 0xA37AFC, 0x8B5CF6)
-        case "opencode": ("chevron.left.forwardslash.chevron.right", 0x22C4DE, 0x06B6D4)
-        case "vanish": ("bubble.left.and.bubble.right.fill", 0x24C895, 0x10B981)
-        default: (client == "cursor" ? "cursorarrow" : "command", 0x7B8CA4, 0x64748B)
-        }
-        func color(_ rgb: UInt32) -> Color {
-            Color(red: Double(rgb >> 16)/255, green: Double((rgb >> 8) & 255)/255, blue: Double(rgb & 255)/255)
-        }
-        return Group {
-            if client == "codex" {
-                CodexMark().stroke(.white, style: StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round))
-                    .frame(width: 17, height: 17)
-            } else if client == "antigravity" {
-                AntigravityMark().fill(.white).frame(width: 17, height: 17)
-            } else {
-                Image(systemName: brand.0).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-            }
-        }
-        .frame(width: 30, height: 30)
-        .background(LinearGradient(colors: [color(brand.1), color(brand.2)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .accessibilityHidden(true)
+    var body:some View {
+        ProviderMark(id:client,size:Design.icon,colorLogo:true)
+            .frame(width:30,height:30)
+            .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.sm,style:.continuous))
     }
 }
 
@@ -2599,14 +2572,14 @@ private struct InteractivePillButtonStyle: ButtonStyle {
         @State private var hover = false
         var body: some View {
             configuration.label
-                .padding(.horizontal,prominent ? 14 : 0).frame(minHeight:prominent ? 31 : 0)
-                .foregroundStyle(prominent ? surface : Color.primary)
-                .background(prominent ? hudContrast.opacity(hover ? 0.86 : 1) : .clear,in:RoundedRectangle(cornerRadius:10,style:.continuous))
-                .opacity(enabled ? 1 : 0.48)
-                .background(hudContrast.opacity(hover && enabled && !prominent ? 0.08 : 0),in:RoundedRectangle(cornerRadius:8))
-                .scaleEffect(configuration.isPressed && enabled && !reduced ? 0.96 : 1)
-                .animation(reduced ? nil : .spring(response:0.22,dampingFraction:0.78),value:configuration.isPressed)
-                .onHover { inside in withAnimation(reduced ? nil : .easeOut(duration:0.14)) { hover=inside } }
+                .padding(.horizontal,prominent ? Design.l : 0).frame(minHeight:prominent ? 31 : 0)
+                .foregroundStyle(prominent ? surface : textColor)
+                .background(prominent ? mint : .clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                .opacity(enabled ? Design.visible : Design.disabled)
+                .background(hudContrast.opacity(hover && enabled ? Design.hover : Design.hidden),in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                .scaleEffect(configuration.isPressed && enabled && !reduced ? Design.press : 1)
+                .animation(Design.hoverMotion,value:configuration.isPressed)
+                .onHover { inside in withAnimation(reduced ? nil : Design.hoverMotion) { hover=inside } }
         }
     }
 }
@@ -2614,8 +2587,8 @@ private struct InteractivePillButtonStyle: ButtonStyle {
 private struct HoverRow: ViewModifier {
     @State private var over = false
     func body(content: Content) -> some View {
-        content.background(over ? hudContrast.opacity(0.075) : .clear)
-            .onHover { inside in withAnimation(.easeOut(duration: 0.14)) { over = inside } }
+        content.background(over ? Design.raised : .clear)
+            .onHover { inside in withAnimation(Design.hoverMotion) { over = inside } }
     }
 }
 
@@ -2635,35 +2608,35 @@ private struct ImportRow: View {
     }
     var body: some View {
         Button(action: act) {
-            HStack(spacing: 10) {
+            HStack(spacing: Design.s) {
                 BrandBadge(client: app.client)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: Design.xs) {
+                    HStack(spacing: Design.xs) {
                         Text(app.name).lineLimit(1)
                         Text(["desktop":"桌面", "cli":"CLI", "agent":"分身"][app.category] ?? app.category)
-                            .font(.system(size: 9, weight: .semibold)).foregroundStyle(muted)
-                            .padding(.horizontal, 5).padding(.vertical, 2).background(rule, in: Capsule())
+                            .font(Design.caption).foregroundStyle(muted)
+                            .padding(.horizontal, Design.xs).padding(.vertical, Design.xs).background(rule, in: Capsule(style:.continuous))
                     }
-                    Text(detail).font(.system(size: 11.5)).foregroundStyle(muted)
+                    Text(detail).font(Design.caption).foregroundStyle(muted)
                 }
                 Spacer(minLength: 4)
                 if app.count > 0 {
                     ZStack(alignment: .trailing) {
-                        HStack(spacing: 5) {
+                        HStack(spacing: Design.xs) {
                             Text("\(app.count) 条")
-                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                        }.font(.system(size: 11.5)).foregroundStyle(muted).opacity(over || focused ? 0 : 1)
-                        Text("导入").font(.system(size: 11, weight: .semibold)).foregroundStyle(ink)
-                            .padding(.horizontal, 12).frame(height: 23).background(mint, in: Capsule())
-                            .opacity(over || focused ? 1 : 0)
+                            Image(systemName: "chevron.right").font(Design.symbol)
+                        }.font(Design.caption).foregroundStyle(muted).opacity(over || focused ? Design.hidden : Design.visible)
+                        Text("导入").font(Design.caption).foregroundStyle(ink)
+                            .padding(.horizontal, Design.m).frame(height: 23).background(mint, in: Capsule(style:.continuous))
+                            .opacity(over || focused ? Design.visible : Design.hidden)
                     }
                 }
             }
-            .padding(.horizontal, 12).frame(height: 50).contentShape(Rectangle())
-            .background(over ? hudContrast.opacity(0.075) : .clear)
+            .padding(.horizontal, Design.m).frame(height: 50).contentShape(Rectangle())
+            .background(over ? Design.raised : .clear)
         }
         .buttonStyle(InteractivePillButtonStyle()).focused($focused)
-        .onHover { inside in withAnimation(.easeOut(duration: 0.14)) { over = inside } }
+        .onHover { inside in withAnimation(Design.hoverMotion) { over = inside } }
         .accessibilityLabel("\(app.name)，\(detail)，\(app.count) 条")
     }
 }
@@ -2699,7 +2672,7 @@ private struct ProviderMark: View {
     var colorLogo = false
     private static let appIcons:[String:NSImage] = {
         let roots=["/Applications",NSHomeDirectory()+"/Applications"]
-        let apps=["chatgpt":["ChatGPT"],"t3code":["T3 Code","T3 Code (Beta)"],"vanish":["Vanish"],"grok":["Grok Bot"],"muse":["Muse"],"opencode":["OpenCode"],"hermes":["Hermes"],"cursor":["Cursor"],"vscode":["Visual Studio Code"],"qoder":["Qoder","Qoder CN"],"windsurf":["Windsurf"],"trae":["Trae","Trae CN"],"claude":["Claude"]]
+        let apps=["codex":["Codex"],"antigravity":["Antigravity","Google Antigravity"],"openclaw":["OpenClaw"],"chatgpt":["ChatGPT"],"t3code":["T3 Code","T3 Code (Beta)"],"vanish":["Vanish"],"grok":["Grok Bot"],"muse":["Muse"],"opencode":["OpenCode"],"hermes":["Hermes"],"cursor":["Cursor"],"vscode":["Visual Studio Code"],"qoder":["Qoder","Qoder CN"],"windsurf":["Windsurf"],"trae":["Trae","Trae CN"],"claude":["Claude","Claude Code"]]
         var found=[String:NSImage]()
         for (key,names) in apps {
             let paths=roots.flatMap{root in names.map{root+"/"+$0+".app"}}
@@ -2707,9 +2680,32 @@ private struct ProviderMark: View {
                 found[key]=NSWorkspace.shared.icon(forFile:path)
             }
         }
+        if found["openclaw"] == nil {
+            // CLI-only installs use the offline mark from https://openclaw.ai/favicon.svg
+            let svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" fill="none" role="img" aria-labelledby="title desc"><title id="title">OpenClaw — mascote vetorial</title><desc id="desc">Favicon original com olhos escuros e os dois reflexos em cinza claro suave, no lugar do verde.</desc>
+              <defs>
+                <linearGradient id="lobster-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#ff4d4d"/>
+                  <stop offset="100%" stop-color="#991b1b"/>
+                </linearGradient>
+              </defs>
+              <path d="M60 10 C30 10 15 35 15 55 C15 75 30 95 45 100 L45 110 L55 110 L55 100 C55 100 60 102 65 100 L65 110 L75 110 L75 100 C90 95 105 75 105 55 C105 35 90 10 60 10Z" fill="url(#lobster-gradient)"/>
+              <path d="M20 45 C5 40 0 50 5 60 C10 70 20 65 25 55 C28 48 25 45 20 45Z" fill="url(#lobster-gradient)"/>
+              <path d="M100 45 C115 40 120 50 115 60 C110 70 100 65 95 55 C92 48 95 45 100 45Z" fill="url(#lobster-gradient)"/>
+              <path d="M45 15 Q35 5 30 8" stroke="#ff4d4d" stroke-width="3" stroke-linecap="round"/>
+              <path d="M75 15 Q85 5 90 8" stroke="#ff4d4d" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="45" cy="35" r="6" fill="#181A1F"/>
+              <circle cx="75" cy="35" r="6" fill="#181A1F"/>
+              <circle cx="46" cy="34" r="2.5" fill="#DDE2E9" opacity="0.82"/>
+              <circle cx="76" cy="34" r="2.5" fill="#DDE2E9" opacity="0.82"/>
+            </svg>
+            """
+            found["openclaw"] = NSImage(data: Data(svg.utf8))
+        }
         return found
     }()
-    private static let symbols=["kiro":"k.square.fill","zed":"z.square.fill","hermes":"paperplane.fill","opencode":"chevron.left.forwardslash.chevron.right","vanish":"bubble.left.and.bubble.right.fill","openclaw":"pawprint.fill","copilot":"eyeglasses","github-copilot":"eyeglasses","cursor":"cursorarrow","qoder":"q.square.fill","vscode":"chevron.left.slash.chevron.right","chatgpt":"bubble.left.fill","t3code":"3.square.fill","windsurf":"wind","trae":"t.square.fill","aider":"hammer.fill","goose":"bird.fill","gemini":"sparkle","gemini-cli":"sparkle"]
+    private static let symbols=["kiro":"k.square.fill","zed":"z.square.fill","hermes":"paperplane.fill","opencode":"chevron.left.forwardslash.chevron.right","vanish":"bubble.left.and.bubble.right.fill","copilot":"eyeglasses","github-copilot":"eyeglasses","cursor":"cursorarrow","qoder":"q.square.fill","vscode":"chevron.left.slash.chevron.right","chatgpt":"bubble.left.fill","t3code":"3.square.fill","windsurf":"wind","trae":"t.square.fill","aider":"hammer.fill","goose":"bird.fill","gemini":"sparkle","gemini-cli":"sparkle"]
     private static let logos = images("-outline")
     private static let fullColor = images("")
     private static func images(_ suffix:String) -> [String:NSImage] {
@@ -2721,7 +2717,9 @@ private struct ProviderMark: View {
     }
     var body: some View {
         Group {
-            if id == "codex" {
+            if let icon=Self.appIcons[id] {
+                Image(nsImage:icon).renderingMode(.original).resizable().scaledToFit()
+            } else if id == "codex" {
                 CodexMark().stroke(
                     colorLogo
                         ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.55, green: 0.87, blue: 0.80), Color(red: 0.24, green: 0.72, blue: 0.64)], startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -2734,10 +2732,10 @@ private struct ProviderMark: View {
                         ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.36, green: 0.69, blue: 1.0), Color(red: 0.26, green: 0.52, blue: 0.96), Color(red: 0.45, green: 0.42, blue: 0.98)], startPoint: .top, endPoint: .bottom))
                         : AnyShapeStyle(.foreground)
                 )
-            } else if colorLogo, let logo = Self.appIcons[id] ?? Self.fullColor[id] {
+            } else if let logo = Self.appIcons[id] ?? (colorLogo ? Self.fullColor[id] : nil) {
                 Image(nsImage:logo).renderingMode(.original).resizable().scaledToFit()
             } else if let symbol=Self.symbols[id] {
-                Image(systemName:symbol).resizable().scaledToFit().foregroundStyle(id=="hermes" ? Color.purple : id=="opencode" ? Color.teal : pacerColor(id))
+                Image(systemName:symbol).resizable().scaledToFit().foregroundStyle(id=="hermes" ? Color.purple : id=="opencode" ? Color.teal : mint)
             } else if id == "grok" || id == "muse" {
                 Image(systemName:id == "grok" ? "circle.slash" : "infinity").resizable().scaledToFit()
             } else if let logo = Self.logos[id] {
@@ -2760,22 +2758,22 @@ private struct QuotaLine: View {
         let fraction = min(1, max(0, window.remaining / 100))
         let low = fraction < 0.1 || fraction + 0.01 < (clock ?? 0)
         let accent = low ? amber : tint
-        HStack(spacing:8) {
+        HStack(spacing:Design.s) {
             Text(window.label).foregroundStyle(muted).frame(width:48,alignment:.leading)
             GeometryReader { geo in
                 let width = geo.size.width
-                Capsule().fill(hudContrast.opacity(0.10))
+                Capsule(style:.continuous).fill(hudContrast.opacity(Design.hover))
                     .overlay(alignment:.leading) {
-                        Capsule().fill(accent.gradient).frame(width:width * fraction)
+                        Capsule(style:.continuous).fill(accent.gradient).frame(width:width * fraction)
                     }
                     .overlay(alignment:.leading) {
                         if let clock, clock > 0, clock < 1 {
-                            Capsule().fill(hudContrast).frame(width:1.5,height:10)
-                                .shadow(color:surface,radius:1).offset(x:width * clock - 0.75)
+                            Capsule(style:.continuous).fill(hudContrast).frame(width:1.5,height:10)
+                                .offset(x:width * clock - 0.75)
                         }
                     }
             }.frame(height:6)
-            Text(window.percent).font(.system(size:15,weight:.semibold,design:.rounded))
+            Text(window.percent).font(Design.emphasis)
                 .foregroundStyle(low ? amber : textColor).frame(width:46,alignment:.trailing)
             Text(window.countdown(at:now).map { $0 + "后重置" } ?? "—")
                 .foregroundStyle(muted).frame(width:110,alignment:.trailing)
@@ -2792,13 +2790,13 @@ private struct BalanceLine: View {
 
     var body: some View {
         let peak = max(hourly.max() ?? 0, 0.01)
-        HStack(spacing:10) {
+        HStack(spacing:Design.s) {
             Text(balance.isStale(at:now) ? "上次余额" : "账户余额").foregroundStyle(muted)
-            Text(balance.amount).font(.system(size:18,weight:.semibold,design:.rounded)).foregroundStyle(textColor)
+            Text(balance.amount).font(Design.emphasis).foregroundStyle(textColor)
             Spacer(minLength:0)
-            HStack(alignment:.bottom,spacing:2) {
+            HStack(alignment:.bottom,spacing:Design.xs) {
                 ForEach(hourly.indices,id:\.self) { hour in
-                    Capsule().fill(hourly[hour] > 0 ? pacerColor("deepseek") : rule)
+                    Capsule(style:.continuous).fill(hourly[hour] > 0 ? mint : rule)
                         .frame(width:4,height:max(2,18 * hourly[hour] / peak))
                 }
             }.help("今日每小时支出，按余额变化估算").accessibilityHidden(true)
@@ -2807,6 +2805,7 @@ private struct BalanceLine: View {
 }
 
 private struct PanelView: View {
+    @Environment(\.accessibilityReduceMotion) private var reducePages
     @ObservedObject var model: PanelModel
     let isPinned: Bool
     let collapse: () -> Void
@@ -2901,7 +2900,7 @@ private struct PanelView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-            Rectangle().fill(rule).frame(width: 0.5)
+            Rectangle().fill(rule).frame(width: Design.hair)
             VStack(spacing: 0) {
                 header
                 hairline
@@ -2923,18 +2922,18 @@ private struct PanelView: View {
             }
         }
         .buttonStyle(InteractivePillButtonStyle())
-        .background(islandBase)
+        .animation(reducePages ? nil:Design.transition,value:model.tab)
         .frame(width: expandedHUDSize.width, height: expandedHUDSize.height)
-        .font(.system(size: 13, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(textColor)
+        .font(Design.body).monospacedDigit().foregroundStyle(textColor)
         .overlay(alignment: .top) {
             if let message = model.feedback {
                 Label(message, systemImage: model.success ? "checkmark.circle.fill" : "info.circle")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(Design.caption)
                     .foregroundStyle(model.success ? mint : textColor)
-                    .padding(.horizontal, 11).padding(.vertical, 8)
-                    .background(ink, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(rule) }
-                    .padding(.horizontal, 15).padding(.top, 57)
+                    .padding(.horizontal, Design.m).padding(.vertical, Design.s)
+                    .background(ink, in: RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                    .overlay { RoundedRectangle(cornerRadius:Design.md,style:.continuous).strokeBorder(rule) }
+                    .padding(.horizontal, Design.l).padding(.top, Design.xl)
                     .allowsHitTesting(false)
             }
         }
@@ -2962,7 +2961,7 @@ private struct PanelView: View {
     }
 
     private var sidebar: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: Design.xs) {
             ForEach(HUDTab.visible, id: \.self) { tab in
                 let selected = model.tab == tab
                 Button {
@@ -2970,19 +2969,20 @@ private struct PanelView: View {
                     if model.tab != tab { query = "" }
                     model.tab = tab
                 } label: {
-                    VStack(spacing: 5) {
-                        Image(systemName: tab.symbol).font(.system(size: 16, weight: .medium))
-                            .frame(width: 24, height: 20)
-                        Text(tab.rawValue).font(.system(size: 10, weight: .semibold))
+                    VStack(spacing: Design.xs) {
+                        (selected ? mint : (hoverTab == tab ? textColor : muted))
+                            .frame(width:Design.icon,height:Design.icon)
+                            .mask(Image(systemName:tab.symbol).font(Design.symbol))
+                        Text(tab.rawValue).font(Design.caption).foregroundStyle(selected ? mint : muted)
                     }.frame(width: 38, height: 48).contentShape(Rectangle())
-                    .foregroundStyle(selected ? mint : hudContrast.opacity(hoverTab == tab ? 0.92 : 0.60))
-                    .background(selected ? mint.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 13,style:.continuous))
+
+                    .background(selected ? mint.opacity(Design.hover) : .clear, in: RoundedRectangle(cornerRadius:Design.md,style:.continuous))
                     .overlay(alignment:.leading) {
-                        if selected {Capsule().fill(mint).frame(width:3,height:18).offset(x:-4)}
+                        if selected {Capsule(style:.continuous).fill(mint).frame(width:3,height:18).offset(x:-4)}
                     }
                     .overlay(alignment:.topTrailing) {
-                        if (tab == .collaboration && (!model.incoming.isEmpty || model.peers.contains(where: { $0.pending && $0.expiry > Date() }))) || (tab == .memory && (!(model.data?.dreams ?? []).isEmpty || !(model.data?.pending ?? []).isEmpty)) {
-                            Circle().fill(amber).frame(width:5,height:5).padding(4)
+                        if (tab == .collaboration && model.peers.contains(where: { $0.pending && $0.expiry > Date() })) || (tab == .memory && (!(model.data?.dreams ?? []).isEmpty || !(model.data?.pending ?? []).isEmpty)) {
+                            Circle().fill(amber).frame(width:5,height:5).padding(Design.xs)
                         }
                     }
                 }.buttonStyle(InteractivePillButtonStyle()).onHover { hoverTab = $0 ? tab : nil }.accessibilityLabel(tab.rawValue)
@@ -2999,7 +2999,7 @@ private struct PanelView: View {
                 }
             }
             icon("gearshape", "设置") { model.openSettings?() }
-        }.padding(.vertical, 10).frame(width: 48).background(hudContrast.opacity(0.03))
+        }.padding(.vertical, Design.s).frame(width: 48).background(Design.raised)
     }
 
     private var memoryView: some View {
@@ -3015,19 +3015,19 @@ private struct PanelView: View {
                 case .dreams: dreamReview
                 case .maintenance: scroll { maintenance; historyView }
                 }
-            }.frame(maxWidth: .infinity,maxHeight: .infinity)
+            }.frame(maxWidth: .infinity,maxHeight: .infinity).animation(reducePages ? nil:Design.transition,value:page)
             if model.migrated.indices.contains(model.selectedDelivery) {
                 let delivery = model.migrated[model.selectedDelivery]
                 hairline
                 if let coverage = delivery.coverage {
                     HStack {
-                        Text(coverage).font(.caption).fixedSize(horizontal:false,vertical:true)
+                        Text(coverage).font(Design.caption).fixedSize(horizontal:false,vertical:true)
                         Spacer()
                         if let path = delivery.archivePath {
                             Button("查看完整归档") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:path)]) }
                                 .buttonStyle(InteractivePillButtonStyle())
                         }
-                    }.padding(.horizontal,10)
+                    }.padding(.horizontal,Design.s)
                 }
                 HStack {
                     if model.migrated.count > 1 {
@@ -3047,7 +3047,7 @@ private struct PanelView: View {
                     } else if let instruction = delivery.instruction {
                         Button("复制对话领取提示") { model.copy(instruction) }.buttonStyle(InteractivePillButtonStyle(prominent:true))
                     }
-                }.font(.caption).padding(10).background(hudContrast.opacity(0.035))
+                }.font(Design.caption).padding(Design.s).background(Design.raised)
             }
         }
     }
@@ -3056,7 +3056,7 @@ private struct PanelView: View {
         let active=model.taskRows.filter{!$0.done}.count
         let readings = model.meter?.today_usage.values.compactMap(\.output) ?? []
         let output = readings.isEmpty ? nil : readings.reduce(0, +)
-        return HStack(spacing:7) {
+        return HStack(spacing:Design.s) {
             StatusDot(online:active>0,pulse:active>0)
             Text(active>0 ? "\(active) 项运行中" : model.meter == nil ? "读取本机用量…" : "当前空闲")
                 .foregroundStyle(active>0 ? mint : muted)
@@ -3064,10 +3064,10 @@ private struct PanelView: View {
             Text("今日输出").foregroundStyle(muted)
             Text(output?.formatted() ?? "—").fontWeight(.semibold).contentTransition(.numericText())
             Text("Token").foregroundStyle(muted)
-        }.font(.system(size:12,weight:.medium)).monospacedDigit()
-        .padding(.horizontal,10).frame(height:30)
-        .background(mint.opacity(active>0 ? 0.095 : 0.04),in:RoundedRectangle(cornerRadius:9))
-        .padding(.horizontal,16).frame(height:34).padding(.vertical,4)
+        }.font(Design.body).monospacedDigit()
+        .padding(.horizontal,Design.s).frame(height:30)
+        .background(mint.opacity(active>0 ? Design.hover : Design.card),in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+        .padding(.horizontal,Design.l).frame(height:34).padding(.vertical,Design.xs)
         .accessibilityElement(children:.combine)
     }
 
@@ -3081,33 +3081,33 @@ private struct PanelView: View {
                 VStack(spacing:0) {
                     if !rows.isEmpty {
                         taskPages(rows)
-                        hairline.padding(.vertical,10)
-                        section("额度概览").padding(.bottom,12)
+                        hairline.padding(.vertical,Design.s)
+                        section("额度概览").padding(.bottom,Design.m)
                     }
                     // Countdown labels and expiring readings advance even when the meter stays idle.
                     TimelineView(.periodic(from: model.launched, by: 6)) { tick in
-                        VStack(spacing:9) {
+                        VStack(spacing:Design.s) {
                             if model.showsQuotaDetail && !model.visibleProviders.contains(model.provider) {
-                                quotaDetail.padding(12).islandCard()
+                                quotaDetail.padding(Design.m).islandCard()
                             }
                             ForEach(Array(model.visibleProviders.enumerated()),id:\.element) { i,id in
                                 providerCard(id,at:i,now:tick.date)
                             }
-                        }.frame(maxWidth:.infinity).padding(.bottom,8)
+                        }.frame(maxWidth:.infinity).padding(.bottom,Design.s)
                     }
                     if model.shownCount == 0 {
                         Text("在「管理显示」中勾选要查看的工具")
-                            .font(.system(size:12)).foregroundStyle(muted).padding(.vertical,24)
+                            .font(Design.body).foregroundStyle(muted).padding(.vertical,Design.xl)
                     }
                     ForEach(model.shownExtras,id:\.self) { id in
                         HStack {
                             Text(model.name(id)).fontWeight(.medium)
                             Spacer()
                             Text(model.displayStatus(id)).foregroundStyle(muted)
-                        }.font(.system(size:12)).frame(height:34).overlay(alignment:.top){hairline}
+                        }.font(Design.body).frame(height:34).overlay(alignment:.top){hairline}
                     }
                     if model.showDailySummary { dailySummary }
-                }.padding(.horizontal,16).padding(.bottom,12)
+                }.padding(.horizontal,Design.l).padding(.bottom,Design.m)
             }.scrollIndicators(.hidden)
         }.contentTransition(.numericText())
           .onChange(of:rows.count) { taskPage = min(taskPage,max(0,(rows.count-1)/3)) }
@@ -3120,12 +3120,12 @@ private struct PanelView: View {
         if !totals.isEmpty {
             let output = totals.compactMap(\.output)
             let costs = totals.compactMap(\.estimated_usd)
-            VStack(spacing:12) {
+            VStack(spacing:Design.m) {
                 HStack {
                     section("今日用量")
-                    Text(ids.map(model.name).joined(separator:" · ")).font(.system(size:11)).foregroundStyle(muted).fixedSize()
+                    Text(ids.map(model.name).joined(separator:" · ")).font(Design.caption).foregroundStyle(muted).fixedSize()
                 }
-                HStack(spacing:12) {
+                HStack(spacing:Design.m) {
                     dailyMetric("会话数", totals.map(\.sessions).reduce(0,+).formatted())
                     Rectangle().fill(rule).frame(width:1,height:30)
                     dailyMetric("输出 Token", output.isEmpty ? "—" : output.reduce(0,+).formatted(.number.notation(.compactName).precision(.significantDigits(1...3))))
@@ -3133,16 +3133,16 @@ private struct PanelView: View {
                     Rectangle().fill(rule).frame(width:1,height:30)
                     dailyMetric("估算费用", costs.count == totals.count ? String(format:"$%.2f",costs.reduce(0,+)) : "—")
                         .help("按本地 API 参考单价估算")
-                }.padding(.horizontal,14).padding(.vertical,12)
-                 .background(hudContrast.opacity(0.035),in:RoundedRectangle(cornerRadius:14))
-            }.padding(.top,10)
+                }.padding(.horizontal,Design.m).padding(.vertical,Design.m)
+                 .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+            }.padding(.top,Design.s)
         }
     }
 
     private func dailyMetric(_ title: String, _ value: String) -> some View {
-        VStack(alignment:.leading,spacing:4) {
-            Text(title).font(.system(size:11)).foregroundStyle(muted)
-            Text(value).font(.system(size:18,weight:.semibold,design:.rounded)).lineLimit(1).minimumScaleFactor(0.7)
+        VStack(alignment:.leading,spacing:Design.xs) {
+            Text(title).font(Design.caption).foregroundStyle(muted)
+            Text(value).font(Design.numeric).lineLimit(1).minimumScaleFactor(0.7)
         }.frame(maxWidth:.infinity,alignment:.leading)
     }
 
@@ -3156,7 +3156,7 @@ private struct PanelView: View {
     private func pageButton(_ delta:Int,enabled:Bool) -> some View {
         Button { changeTaskPage(delta) } label: {
             Image(systemName:delta < 0 ? "chevron.left" : "chevron.right")
-                .font(.system(size:10,weight:.semibold)).foregroundStyle(enabled ? textColor : muted.opacity(0.4))
+                .font(Design.caption).foregroundStyle(enabled ? textColor : muted.opacity(Design.disabled))
                 .frame(width:22,height:22).background(Circle().fill(enabled ? rule : .clear)).contentShape(Rectangle())
         }.buttonStyle(InteractivePillButtonStyle()).disabled(!enabled).help(delta < 0 ? "上一页" : "下一页")
          .keyboardShortcut(delta < 0 ? .leftArrow : .rightArrow,modifiers:.option)
@@ -3164,9 +3164,9 @@ private struct PanelView: View {
 
     private func taskPages(_ rows:[CompactMeter.Row]) -> some View {
         let page = min(taskPage,(rows.count-1)/3)
-        return VStack(spacing:2) {
+        return VStack(spacing:Design.xs) {
             ForEach(Array(rows.dropFirst(page*3).prefix(3))) { row in
-                taskRow(row.turn,done:row.done).overlay(alignment:.bottom){ if row.done && row.id != rows.dropFirst(page*3).prefix(3).last?.id { hairline.padding(.leading,38) } }
+                taskRow(row.turn,done:row.done).overlay(alignment:.bottom){ if row.done && row.id != rows.dropFirst(page*3).prefix(3).last?.id { hairline.padding(.leading,Design.xl) } }
             }
         }.id(page)
         .transition(reducePageMotion ? .opacity : .asymmetric(
@@ -3193,7 +3193,7 @@ private struct PanelView: View {
                     ForEach(model.otherIDs,id:\.self) { id in visibilityToggle(id) }
                 }
             }
-            Divider()
+            hairline
             Toggle("今日用量",isOn:$model.showDailySummary)
         } label: {
             Label("管理显示",systemImage:"slider.horizontal.3")
@@ -3206,16 +3206,16 @@ private struct PanelView: View {
             section(title + (count.map { " · " + String($0) } ?? ""))
             if let count, count > 3 {
                 let last = (count-1)/3
-                HStack(spacing:2) {
+                HStack(spacing:Design.xs) {
                     pageButton(-1,enabled:taskPage>0)
-                    Text("\(min(taskPage,last)+1) / \(last+1)").font(.system(size:11,weight:.medium)).monospacedDigit().frame(minWidth:30)
+                    Text("\(min(taskPage,last)+1) / \(last+1)").font(Design.caption).monospacedDigit().frame(minWidth:30)
                     pageButton(1,enabled:taskPage<last)
                 }
-                Rectangle().fill(rule).frame(width:1,height:14).padding(.horizontal,4)
+                Rectangle().fill(rule).frame(width:1,height:14).padding(.horizontal,Design.xs)
             }
             ForEach(Array(model.visibleProviders.prefix(3)),id:\.self) { id in
                 Button { openService(id) } label: {
-                    ProviderMark(id:id,size:13).frame(width:26,height:26).contentShape(Rectangle())
+                    ProviderMark(id:id,size:Design.icon).frame(width:26,height:26).contentShape(Rectangle())
                 }.help("打开" + model.name(id)).accessibilityLabel("打开" + model.name(id))
             }
             if model.taskRows.contains(where: { $0.done }) {
@@ -3224,7 +3224,7 @@ private struct PanelView: View {
                     taskPage = 0
                 }
             }
-            visibilityMenu.padding(.horizontal,5)
+            visibilityMenu.padding(.horizontal,Design.xs)
             Menu {
                 ForEach(PanelModel.providers,id:\.self) { id in
                     Button(model.name(id) + " · " + model.readingLabel(id)) {
@@ -3232,19 +3232,19 @@ private struct PanelView: View {
                         model.provider = id; model.showsQuotaDetail = true
                     }
                 }
-                Divider()
+                hairline
                 Text("今日输出 " + (model.meter?.today_usage.values.compactMap(\.output).reduce(0,+) ?? 0).formatted() + " Token")
-                Divider()
+                hairline
                 Button("退出应用",systemImage:"power",action:model.quitApplication).disabled(model.updating)
             } label: {
                 Image(systemName:"ellipsis").frame(width:24,height:25)
                     .overlay(alignment:.topTrailing) {
                         if model.meter?.active_progress.flow?.waiting == true || !(model.data?.dreams ?? []).isEmpty {
-                            Circle().fill(amber).frame(width:5,height:5).padding(2)
+                            Circle().fill(amber).frame(width:5,height:5).padding(Design.xs)
                         }
                     }
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("更多额度、今日用量与退出应用")
-        }.foregroundStyle(muted).padding(.horizontal,16).frame(height:36).padding(.bottom,6)
+        }.foregroundStyle(muted).padding(.horizontal,Design.l).frame(height:36).padding(.bottom,Design.xs)
     }
 
     private func openService(_ id:String) {
@@ -3258,41 +3258,41 @@ private struct PanelView: View {
 
     private func taskRow(_ task:CompactMeter.Turn, done:Bool) -> some View {
         Button { model.openTurn(task) } label: {
-            HStack(spacing:10) {
+            HStack(spacing:Design.s) {
                 ZStack {
                     if done {
-                        Circle().fill(pacerColor(task.client).opacity(0.14)).frame(width:26,height:26)
-                        Image(systemName:"checkmark").font(.system(size:11,weight:.bold)).foregroundStyle(pacerColor(task.client))
+                        Circle().fill(mint.opacity(Design.hover)).frame(width:26,height:26)
+                        Image(systemName:"checkmark").font(Design.symbol).foregroundStyle(mint)
                     } else {
                         Circle().stroke(rule,lineWidth:2)
                         Circle().trim(from:0,to:CGFloat(task.percent ?? 0)/100)
-                            .stroke(pacerColor(task.client),style:StrokeStyle(lineWidth:2,lineCap:.round)).rotationEffect(.degrees(-90))
-                        ProviderMark(id:task.client,size:14)
+                            .stroke(mint,style:StrokeStyle(lineWidth:2,lineCap:.round)).rotationEffect(.degrees(-90))
+                        ProviderMark(id:task.client,size:Design.icon)
                     }
-                }.frame(width:28,height:28).foregroundStyle(pacerColor(task.client))
-                VStack(alignment:.leading,spacing:4) {
-                    Text(task.title ?? model.name(task.client)).font(.system(size:13,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.86)
-                    HStack(spacing:6) {
+                }.frame(width:28,height:28).foregroundStyle(mint)
+                VStack(alignment:.leading,spacing:Design.xs) {
+                    Text(task.title ?? model.name(task.client)).font(Design.emphasis).lineLimit(1).minimumScaleFactor(0.86)
+                    HStack(spacing:Design.xs) {
                         if done { Text(model.name(task.client) + " · 已完成").foregroundStyle(muted) }
                         else {
                             Text(model.name(task.client)).foregroundStyle(muted)
-                            Text(task.percent.map { String($0) + "%" } ?? "执行中").fontWeight(.bold).foregroundStyle(pacerColor(task.client))
+                            Text(task.percent.map { String($0) + "%" } ?? "执行中").fontWeight(.semibold).foregroundStyle(mint)
                         }
-                    }.font(.system(size:11))
+                    }.font(Design.caption)
                 }
                 Spacer(minLength:4)
-                VStack(alignment:.trailing,spacing:4) {
-                    HStack(alignment:.firstTextBaseline,spacing:3) {
-                        Text(task.speed).font(.system(size:12,weight:.semibold))
-                        Text("· " + (task.at-task.start < 60000 ? "<1分" : String(Int((task.at-task.start)/60000)) + "分")).font(.system(size:10)).foregroundStyle(muted)
+                VStack(alignment:.trailing,spacing:Design.xs) {
+                    HStack(alignment:.firstTextBaseline,spacing:Design.xs) {
+                        Text(task.speed).font(Design.emphasis)
+                        Text("· " + (task.at-task.start < 60000 ? "<1分" : String(Int((task.at-task.start)/60000)) + "分")).font(Design.caption).foregroundStyle(muted)
                     }.monospacedDigit()
                     Text(task.model?.isEmpty == false ? task.model! : (task.output > 0 ? task.output.formatted() + " Token" : "未上报用量"))
-                        .foregroundStyle(pacerColor(task.client)).font(.system(size:11)).lineLimit(1)
+                        .foregroundStyle(mint).font(Design.caption).lineLimit(1)
                 }.frame(width:108,alignment:.trailing).minimumScaleFactor(0.86).lineLimit(1)
             }.frame(height:54).contentShape(Rectangle())
             .overlay(alignment:.bottom) {
                 if !done, let percent = task.percent {
-                    TaskBar(percent:percent,tint:pacerColor(task.client)).padding(.leading,38).padding(.bottom,1)
+                    TaskBar(percent:percent,tint:mint).padding(.leading,Design.xl).padding(.bottom,Design.xs)
                 }
             }
         }.buttonStyle(InteractivePillButtonStyle()).allowsHitTesting(task.canOpen)
@@ -3302,14 +3302,14 @@ private struct PanelView: View {
     private func providerCard(_ id:String, at index:Int, now:Date) -> some View {
         let snapshot = model.quota(for:id)
         let expanded = model.provider == id && model.showsQuotaDetail
-        let tint = pacerColor(id)
-        let shape = RoundedRectangle(cornerRadius:14,style:.continuous)
+        let tint = mint
+        let shape = RoundedRectangle(cornerRadius:Design.lg,style:.continuous)
         let toggle = {
             model.provider = id
             model.showsQuotaDetail = !expanded
         }
-        return VStack(alignment:.leading,spacing:8) {
-            HStack(spacing:8) {
+        return VStack(alignment:.leading,spacing:Design.s) {
+            HStack(spacing:Design.s) {
                 providerMenu(id,at:index)
                 Spacer(minLength:2)
                 if id == "antigravity", snapshot != nil {
@@ -3327,13 +3327,13 @@ private struct PanelView: View {
                 }
                 Button(action:toggle) {
                     Image(systemName:expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size:10,weight:.bold)).foregroundStyle(muted)
+                        .font(Design.caption).foregroundStyle(muted)
                         .frame(width:22,height:22).contentShape(Rectangle())
                 }.accessibilityLabel((expanded ? "收起" : "展开") + model.name(id) + "详情")
             }
             if let snapshot {
                 Button(action:toggle) {
-                    VStack(spacing:6) {
+                    VStack(spacing:Design.xs) {
                         ForEach(snapshot.windows.sorted { $0.minutes < $1.minutes },id:\.minutes) { window in
                             QuotaLine(window:window,tint:tint,now:now)
                         }
@@ -3349,12 +3349,12 @@ private struct PanelView: View {
                 hairline
                 quotaDetail
             }
-        }.font(.system(size:11,weight:.medium)).foregroundStyle(textColor)
-         .padding(.horizontal,13).padding(.vertical,11)
-         .background(hudContrast.opacity(0.04),in:shape)
-         .background(LinearGradient(colors:[tint.opacity(expanded ? 0.12 : 0.055),.clear],
+        }.font(Design.caption).foregroundStyle(textColor)
+         .padding(.horizontal,Design.m).padding(.vertical,Design.m)
+         .background(Design.raised,in:shape)
+         .background(LinearGradient(colors:[tint.opacity(expanded ? Design.hover : Design.card),.clear],
                                     startPoint:.topLeading,endPoint:.bottomTrailing),in:shape)
-         .overlay { shape.strokeBorder(expanded ? tint.opacity(0.48) : rule,lineWidth:0.7).allowsHitTesting(false) }
+         .overlay { shape.strokeBorder(expanded ? tint.opacity(Design.disabled) : rule,lineWidth:0.7).allowsHitTesting(false) }
     }
 
     private func emptyReading(_ id:String) -> String {
@@ -3372,13 +3372,13 @@ private struct PanelView: View {
                     ForEach(groups) { Text($0.name).tag($0.id) }
                 }
             } label: {
-                HStack(spacing:5) {
+                HStack(spacing:Design.xs) {
                     Text(model.selectedBucket?.name ?? "模型组")
-                    Image(systemName:"chevron.down").font(.system(size:8,weight:.bold))
-                }.padding(.horizontal,8).frame(height:21)
-                 .background(pacerColor("antigravity").opacity(0.12),in:Capsule())
+                    Image(systemName:"chevron.down").font(Design.symbol)
+                }.padding(.horizontal,Design.s).frame(height:21)
+                 .background(mint.opacity(Design.hover),in:Capsule(style:.continuous))
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-             .foregroundStyle(pacerColor("antigravity"))
+             .foregroundStyle(mint)
              .accessibilityLabel("Antigravity 模型组").help("切换显示的模型组")
         } else if let group = model.selectedBucket {
             Text(group.name).foregroundStyle(muted).lineLimit(1)
@@ -3386,25 +3386,25 @@ private struct PanelView: View {
     }
 
     private func providerMenu(_ id: String, at index: Int) -> some View {
-        HStack(spacing: 3) {
-            ProviderMark(id:id,size:14,colorLogo:true).foregroundStyle(pacerColor(id))
-                .frame(width:25,height:25).background(pacerColor(id).opacity(0.13),in:RoundedRectangle(cornerRadius:8))
+        HStack(spacing: Design.xs) {
+            ProviderMark(id:id,size:Design.icon,colorLogo:true).foregroundStyle(mint)
+                .frame(width:25,height:25).background(mint.opacity(Design.hover),in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
             Menu {
                 Picker("显示服务", selection: Binding(get: { id },
                                                    set: { model.selectProvider($0, at: index) })) {
                     ForEach(PanelModel.providers, id: \.self) { Text(model.name($0)).tag($0) }
                 }
-                Divider()
+                hairline
                 Button("隐藏这张卡片",systemImage:"eye.slash") { model.setShown(id,false) }
-            } label: { HStack(spacing:3) { Text(id == "claude" ? "Claude" : model.name(id)); Image(systemName:"arrow.left.arrow.right").font(.system(size:8)) } }
+            } label: { HStack(spacing:Design.xs) { Text(id == "claude" ? "Claude" : model.name(id)); Image(systemName:"arrow.left.arrow.right").font(Design.symbol) } }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .help("更换或隐藏这张卡片").accessibilityLabel("更换或隐藏第" + String(index + 1) + "个服务")
-        }.font(.system(size: 12, weight: .semibold))
+        }.font(Design.emphasis)
     }
 
     private var quotaDetail: some View {
         let snapshot = model.quota(for: model.provider)
-        return VStack(alignment: .leading, spacing: 7) {
+        return VStack(alignment: .leading, spacing: Design.s) {
             if !model.visibleProviders.contains(model.provider) || snapshot != nil || model.provider == "antigravity" {
                 HStack {
                     if !model.visibleProviders.contains(model.provider) {
@@ -3430,11 +3430,11 @@ private struct PanelView: View {
             if model.provider == "grok" {
                 Text(model.grokLabel + " · 云端任务未同步，周用量需手填").foregroundStyle(muted)
                 HStack {
-                    Link("查看官网用量 ↗",destination:URL(string:"https://grok.com/dashboard")!).foregroundStyle(mint)
+                    Link(destination:URL(string:"https://grok.com/dashboard")!){Label("查看官网用量",systemImage:"arrow.up.forward")}.foregroundStyle(mint)
                     Spacer()
                     Text("本周已用")
                     TextField("0–100",text:$grokUsed).textFieldStyle(.plain).frame(width:46).focused($searching)
-                        .padding(4).background(hudContrast.opacity(0.08),in:RoundedRectangle(cornerRadius:5))
+                        .padding(Design.xs).background(hudContrast.opacity(Design.hover),in:RoundedRectangle(cornerRadius:Design.sm,style:.continuous))
                     Text("%")
                     Button("记录") {
                         guard let n = Double(grokUsed), (0...100).contains(n) else { model.notice("请输入 0 到 100",success:false); return }
@@ -3452,7 +3452,7 @@ private struct PanelView: View {
             } else if model.provider == "deepseek" {
                 if let sample = model.wallet {
                     HStack {
-                        Text(sample.amount).font(.headline)
+                        Text(sample.amount).font(Design.emphasis)
                         Spacer()
                         Text("Pacer 采样于 " + sample.at.formatted(.dateTime.month().day().hour().minute())).foregroundStyle(muted)
                     }
@@ -3470,7 +3470,7 @@ private struct PanelView: View {
                                 Text(Date(timeIntervalSince1970: reset).formatted(.dateTime.month().day().hour().minute()) + " 重置")
                                     .foregroundStyle(muted)
                             }
-                            Image(systemName: "checkmark").opacity(model.currentWindow?.minutes == window.minutes ? 1 : 0)
+                            Image(systemName: "checkmark").opacity(model.currentWindow?.minutes == window.minutes ? Design.visible : Design.hidden)
                         }.contentShape(Rectangle())
                     }.buttonStyle(InteractivePillButtonStyle()).help("在收起的胶囊中显示这个周期")
                 }
@@ -3487,7 +3487,7 @@ private struct PanelView: View {
                     if let cost = item.estimated_usd { Text(String(format: "≈ $%.2f", cost)).help("按本地 API 参考单价估算") }
                 }.foregroundStyle(muted)
             }
-        }.font(.system(size:11))
+        }.font(Design.caption)
     }
 
     private var pageTitle: String {
@@ -3503,26 +3503,26 @@ private struct PanelView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Design.s) {
             if (model.tab == .memory && page != .home) || (model.tab == .collaboration && peer != nil) {
                 icon("chevron.left", "返回", action: back)
             }
             Text(model.tab == .collaboration ? (peer == nil ? "知识协作" : "共享范围") : model.tab == .memory ? pageTitle : model.tab == .usage ? "用量与额度" : model.tab == .favorites ? "常用链接" : "工作流")
-                .font(.system(size: 16, weight: .semibold, design:.rounded))
+                .font(Design.title)
                 .frame(maxWidth:.infinity, alignment:.leading)
                 .overlay { WindowGrip().allowsHitTesting(isPinned && !model.dockTop) }
             icon(isPinnedOpen ? "pin.fill" : "pin", isPinnedOpen ? "取消固定" : "固定展开") {
                 if isPinned { isPinnedOpen.toggle(); model.pinned = isPinnedOpen } else { pin() }
             }
 
-        }.padding(.horizontal, 16).frame(height: 50)
+        }.padding(.horizontal, Design.l).frame(height: 50)
     }
 
     private func icon(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 12, weight: .medium))
-                .frame(width: 27, height: 28).contentShape(Rectangle())
-                .overlay(alignment:.topTrailing) { if symbol=="gearshape" && !model.release.isEmpty { Circle().fill(Color.red).frame(width:7,height:7) } }
+            Image(systemName: symbol).font(Design.symbol)
+                .frame(width: 28, height: 28).contentShape(Rectangle())
+                .overlay(alignment:.topTrailing) { if symbol=="gearshape" && !model.release.isEmpty { Circle().fill(mint).frame(width:Design.sm,height:Design.sm) } }
         }.buttonStyle(InteractivePillButtonStyle()).foregroundStyle(muted).help(help).accessibilityLabel(help)
     }
 
@@ -3579,38 +3579,38 @@ private struct PanelView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: Design.xs) {
             if model.tab == .memory {
                 StatusDot(online: model.xerj)
                 Text(model.data == nil ? "正在扫描" : model.xerj ? "Xerj 在线" : "本地检索")
-                Text("·  \(model.agents.filter { $0.section != "candidate" }.count) 个工具")
+                Text("·  \(model.agents.filter { $0.section != "candidate" }.count) 个工具").lineLimit(1)
             }
             Spacer()
             if model.tab == .collaboration {
-                Text("本机接收 · 手动确认").foregroundStyle(mint)
+                Text("文件自动接收").foregroundStyle(mint)
             } else if model.tab != .memory || page != .send || previewPacket == nil {
                 Button(action: openSearch) { keyHint("⌘K", "搜索") }.keyboardShortcut("k", modifiers: .command)
             }
             let returns = (model.tab == .collaboration && peer != nil) || (model.tab == .usage && model.showsQuotaDetail) || (model.tab == .memory && page != .home)
                 || (model.tab == .favorites && reviewingLinks)
             Button(action: back) { keyHint("Esc", searching ? (query.isEmpty ? "退出输入" : "清空") : returns ? "返回" : "收起") }
-        }.buttonStyle(InteractivePillButtonStyle()).font(.system(size: 11)).foregroundStyle(muted)
-         .padding(.horizontal, 16).frame(height: 34)
-         .overlay(alignment: .top) { Rectangle().fill(rule).frame(height: 0.5) }
+        }.buttonStyle(InteractivePillButtonStyle()).font(Design.caption).foregroundStyle(muted)
+         .padding(.horizontal, Design.l).frame(height: 34)
+         .overlay(alignment: .top) { Rectangle().fill(rule).frame(height: Design.hair) }
     }
 
     private func keyHint(_ key: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
-            Text(key).fixedSize().font(.system(size: 10, weight: .medium)).padding(.horizontal, 4).frame(height: 17)
-                .background(rule, in: RoundedRectangle(cornerRadius: 4))
+        HStack(spacing: Design.xs) {
+            Text(key).fixedSize().font(Design.caption).padding(.horizontal, Design.xs).frame(height: 17)
+                .background(rule, in: RoundedRectangle(cornerRadius:Design.sm,style:.continuous))
             Text(label)
         }.fixedSize()
     }
 
     private func section(_ title: String, _ subtitle: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 12, weight: .semibold, design:.rounded)).foregroundStyle(muted)
-            if let subtitle { Text(subtitle).font(.system(size: 11.5)).foregroundStyle(muted) }
+        VStack(alignment: .leading, spacing: Design.xs) {
+            Text(title).font(Design.emphasis).foregroundStyle(muted)
+            if let subtitle { Text(subtitle).font(Design.caption).foregroundStyle(muted) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -3620,8 +3620,8 @@ private struct PanelView: View {
 
     private func scroll<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14, content: content)
-                .padding(.horizontal, 16).padding(.vertical, 14)
+            VStack(alignment: .leading, spacing: Design.m, content: content)
+                .padding(.horizontal, Design.l).padding(.vertical, Design.m)
         }
     }
 
@@ -3629,10 +3629,10 @@ private struct PanelView: View {
         card {
             ForEach(model.data?.pending ?? []) { item in
                 HStack {
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: Design.xs) {
                         Text(item.project).fontWeight(.medium)
                         Text(item.client.map { "有 1 份记忆等待 \(model.name($0)) 领取" } ?? "有 1 份记忆等待其他 AI 领取")
-                            .font(.system(size: 11.5)).foregroundStyle(muted)
+                            .font(Design.caption).foregroundStyle(muted)
                     }
                     Spacer()
                     Button("撤回") { clearItem = item }.controlSize(.small)
@@ -3658,21 +3658,21 @@ private struct PanelView: View {
                 card { shortcut("待领取的交接", "\(pending.count) 份 · 查看或撤回", "tray.full") { navigate(.maintenance) } }
             }
             Button { startSend() } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "arrow.left.arrow.right").font(.system(size: 16, weight: .medium))
+                HStack(spacing: Design.m) {
+                    Image(systemName: "arrow.left.arrow.right").font(Design.symbol)
                         .foregroundStyle(mint).frame(width: 36, height: 36)
-                        .background(mint.opacity(0.11), in: RoundedRectangle(cornerRadius: 11))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("跨 AI 交接").font(.system(size: 14, weight: .semibold))
-                        Text("把会话或笔记带到另一款 AI 继续聊").font(.caption).foregroundStyle(muted)
+                        .background(mint.opacity(Design.hover), in: RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                    VStack(alignment: .leading, spacing: Design.xs) {
+                        Text("跨 AI 交接").font(Design.emphasis)
+                        Text("把会话或笔记带到另一款 AI 继续聊").font(Design.caption).foregroundStyle(muted)
                     }
                     Spacer()
-                    Image(systemName: "arrow.up.right").foregroundStyle(mint)
-                }.padding(14).background(mint.opacity(0.08), in: RoundedRectangle(cornerRadius: 15))
+                    Image(systemName: "arrow.up.forward").foregroundStyle(mint)
+                }.padding(Design.m).background(mint.opacity(Design.hover), in: RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
             }.buttonStyle(InteractivePillButtonStyle())
             card {
                 shortcut("项目笔记", "\(allNotes.count) 张", "note.text") { navigate(.notes) }
-                hairline.padding(.leading,40)
+                hairline.padding(.leading,Design.xl)
                 shortcut("交接与导入记录", "查看历史", "clock") { navigate(.maintenance) }
             }
             section("从本机 AI 导入")
@@ -3680,7 +3680,7 @@ private struct PanelView: View {
                 if model.agents.isEmpty { empty(model.loading ? "正在扫描本机应用…" : "暂无可显示的 AI 应用") }
                 let ready = model.agents.filter { ["available", "checking"].contains($0.section) }
                 ForEach(ready) { app in
-                    if app.id != ready.first?.id { hairline.padding(.leading, 52) }
+                    if app.id != ready.first?.id { hairline.padding(.leading, Design.xl) }
                     ImportRow(app: app) { startPreview(app) }
                 }
                 let others = model.agents.filter { $0.section == "other" }
@@ -3709,12 +3709,12 @@ private struct PanelView: View {
 
     private func shortcut(_ title: String, _ detail: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: Design.s) {
                 Image(systemName: symbol).foregroundStyle(mint).frame(width: 19)
                 Text(title).fontWeight(.medium)
                 Spacer()
-                Text(detail).font(.system(size: 11.5)).foregroundStyle(muted)
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .medium)).foregroundStyle(muted)
+                Text(detail).font(Design.caption).foregroundStyle(muted)
+                Image(systemName: "chevron.right").font(Design.symbol).foregroundStyle(muted)
             }.rowPadding().contentShape(Rectangle())
         }.buttonStyle(InteractivePillButtonStyle()).modifier(HoverRow())
     }
@@ -3761,7 +3761,7 @@ private struct PanelView: View {
     private func preview(_ client: String) -> some View {
         let notes = noteChoices.filter { $0.source == client || $0.source == "mempool" }
         return VStack(spacing: 0) {
-            HStack(spacing:4) {
+            HStack(spacing:Design.xs) {
                 ForEach([false,true],id:\.self) { mode in
                     let active = memoryMode == mode
                     Button {
@@ -3772,21 +3772,21 @@ private struct PanelView: View {
                     } label: {
                         Label(mode ? "记忆" : "会话",systemImage:mode ? "brain.head.profile" : "bubble.left.and.bubble.right")
                             .foregroundStyle(active ? mint : muted).frame(maxWidth:.infinity).frame(height:28)
-                            .background(active ? mint.opacity(0.14) : .clear,in:Capsule()).contentShape(Capsule())
+                            .background(active ? mint.opacity(Design.hover) : .clear,in:Capsule(style:.continuous)).contentShape(Capsule(style:.continuous))
                     }.accessibilityAddTraits(active ? [.isSelected] : [])
                 }
-            }.padding(3).background(rule,in:Capsule()).padding(.horizontal,16).padding(.top,12)
+            }.padding(Design.xs).background(rule,in:Capsule(style:.continuous)).padding(.horizontal,Design.l).padding(.top,Design.m)
             if memoryMode {
                 scroll {
                     if notes.isEmpty { empty("暂无可导入的长期记忆") }
                     if !notes.isEmpty { card { ForEach(notes) { n in
                         DisclosureGroup {
-                            Text(n.preview).font(.caption).foregroundStyle(muted).textSelection(.enabled).padding(12)
+                            Text(n.preview).font(Design.caption).foregroundStyle(muted).textSelection(.enabled).padding(Design.m)
                         } label: {
                             PickRow(title:n.title,detail:model.name(n.source),checked:selected.contains(n.file),
                                     pick:{toggle(n.file,project:nil)})
-                        }.padding(.horizontal,8)
-                        if n.id != notes.last?.id { hairline.padding(.leading,40) }
+                        }.padding(.horizontal,Design.s)
+                        if n.id != notes.last?.id { hairline.padding(.leading,Design.xl) }
                     } } }
                 }
             } else { scroll {
@@ -3805,14 +3805,14 @@ private struct PanelView: View {
                                     selected.remove(row.file)
                                 }
                             }
-                            if row.id != previewRows.last?.id { hairline.padding(.leading, 34) }
+                            if row.id != previewRows.last?.id { hairline.padding(.leading, Design.xl) }
                         }
                     }
                 }
             }
             }
             actionBar {
-                VStack(spacing:6) {
+                VStack(spacing:Design.xs) {
                     HStack {
                         Text("导入到").foregroundStyle(muted)
                         Spacer()
@@ -3879,7 +3879,7 @@ private struct PanelView: View {
                 Menu(chosenDestination?.name ?? (page == .send ? "仅复制" : "选择项目")) {
                     if page == .send {
                         Button("仅复制 · 无需项目") { chosenProject = ""; projectChosenByUser = true }
-                        Divider()
+                        hairline
                     }
                     ForEach(routeProjects) { project in
                         Button(project.name) { chosenProject = project.path; projectChosenByUser = true }
@@ -3900,8 +3900,8 @@ private struct PanelView: View {
                         section("仅复制到剪贴板", "自行粘贴到任意 AI，不会写入项目。")
                     }
                     section("\(selected.count) 项 · \(packet.bytes.formatted()) 字节", packet.clipped ? "下方仅含摘录，未显示的内容不会发送。" : "以下为实际发送内容。")
-                    card { Text(verbatim: packet.body).font(.system(size: 12)).lineSpacing(4)
-                        .textSelection(.enabled).fixedSize(horizontal:false,vertical:true).padding(12) }
+                    card { Text(verbatim: packet.body).font(Design.body).lineSpacing(Design.xs)
+                        .textSelection(.enabled).fixedSize(horizontal:false,vertical:true).padding(Design.m) }
                 }
                 actionBar {
                     HStack {
@@ -3932,7 +3932,7 @@ private struct PanelView: View {
                             ForEach(choices) { choice in
                                 PickRow(title: choice.title, detail: choice.project ?? "未关联项目",
                                         checked: selected.contains(choice.path), pick: { toggle(choice.path, project: choice.project) })
-                                if choice.id != choices.last?.id { hairline.padding(.leading, 34) }
+                                if choice.id != choices.last?.id { hairline.padding(.leading, Design.xl) }
                             }
                         }
                     }
@@ -3987,13 +3987,13 @@ private struct PanelView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Design.s) {
             Image(systemName: "magnifyingglass").foregroundStyle(muted)
             TextField(model.tab == .favorites ? "搜索名称或网址" : page == .send ? "搜索会话、笔记或项目" : "搜索项目笔记", text: $query).textFieldStyle(.plain).focused($searching)
             if !query.isEmpty { icon("xmark.circle.fill","清空搜索") { query = ""; searching = true } }
-        }.padding(.horizontal, 12).frame(height: 36)
-         .background(hudContrast.opacity(0.07), in: Capsule())
-         .overlay { Capsule().strokeBorder(searching ? mint.opacity(0.65) : rule,lineWidth:1).allowsHitTesting(false) }
+        }.padding(.horizontal, Design.m).frame(height: 36)
+         .background(Design.raised, in: Capsule(style:.continuous))
+         .overlay { Capsule(style:.continuous).strokeBorder(searching ? mint.opacity(Design.disabled) : rule,lineWidth:1).allowsHitTesting(false) }
     }
 
     private var notesView: some View {
@@ -4013,10 +4013,10 @@ private struct PanelView: View {
             else {
                 card {
                     ForEach(chosen) { note in
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: Design.s) {
+                            VStack(alignment: .leading, spacing: Design.xs) {
                                 Text(note.title).lineLimit(2).help(note.title)
-                                Text(note.project ?? "").font(.system(size: 11.5)).foregroundStyle(muted)
+                                Text(note.project ?? "").font(Design.caption).foregroundStyle(muted)
                             }
                             Spacer()
                             Menu {
@@ -4026,7 +4026,7 @@ private struct PanelView: View {
                                 }
                             } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         }.rowPadding()
-                        if note.id != chosen.last?.id { hairline.padding(.leading, 12) }
+                        if note.id != chosen.last?.id { hairline.padding(.leading, Design.m) }
                     }
                 }
             }
@@ -4037,7 +4037,7 @@ private struct PanelView: View {
         scroll {
             searchField
             HStack {
-              if !reviewingLinks { Text(query.isEmpty ? "置顶优先 · 其余按使用频率" : "搜索结果").font(.caption).foregroundStyle(muted); Spacer() }
+              if !reviewingLinks { Text(query.isEmpty ? "置顶优先 · 其余按使用频率" : "搜索结果").font(Design.caption).foregroundStyle(muted); Spacer() }
               Button(reviewingLinks ? "← 返回常用链接" : scanningLinks ? "正在整理…" : "从会话查找链接") {
                 if reviewingLinks { reviewingLinks = false; return }
                 scanningLinks = true
@@ -4050,7 +4050,7 @@ private struct PanelView: View {
                         if suggestions.isEmpty { model.notice("没有新的候选链接") }
                     } catch { model.notice("读取会话链接失败", success: false) }
                 }
-            }.disabled(scanningLinks).foregroundStyle(mint).font(.system(size:12,weight:.medium))
+            }.disabled(scanningLinks).foregroundStyle(mint).font(Design.body)
             }
             let entries = model.sortedBookmarks((model.data?.bookmarks ?? []).filter(matchesLink))
             if !reviewingLinks && entries.isEmpty { empty(model.loading ? "正在读取链接…" : query.isEmpty ? "还没有收藏，试试从会话查找链接" : "没有找到相关链接") }
@@ -4059,13 +4059,13 @@ private struct PanelView: View {
                     ForEach(entries) { link in
                         HStack {
                             Button { model.openBookmark(link) } label: {
-                                HStack(spacing:10) {
-                                    Image(systemName:"arrow.up.right").foregroundStyle(mint)
-                                        .frame(width:24,height:24).background(mint.opacity(0.10),in:Circle())
-                                    VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing:Design.s) {
+                                    Image(systemName:"arrow.up.forward").foregroundStyle(mint)
+                                        .frame(width:24,height:24).background(mint.opacity(Design.hover),in:Circle())
+                                    VStack(alignment: .leading, spacing: Design.xs) {
                                         Text(link.title).fontWeight(.medium).lineLimit(2)
                                         if let host = URL(string: link.url)?.host {
-                                            Text(host).font(.caption).foregroundStyle(muted).lineLimit(1)
+                                            Text(host).font(Design.caption).foregroundStyle(muted).lineLimit(1)
                                         }
                                     }
                                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -4074,7 +4074,7 @@ private struct PanelView: View {
                             icon(pinned ? "pin.fill" : "pin", pinned ? "取消置顶" : "置顶") { model.toggleBookmark(link) }
                             icon("doc.on.doc", "复制链接") { model.copy(link.url) }
                         }.rowPadding()
-                        if link.id != entries.last?.id { hairline.padding(.leading, 46) }
+                        if link.id != entries.last?.id { hairline.padding(.leading, Design.xl) }
                     }
                 }
             }
@@ -4087,7 +4087,7 @@ private struct PanelView: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(link.title).lineLimit(1)
-                                Text(link.url).font(.caption).foregroundStyle(muted).lineLimit(1)
+                                Text(link.url).font(Design.caption).foregroundStyle(muted).lineLimit(1)
                             }.help(link.url)
                             Spacer()
                             Button("收录") {
@@ -4116,17 +4116,17 @@ private struct PanelView: View {
                         DisclosureGroup {
                             ForEach(Array(record.items.enumerated()), id: \.offset) { row in
                                 Text([row.element.project, row.element.title].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.system(size: 12)).foregroundStyle(muted).lineLimit(2).padding(.top, 5)
+                                    .font(Design.body).foregroundStyle(muted).lineLimit(2).padding(.top, Design.xs)
                             }
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: Design.xs) {
                                 Text((record.kind == "memory" ? "记忆导入 · " : "会话导入 · ") + model.name(record.source) + " → " + model.name(record.target ?? "shared"))
                                     .fontWeight(.medium)
                                 Text([record.project, relativeDate(record.date), "已导入 \(record.count) 项"].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.system(size: 11.5)).foregroundStyle(muted)
+                                    .font(Design.caption).foregroundStyle(muted)
                             }
                         }.rowPadding().modifier(HoverRow())
-                        if record.id != rows.last?.id { hairline.padding(.leading, 12) }
+                        if record.id != rows.last?.id { hairline.padding(.leading, Design.m) }
                     }
                 }
             }
@@ -4139,15 +4139,15 @@ private struct PanelView: View {
             if drafts.isEmpty { empty("待审核建议已处理完") }
             ForEach(drafts) { draft in
                 card {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: Design.s) {
                         HStack {
                             Text(draft.badge).fontWeight(.semibold).foregroundStyle(mint)
-                                .padding(.horizontal,8).padding(.vertical,4).background(mint.opacity(0.12),in:Capsule())
+                                .padding(.horizontal,Design.s).padding(.vertical,Design.xs).background(mint.opacity(Design.hover),in:Capsule(style:.continuous))
                             Text(URL(fileURLWithPath: draft.repo).lastPathComponent).foregroundStyle(muted)
                             Spacer()
                             Text(draft.verified_source ? "已源码核验" : "待核验")
                                 .foregroundStyle(draft.verified_source ? mint : muted)
-                        }.font(.caption)
+                        }.font(Design.caption)
                         Text(draft.title).fontWeight(.semibold)
                         Text(draft.body).textSelection(.enabled)
                         if let before = draft.before {
@@ -4156,7 +4156,7 @@ private struct PanelView: View {
                         Text(draft.reason).foregroundStyle(muted)
                         ForEach(Array(draft.evidence.enumerated()), id: \.offset) { _, e in
                             Text([e.archive_ref, e.code_ref, e.symbol].compactMap { $0 }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(muted).textSelection(.enabled)
+                                .font(Design.caption).foregroundStyle(muted).textSelection(.enabled)
                         }
                         HStack {
                             Button("丢弃") { model.update(["dream", "reject", draft.id], message: "已丢弃建议") }.foregroundStyle(muted)
@@ -4164,7 +4164,7 @@ private struct PanelView: View {
                             Button("写入大脑") { model.update(["dream", "approve", draft.id], message: "已采纳建议") }
                                 .buttonStyle(InteractivePillButtonStyle(prominent:true))
                         }.controlSize(.small).disabled(model.busy)
-                    }.padding(12)
+                    }.padding(Design.m)
                 }
             }
         }
@@ -4180,12 +4180,12 @@ private struct PanelView: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(row.title).lineLimit(1)
-                                Text(model.name(row.client)).font(.system(size: 11.5)).foregroundStyle(muted)
+                                Text(model.name(row.client)).font(Design.caption).foregroundStyle(muted)
                             }
                             Spacer()
                             Button("恢复") { model.update(["unignore", "--session", row.file], message: "已恢复这条对话") }
                         }.rowPadding()
-                        if row.id != rows.last?.id { hairline.padding(.leading, 12) }
+                        if row.id != rows.last?.id { hairline.padding(.leading, Design.m) }
                     }
                 }
             }
@@ -4193,15 +4193,15 @@ private struct PanelView: View {
     }
 
     private func actionBar<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8, content: content)
-            .font(.system(size: 12)).controlSize(.small)
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            .background(hudContrast.opacity(0.035))
-            .overlay(alignment: .top) { hairline.padding(.leading, 12) }
+        VStack(alignment: .leading, spacing: Design.s, content: content)
+            .font(Design.body).controlSize(.small)
+            .padding(.horizontal, Design.l).padding(.vertical, Design.m)
+            .background(Design.raised)
+            .overlay(alignment: .top) { hairline.padding(.leading, Design.m) }
     }
 
     private func empty(_ label: String) -> some View {
-        Text(label).font(.system(size: 12)).foregroundStyle(muted).rowPadding()
+        Text(label).font(Design.body).foregroundStyle(muted).rowPadding()
     }
 
     private func relativeDate(_ text: String) -> String {
@@ -4222,33 +4222,33 @@ private struct PickRow: View {
     @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Design.s) {
             Button(action: pick) {
-                HStack(spacing: 9) {
+                HStack(spacing: Design.s) {
                     Image(systemName: checked ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(checked ? mint : muted)
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: Design.xs) {
                         Text(title).lineLimit(2).help(title)
-                        Text(detail).font(.system(size: 11.5)).foregroundStyle(muted).lineLimit(1)
+                        Text(detail).font(Design.caption).foregroundStyle(muted).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
             }.buttonStyle(InteractivePillButtonStyle()).accessibilityAddTraits(checked ? [.isSelected] : [])
             if let send, hovered {
-                Menu("转给 AI ↗") {
+                Menu {
                     ForEach(migrationTargets.filter { $0 != sourceClient },id: \.self) { client in
                         Button(migrationLabel(client)) { send(client) }
                     }
-                }.choicePill().fixedSize()
+                } label:{Label("转给 AI",systemImage:"arrow.up.forward").font(Design.body)}.choicePill().fixedSize()
             }
 
-        }.rowPadding().background(checked ? mint.opacity(0.065) : .clear).onHover { hovered = $0 }
+        }.rowPadding().background(checked ? mint.opacity(Design.card) : .clear).onHover { hovered = $0 }
         .contextMenu { if let ignore { Button("以后不再提示",action:ignore) } }
     }
 }
 private extension View {
     func rowPadding(minHeight: CGFloat = 50) -> some View {
-        font(.system(size: 13, weight: .medium, design:.rounded)).padding(.horizontal, 12).padding(.vertical, 6)
+        font(Design.body).padding(.horizontal, Design.m).padding(.vertical, Design.xs)
             .frame(minHeight: minHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -4383,7 +4383,7 @@ private enum IslandOutline {
     // All keyframes must have identical path elements, including square corners.
     // Coordinates are unflipped, like the AppKit window and its content view.
     static func path(in box: CGRect, edge: IslandPlacement.Edge) -> CGPath {
-        let radius = min(27, box.height / 2, box.width / 2, 11 + max(0, box.width - 32) / 2)
+        let radius = min(box.height <= compactHUDSize.height ? box.height/2:Design.lg, box.height / 2, box.width / 2)
         let bl = edge == .bottom || edge == .left ? 0 : radius
         let br = edge == .bottom || edge == .right ? 0 : radius
         let tr = edge == .top || edge == .right ? 0 : radius
@@ -4406,16 +4406,6 @@ private enum IslandOutline {
 }
 
 // Codex Pacer v4.10.0, IslandView and QuotaDashboardView (MIT, see Codex-Pacer-LICENSE.txt).
-private func pacerColor(_ id: String) -> Color {
-    switch id {
-    case "codex": return adaptive(0x8cd6c7,0x007365)
-    case "claude": return adaptive(0xeb9e70,0x9b4720)
-    case "deepseek": return adaptive(0x8296ff,0x4055bb)
-    case "antigravity": return adaptive(0x90caff,0x185ca7)
-    case "grok": return hudContrast
-    default: return adaptive(0xabcCff,0x305fb5)
-    }
-}
 
 // TaskPagerView.swift, Codex Pacer 4.10.0 (MIT, Codex-Pacer-LICENSE.txt)
 private struct TaskPageWheelHandler: NSViewRepresentable {
@@ -4471,7 +4461,7 @@ private struct TaskPageWheelHandler: NSViewRepresentable {
     }
 }
 
-private let compactTrack = hudContrast.opacity(0.12)
+private let compactTrack = hudContrast.opacity(Design.hover)
 
 private struct TaskBar: View {
     let percent:Int
@@ -4479,33 +4469,18 @@ private struct TaskBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     var body: some View {
         GeometryReader { geometry in
-            Capsule().fill(compactTrack)
+            Capsule(style:.continuous).fill(compactTrack)
                 .overlay(alignment:.leading) {
-                    Capsule().fill(LinearGradient(colors:[tint.opacity(0.65),tint],startPoint:.leading,endPoint:.trailing)).frame(width:geometry.size.width * CGFloat(min(100,max(0,percent)))/100)
+                    Capsule(style:.continuous).fill(LinearGradient(colors:[tint.opacity(Design.disabled),tint],startPoint:.leading,endPoint:.trailing)).frame(width:geometry.size.width * CGFloat(min(100,max(0,percent)))/100)
                 }
         }.frame(height:4).animation(reduce ? nil : .easeOut(duration:0.24),value:percent)
          .accessibilityLabel("执行进度").accessibilityValue("\(percent)%")
     }
 }
 
-private struct LiveDot: View {
-    let tint: Color
-    @Environment(\.accessibilityReduceMotion) private var reduce
-    @State private var dim = false
-
-    var body: some View {
-        Circle()
-            .fill(tint)
-            .opacity(dim ? 0.45 : 1)
-            .frame(width: 5.5, height: 5.5)
-            .overlay(Circle().stroke(surface, lineWidth: 1.25))
-            .onAppear {
-                guard !reduce else { return }
-                withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
-                    dim = true
-                }
-            }
-    }
+private struct LiveDot:View {
+    let tint:Color
+    var body:some View { Circle().fill(tint).frame(width:Design.sm,height:Design.sm) }
 }
 
 private struct CompactHUDState {
@@ -4559,12 +4534,10 @@ private struct CompactHUDState {
         self.selectedWindow = selected
         self.balance = balance
         self.lowQuota = lowQuota
-        self.quotaTint = lowQuota ? amber : pacerColor(providerID)
+        self.quotaTint = lowQuota ? amber : mint
         if childActive, let child {
             self.statusAccent = child.tint
-        } else if let turn {
-            self.statusAccent = pacerColor(turn.client)
-        } else if done {
+        } else if turn != nil || done {
             self.statusAccent = mint
         } else if waiting {
             self.statusAccent = amber
@@ -4595,32 +4568,31 @@ private struct CompactHUDState {
 
 private struct PacerStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: PanelModel
     let date: Date
     var body: some View {
         let state = CompactHUDState(model: model, date: date)
         let compactQuota = (state.turn != nil) || state.childActive
-        let washOpacity = colorScheme == .dark ? 0.13 : 0.075
+        let washOpacity = Design.hover
 
-        HStack(spacing: 6) {
+        HStack(spacing: Design.xs) {
             if state.childActive, let child = state.child {
                 ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
-                HStack(spacing: 4) {
-                    Text(child.activity).font(.system(size: 11.5, weight: .medium)).foregroundStyle(textColor)
-                    Text(child.label).font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(child.tint)
+                HStack(spacing: Design.xs) {
+                    Text(child.activity).font(Design.caption).foregroundStyle(textColor)
+                    Text(child.label).font(Design.caption).foregroundStyle(child.tint)
                 }
             } else if let turn = state.turn {
-                let accent = pacerColor(turn.client)
+                let accent = mint
                 ZStack {
-                    Circle().fill(accent.opacity(colorScheme == .dark ? 0.14 : 0.11))
-                    Circle().strokeBorder(accent.opacity(colorScheme == .dark ? 0.34 : 0.28), lineWidth: 1)
+                    Circle().fill(accent.opacity(Design.hover))
+                    Circle().strokeBorder(accent.opacity(Design.hover), lineWidth: 1)
                     if state.tasks.count > 1 {
                         Text(String(state.tasks.count))
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .font(Design.caption)
                             .foregroundStyle(accent)
                     } else {
-                        ProviderMark(id: turn.client, size: 11).foregroundStyle(accent)
+                        ProviderMark(id: turn.client, size: Design.icon).foregroundStyle(accent)
                     }
                 }
                 .frame(width: 22, height: 22)
@@ -4628,37 +4600,37 @@ private struct PacerStrip: View {
                     LiveDot(tint: accent)
                 }
 
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: Design.xs) {
                     Text(state.rateText)
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .font(Design.emphasis)
                     Text("t/s")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(Design.caption)
                         .foregroundStyle(muted)
                 }
 
                 Rectangle()
                     .fill(rule)
                     .frame(width: 1, height: 11)
-                    .padding(.horizontal, 2)
+                    .padding(.horizontal, Design.xs)
 
                 Text(state.elapsedText(at: date))
-                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(textColor.opacity(0.76))
+                    .font(Design.caption)
+                    .foregroundStyle(textColor)
             } else {
                 ZStack {
-                    Circle().fill(state.done ? mint.opacity(0.14) : state.waiting ? amber.opacity(0.14) : state.dreaming ? mint.opacity(0.13) : hudContrast.opacity(0.065))
+                    Circle().fill(state.done ? mint.opacity(Design.hover) : state.waiting ? amber.opacity(Design.hover) : state.dreaming ? mint.opacity(Design.hover) : hudContrast.opacity(Design.hover))
                     if state.done {
-                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(mint)
+                        Image(systemName: "checkmark").font(Design.caption).foregroundStyle(mint)
                     } else if state.waiting {
                         Circle().fill(amber).frame(width: 6.5, height: 6.5)
                     } else if state.dreaming {
-                        Image(systemName: "sparkles").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(mint)
+                        Image(systemName: "sparkles").font(Design.caption).foregroundStyle(mint)
                     } else {
-                        Image(systemName: "moon.fill").font(.system(size: 9.5)).foregroundStyle(muted.opacity(0.9))
+                        Image(systemName: "moon.fill").font(Design.caption).foregroundStyle(muted)
                     }
                 }.frame(width: 22, height: 22)
                 Text(state.done ? "已完成" : state.waiting ? "待确认" : state.dreaming ? "整理中" : "空闲")
-                    .font(.system(size: 11.5, weight: state.done || state.waiting ? .semibold : .medium))
+                    .font(Design.caption)
                     .foregroundStyle(state.done ? mint : state.waiting ? amber : state.dreaming ? mint : muted)
             }
 
@@ -4666,7 +4638,7 @@ private struct PacerStrip: View {
 
             if !state.providerID.isEmpty {
                 let id = state.providerID
-                HStack(spacing: compactQuota ? 5 : 6) {
+                HStack(spacing: Design.xs) {
                     ZStack {
                         Circle().strokeBorder(compactTrack, lineWidth: 1.4)
                         if let selected = state.selectedWindow {
@@ -4674,32 +4646,32 @@ private struct PacerStrip: View {
                                 .stroke(state.quotaTint, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
                                 .rotationEffect(.degrees(-90))
                         }
-                        ProviderMark(id: id, size: 8.5).foregroundStyle(state.quotaTint)
+                        ProviderMark(id: id, size: Design.md).foregroundStyle(state.quotaTint)
                     }.frame(width: 16, height: 16)
 
                     if !compactQuota {
                         let label = id == "antigravity" ? (model.selectedBucket?.name ?? "Antigravity") : model.name(id)
                         Text(label)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(textColor.opacity(0.88))
+                            .font(Design.caption)
+                            .foregroundStyle(textColor)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
                     if let selected = state.selectedWindow {
                         Text(selected.shortPeriod)
-                            .font(.system(size: 10, weight: .medium))
+                            .font(Design.caption)
                             .foregroundStyle(muted)
                     }
 
                     Text(state.balance ?? "—")
-                        .font(.system(size: 11, weight: state.lowQuota ? .bold : .semibold, design: .rounded))
-                        .foregroundStyle(state.lowQuota ? amber : textColor.opacity(0.90))
+                        .font(Design.caption)
+                        .foregroundStyle(state.lowQuota ? amber : textColor)
                 }
-                .padding(.leading, 4)
-                .padding(.trailing, 8)
+                .padding(.leading, Design.xs)
+                .padding(.trailing, Design.s)
                 .frame(height: 24)
-                .background(hudContrast.opacity(0.055), in: Capsule(style: .circular))
-                .overlay(Capsule(style: .circular).strokeBorder(rule.opacity(0.85), lineWidth: 0.75))
+                .background(hudContrast.opacity(Design.hover), in: Capsule(style: .continuous))
+                .overlay(Capsule(style: .continuous).strokeBorder(rule, lineWidth: 0.75))
                 .id(id)
                 .transition(.opacity)
                 .help(model.name(id) + " · 剩余额度")
@@ -4709,21 +4681,21 @@ private struct PacerStrip: View {
         .monospacedDigit()
         .lineLimit(1)
         .minimumScaleFactor(0.78)
-        .padding(.leading, 6)
-        .padding(.trailing, 5)
-        .frame(height: compactHUDSize.height)
+        .padding(.leading, Design.xs)
+        .padding(.trailing, Design.xs)
+        .frame(maxWidth:.infinity).frame(height: compactHUDSize.height)
         .background {
             ZStack {
                 surface
                 if let statusAccent = state.statusAccent {
                     LinearGradient(
-                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(washOpacity * 0.2), .clear],
+                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(Design.card), .clear],
                         startPoint: .leading,
                         endPoint: .trailing
                     )
                 } else {
                     LinearGradient(
-                        colors: [hudContrast.opacity(colorScheme == .dark ? 0.035 : 0.02), .clear],
+                        colors: [hudContrast.opacity(Design.hover), .clear],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -4741,25 +4713,25 @@ private struct DockStrip: View {
     let date:Date
     var body:some View {
         let state = CompactHUDState(model: model, date: date)
-        let washOpacity = colorScheme == .dark ? 0.13 : 0.075
+        let washOpacity = Design.hover
 
-        return VStack(spacing: 6) {
+        return VStack(spacing: Design.xs) {
             if state.childActive, let child = state.child {
                 ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
                 Text(child.label)
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .font(Design.caption)
                     .foregroundStyle(child.tint)
             } else if let turn = state.turn {
-                let accent = pacerColor(turn.client)
+                let accent = mint
                 ZStack {
-                    Circle().fill(accent.opacity(colorScheme == .dark ? 0.14 : 0.11))
-                    Circle().strokeBorder(accent.opacity(colorScheme == .dark ? 0.34 : 0.28), lineWidth: 1)
+                    Circle().fill(accent.opacity(Design.hover))
+                    Circle().strokeBorder(accent.opacity(colorScheme == .dark ? Design.disabled : Design.hover), lineWidth: 1)
                     if state.tasks.count > 1 {
                         Text(String(state.tasks.count))
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .font(Design.caption)
                             .foregroundStyle(accent)
                     } else {
-                        ProviderMark(id: turn.client, size: 11).foregroundStyle(accent)
+                        ProviderMark(id: turn.client,size:Design.icon).foregroundStyle(accent)
                     }
                 }
                 .frame(width: 22, height: 22)
@@ -4769,8 +4741,8 @@ private struct DockStrip: View {
 
                 VStack(spacing: 0) {
                     Text(state.rateText)
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                    Text("t/s").font(.system(size: 9, weight: .medium)).foregroundStyle(muted)
+                        .font(Design.caption)
+                    Text("t/s").font(Design.caption).foregroundStyle(muted)
                 }
 
                 Rectangle()
@@ -4778,25 +4750,25 @@ private struct DockStrip: View {
                     .frame(width: 14, height: 1)
 
                 Text(state.elapsedText(at: date))
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .foregroundStyle(textColor.opacity(0.76))
+                    .font(Design.caption)
+                    .foregroundStyle(textColor.opacity(Design.visible))
                     .lineLimit(1).minimumScaleFactor(0.75)
             } else {
                 ZStack {
-                    Circle().fill(state.done ? mint.opacity(0.14) : state.waiting ? amber.opacity(0.14) : state.dreaming ? mint.opacity(0.13) : hudContrast.opacity(0.065))
+                    Circle().fill(state.done ? mint.opacity(Design.hover) : state.waiting ? amber.opacity(Design.hover) : state.dreaming ? mint.opacity(Design.hover) : Design.raised)
                     if state.done {
-                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(mint)
+                        Image(systemName: "checkmark").font(Design.symbol).foregroundStyle(mint)
                     } else if state.waiting {
                         Circle().fill(amber).frame(width: 6.5, height: 6.5)
                     } else if state.dreaming {
-                        Image(systemName: "sparkles").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(mint)
+                        Image(systemName: "sparkles").font(Design.symbol).foregroundStyle(mint)
                     } else {
-                        Image(systemName: "moon.fill").font(.system(size: 9.5)).foregroundStyle(muted.opacity(0.9))
+                        Image(systemName: "moon.fill").font(Design.symbol).foregroundStyle(muted.opacity(Design.visible))
                     }
                 }.frame(width: 22, height: 22)
 
                 Text(state.done ? "完成" : state.waiting ? "待审" : state.dreaming ? "整理" : "空闲")
-                    .font(.system(size: 10, weight: state.done || state.waiting ? .semibold : .medium))
+                    .font(Design.caption)
                     .foregroundStyle(state.done ? mint : state.waiting ? amber : state.dreaming ? mint : muted)
             }
 
@@ -4804,7 +4776,7 @@ private struct DockStrip: View {
 
             if !state.providerID.isEmpty {
                 let id = state.providerID
-                VStack(spacing: 4) {
+                VStack(spacing: Design.xs) {
                     ZStack {
                         Circle().strokeBorder(compactTrack, lineWidth: 1.4)
                         if let value = state.selectedWindow?.remaining {
@@ -4812,26 +4784,26 @@ private struct DockStrip: View {
                                 .stroke(state.quotaTint, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
                                 .rotationEffect(.degrees(-90))
                         }
-                        ProviderMark(id: id, size: 8.5).foregroundStyle(state.quotaTint)
+                        ProviderMark(id: id,size:Design.md).foregroundStyle(mint)
                     }.frame(width: 16, height: 16)
-                    VStack(spacing: -1) {
+                    VStack(spacing:0) {
                         Text(state.balance?.replacingOccurrences(of: "%", with: "").replacingOccurrences(of: "¥", with: "") ?? "—")
-                            .font(.system(size: 10.5, weight: state.lowQuota ? .bold : .semibold, design: .rounded))
+                            .font(Design.caption)
                             .frame(width: 22).lineLimit(1).minimumScaleFactor(0.65)
                         Text(id == "deepseek" ? "¥" : "%")
-                            .font(.system(size: 9, weight: .medium))
+                            .font(Design.caption)
                             .foregroundStyle(state.lowQuota ? amber : muted)
-                    }.foregroundStyle(state.lowQuota ? amber : textColor.opacity(0.90))
+                    }.foregroundStyle(state.lowQuota ? amber : textColor.opacity(Design.visible))
                 }
-                .padding(.vertical, 5)
+                .padding(.vertical, Design.xs)
                 .frame(width: 24)
-                .background(hudContrast.opacity(0.055), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).strokeBorder(rule.opacity(0.85), lineWidth: 0.75))
+                .background(Design.raised, in: RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                .overlay(RoundedRectangle(cornerRadius:Design.md,style:.continuous).strokeBorder(rule.opacity(Design.visible), lineWidth: Design.hair))
             }
         }
-        .padding(.top, 5)
-        .padding(.bottom, 4)
-        .font(.system(size: 11, weight: .semibold))
+        .padding(.top, Design.xs)
+        .padding(.bottom, Design.xs)
+        .font(Design.caption)
         .monospacedDigit()
         .frame(width: 32)
         .foregroundStyle(textColor)
@@ -4840,13 +4812,13 @@ private struct DockStrip: View {
                 surface
                 if let statusAccent = state.statusAccent {
                     LinearGradient(
-                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(washOpacity * 0.2), .clear],
+                        colors: [statusAccent.opacity(washOpacity), statusAccent.opacity(Design.card), .clear],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 } else {
                     LinearGradient(
-                        colors: [hudContrast.opacity(colorScheme == .dark ? 0.035 : 0.02), .clear],
+                        colors: [hudContrast.opacity(Design.card), .clear],
                         startPoint: .leading,
                         endPoint: .trailing
                     )
@@ -4875,7 +4847,7 @@ private struct IslandView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(surface)
+        .glass(RoundedRectangle(cornerRadius:model.expanded ? Design.lg:model.capsuleSize.height/2,style:.continuous))
         .preferredColorScheme(model.scheme).tint(mint)
     }
     @ViewBuilder private func compactBar(at date: Date) -> some View {
@@ -4939,7 +4911,7 @@ private final class HUDTrackingView: NSView {
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor(surface).cgColor
-            border.strokeColor = NSColor(isHovered ? hudContrast.opacity(0.24) : rule).cgColor
+            border.strokeColor = NSColor.clear.cgColor
         }
     }
 
@@ -5143,7 +5115,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         model.applyTheme()
         popover.behavior = .transient
         popover.contentSize = expandedHUDSize
-        popover.contentViewController = NSHostingController(rootView: PanelView(model: model, isPinned: false, collapse: { [weak self] in self?.popover.performClose(nil) }, pin: { [weak self] in self?.openHUD() }).glass(RoundedRectangle(cornerRadius: 20, style: .continuous)))
+        popover.contentViewController = NSHostingController(rootView: PanelView(model: model, isPinned: false, collapse: { [weak self] in self?.popover.performClose(nil) }, pin: { [weak self] in self?.openHUD() }).glass(RoundedRectangle(cornerRadius:Design.lg,style:.continuous)))
         let root = URL(fileURLWithPath:ProcessInfo.processInfo.environment["MEMPOOL_CLI"] ?? "").deletingLastPathComponent().deletingLastPathComponent()
         if let image = NSImage(contentsOf:root.appendingPathComponent("Mempool.icns")) ?? NSImage(contentsOf:root.appendingPathComponent("macos/Mempool.icns")) {
             NSApp.applicationIconImage = image
@@ -5270,6 +5242,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func schedule(_ inside: Bool) {
+        if inside { model.resumeHover() }
         guard !moving else { return }
         hoverTimer?.invalidate()
         if model.finish != nil {
@@ -5280,7 +5253,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             guard let self, let panel = self.panel, !self.moving, NSEvent.pressedMouseButtons & 1 == 0 else { return }
             let hovered = (self.tracking.destination ?? panel.frame).contains(NSEvent.mouseLocation)
             guard hovered == inside else { return }
-            if !inside && (self.model.pinned || self.model.editing || self.model.confirming || self.model.pairing) {
+            if !inside && (self.model.pinned || self.model.editing || self.model.confirming || self.model.holdingShare || self.model.pairing) {
                 self.schedule(false)
                 return
             }
@@ -5309,9 +5282,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             && from != frame && bounds.contains(from) && from.intersects(frame)
         let motion = animateShape ? HUDMorph(from: from, to: frame, within: bounds) : nil
         if model.expanded != expanded { model.expanded = expanded }
-        if !expanded { model.pinned = false; panel.makeFirstResponder(nil); panel.resignKey() }
+        if !expanded { model.resumeHover(); model.pinned = false; panel.makeFirstResponder(nil); panel.resignKey() }
         panel.isMovable = false
-        panel.hasShadow = expanded || placement.edge == .free
+        panel.hasShadow = false
         tracking.present(panel, target: frame, edge: placement.edge, motion: motion) { [weak self, weak panel] in
             guard let self, let panel else { return }
             panel.isMovable = !self.model.dockTop && self.model.finish == nil
@@ -5679,7 +5652,7 @@ private extension PanelView {
         return "到期 "+Date(timeIntervalSince1970:c.until/1000).formatted(date:.abbreviated,time:.omitted)
     }
     func sharingDetails(_ c:Colleague)->some View {
-        VStack(alignment:.leading,spacing:8) {
+        VStack(alignment:.leading,spacing:Design.s) {
             let flags=c.layers ?? []
             let names = [c.allNotes==true ? "项目温池":nil,flags.contains("personal") ? "个人温池":nil,flags.contains("hot") ? "热池":nil,flags.contains("cold") ? "冷池":nil].compactMap{$0}
             let scope=names + (c.allNotes==true ? []:c.notes)
@@ -5687,14 +5660,23 @@ private extension PanelView {
                 Toggle("向对方开放全部知识库",isOn:Binding(
                     get:{ c.sharesEverything },
                     set:{ model.setFullShare(c,enabled:$0) }
-                )).toggleStyle(.switch).controlSize(.small).tint(mint)
-                    .disabled(model.savingShare.contains(c.id))
+                )).toggleStyle(ShareSwitchStyle())
+                    .allowsHitTesting(!model.savingShare.contains(c.id))
                     .accessibilityLabel("向"+c.label+"开放全部知识库")
                 if !scope.isEmpty || c.peerZev == true {
-                    Toggle("允许对方使用我的 Zev 评分",isOn:Binding(
+                    DisclosureGroup("允许对方使用的检索引擎") {
+                        ForEach(localEngines,id:\.self) { key in
+                            Toggle(engineNames[key] ?? key,isOn:Binding(
+                                get:{c.enabledEngines.contains(key)},set:{model.engineAccess(c,key:key,enabled:$0)}
+                            )).toggleStyle(.checkbox).allowsHitTesting(!model.savingShare.contains(c.id))
+                        }
+                        Text("自动混合按可用性并行查 BM25、Xerj 和 SAG2。关键词保底，Zev 需另选。").font(Design.caption).foregroundStyle(muted)
+                    }
+                    Toggle("允许对方用 Zev 判断证据相关性",isOn:Binding(
                         get:{ c.peerZev == true },set:{ model.peerScoring(c,enabled:$0) }
-                    )).toggleStyle(.switch).controlSize(.small).tint(mint)
-                        .disabled(model.savingShare.contains(c.id))
+                    )).toggleStyle(ShareSwitchStyle())
+                        .allowsHitTesting(!model.savingShare.contains(c.id))
+                        .disabled(!c.enabledEngines.contains("sag2") && c.peerZev != true)
                 }
                 HStack(alignment:.firstTextBaseline) {
                     Text(c.sharesEverything ? "已全部开放 · 包含后续新增内容" :
@@ -5706,13 +5688,21 @@ private extension PanelView {
                 }
             }
             DisclosureGroup("查询记录 · 最近 "+String(c.history?.count ?? 0)+" 条") {
-                VStack(alignment:.leading,spacing:8) {
+                VStack(alignment:.leading,spacing:Design.s) {
                     Button("刷新记录"){model.refreshColleagues()}.foregroundStyle(mint)
                     ForEach(c.history ?? []) { item in
                         Text(Date(timeIntervalSince1970:item.at/1000).formatted(date:.abbreviated,time:.shortened)+" · "+item.query)
+                        if item.engine != nil {
+                            HStack {
+                                Text(item.summary).foregroundStyle(muted)
+                                Spacer()
+                                Button("加入题库"){model.addCase(c,item)}.foregroundStyle(mint)
+                            }
+                        }
                         Text(item.hits.isEmpty ? "无命中" : item.hits.joined(separator:" · ")).foregroundStyle(muted)
+                        hairline
                     }
-                }.font(.caption).frame(maxWidth:.infinity,alignment:.leading)
+                }.font(Design.caption).frame(maxWidth:.infinity,alignment:.leading)
             }
         }
     }
@@ -5722,15 +5712,20 @@ private extension PanelView {
         let serving=model.serving.contains(c.id)
         let state=c.expired ? "已过期" : giving ? (serving ? (ask ? "双向协作":"分享中"):(model.connectionIssue[c.id] == nil ? "连接中…" : "暂时离线")) : (ask ? "可发起提问":"已绑定")
         return card {
-            VStack(alignment:.leading,spacing:7){
+            VStack(alignment:.leading,spacing:Design.s){
                 HStack {
                     Text(c.label).fontWeight(.semibold)
                     Spacer()
-                    Text(state).foregroundStyle(muted)
+                    if model.savingShare.contains(c.id) {
+                        ProgressView().controlSize(.small)
+                        Text("保存中…").foregroundStyle(muted)
+                    } else {
+                        Text(state).foregroundStyle(muted)
+                    }
                 }
                 if giving && !c.expired, let reason = model.connectionIssue[c.id] {
                     HStack {
-                        Text(reason + " · 自动重试中").font(.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                        Text(reason + " · 自动重试中").font(Design.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                         Spacer()
                         Button("立即重连") { model.retryPeer(c.id) }.foregroundStyle(mint)
                     }
@@ -5747,9 +5742,9 @@ private extension PanelView {
                         Text("在 AI 里说「看看"+c.label+"分享了什么」").foregroundStyle(mint).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                     }
                     Spacer()
-                    Button("解除绑定"){model.removeColleague(c)}.foregroundStyle(.orange)
+                    Button("解除绑定"){model.removeColleague(c)}.foregroundStyle(amber)
                 }
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.m)
         }
     }
     func recipientTitle(_ row:Session) -> String {
@@ -5763,7 +5758,7 @@ private extension PanelView {
                 Button(recipientTitle(row)) {recipient=row;model.pairState=""}
             }
             Button("重新扫描最近会话") {model.refresh()}
-            Divider()
+            hairline
             Menu("改为按项目接收并连接") {
                 ForEach(["codex","claude","antigravity","hermes","opencode"],id:\.self) { client in
                     Button(client.capitalized) {receiveProject(client)}
@@ -5772,11 +5767,11 @@ private extension PanelView {
         }.lineLimit(1)
     }
     var receiveForm: some View {
-        VStack(alignment:.leading,spacing:9) {
+        VStack(alignment:.leading,spacing:Design.s) {
             HStack {
                 SecureField("输入同事发来的连接码",text:$incomingCode)
                     .textFieldStyle(.plain).focused($searching)
-                    .padding(9).islandCard()
+                    .padding(Design.s).islandCard()
                 Button("粘贴") {
                     incomingCode=NSPasteboard.general.string(forType:.string) ?? ""
                     if invitation.isEmpty {model.pairState="剪贴板没有文字，请先复制完整连接码。"}
@@ -5785,12 +5780,12 @@ private extension PanelView {
             }
             if !invitation.isEmpty {
                 if !validInvitation {
-                    Text("格式不对。请粘贴完整的 mp1:、mp2: 或 mp3: 连接码，不含聊天文字。").foregroundStyle(.orange)
+                    Text("格式不对。请粘贴完整的 mp1:、mp2: 或 mp3: 连接码，不含聊天文字。").foregroundStyle(amber)
                 } else {
                     if invitation.hasPrefix("mp2:") || invitation.hasPrefix("mp3:") {
                         Text(invitation.hasPrefix("mp3:") ? "长期绑定 · 直到撤销，可查询授权笔记" : "长期绑定 · 30 天，可查询授权笔记").foregroundStyle(muted)
-                        Text("分享方可查看查询记录").font(.caption).foregroundStyle(muted)
-                        TextField("分享人备注名",text:$senderAlias).textFieldStyle(.plain).padding(8).islandCard()
+                        Text("分享方可查看查询记录").font(Design.caption).foregroundStyle(muted)
+                        TextField("分享人备注名",text:$senderAlias).textFieldStyle(.plain).padding(Design.s).islandCard()
                     } else {
                         Text("一次分享 · 直接送到会话，无需选项目").foregroundStyle(muted)
                         recipientMenu
@@ -5807,7 +5802,7 @@ private extension PanelView {
     }
     var nearbyCard:some View {
         card {
-            VStack(alignment:.leading,spacing:10) {
+            VStack(alignment:.leading,spacing:Design.s) {
                 HStack {
                     Label("附近的胶囊",systemImage:"dot.radiowaves.left.and.right").fontWeight(.semibold)
                     Spacer()
@@ -5815,15 +5810,15 @@ private extension PanelView {
                     else {Button("搜索附近"){model.startPair(["nearby",String(model.radar.name)])}.buttonStyle(InteractivePillButtonStyle(prominent:true))}
                 }
                 if model.nearbyActive {
-                    Text("本机 · "+String(model.radar.name)).font(.caption.monospaced())
+                    Text("本机 · "+String(model.radar.name)).font(Design.caption)
                     Text(model.pairState).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                     if !model.pairPIN.isEmpty {
-                        Text(model.pairPIN).font(.title2.monospaced()).foregroundStyle(mint).textSelection(.enabled)
+                        Text(model.pairPIN).font(Design.title).foregroundStyle(mint).textSelection(.enabled)
                         if model.sendingNotes {
                             Toggle("向这位同事开放全部项目笔记",isOn:$model.shareAllNearby)
                                 .toggleStyle(.switch).controlSize(.small).tint(mint)
                             Text("允许持续查询所有项目现有和今后新增、更新的有效笔记，直到收回。仅限可分享资料，不含原始会话、书签或数据库。")
-                                .font(.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                                .font(Design.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                         }
                         HStack {
                             Button(model.sendingNotes && model.shareAllNearby ? "一致，连接并共享全部" : "两边一致，接受连接"){model.sendPair()}.buttonStyle(InteractivePillButtonStyle(prominent:true))
@@ -5842,20 +5837,20 @@ private extension PanelView {
                         }
                     }
                 } else {
-                    Text("同一局域网内，双方搜索后连接。默认不分享笔记。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                    Text("仅绑定可信同事。绑定后双向自动收件，默认不分享笔记。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                 }
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.m)
         }
     }
     var directPairCard: some View {
         card {
-            VStack(alignment:.leading,spacing:10) {
+            VStack(alignment:.leading,spacing:Design.s) {
                 Label("用连接码连接",systemImage:"point.3.connected.trianglepath.dotted").foregroundStyle(mint)
-                Text(model.pairState.isEmpty ? "连接后核对校验码，等待对方确认。" : model.pairState)
+                Text(model.pairState.isEmpty ? "核对校验码，仅绑定可信同事。绑定后双向自动收件。" : model.pairState)
                     .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                 if model.pairing {
-                    if !model.pairPIN.isEmpty { Text(model.pairPIN).font(.title2.monospaced()).foregroundStyle(mint) }
-                    HStack(spacing:16) {
+                    if !model.pairPIN.isEmpty { Text(model.pairPIN).font(Design.title).foregroundStyle(mint) }
+                    HStack(spacing:Design.l) {
                         if model.sendingNotes && !model.pairPIN.isEmpty {
                             Button(model.lastingPair ? "校验码一致，授权":"校验码一致，发送") {model.sendPair()}.foregroundStyle(mint)
                         } else if !model.pairCode.isEmpty && model.pairState.hasPrefix("连接码") {
@@ -5865,10 +5860,30 @@ private extension PanelView {
                     }
                 } else {
                     receiveForm
-                    Divider()
+                    hairline
                     Button("选笔记分享") {reviewPeer(.rehearsal)}.foregroundStyle(mint)
                 }
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.m)
+        }
+    }
+    private func waitingPeer(_ c:Colleague, files:Bool)->some View {
+        let issue=model.connectionIssue[c.id]
+        let reason=issue ?? (c.canSend == true ? "对方尚未向你开放知识库" : "等待对方的胶囊连接")
+        return card {
+            VStack(alignment:.leading,spacing:Design.s) {
+                HStack {
+                    Label(c.label,systemImage:"person.fill").font(Design.emphasis)
+                    Spacer()
+                    Text("已绑定").font(Design.caption).foregroundStyle(mint)
+                }
+                Text(reason).font(Design.body)
+                if issue != nil {
+                    Button("重新连接"){ model.retryPeer(c.id) }.foregroundStyle(mint)
+                } else if c.canSend != true {
+                    Text(files ? "请对方打开新版胶囊，确认双方网络互通。连接后即可发送，无需开放知识库。" : "请对方打开胶囊并确认已向你分享。连接后自动刷新。")
+                        .font(Design.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.m)
         }
     }
     var collaborationView: some View {
@@ -5884,22 +5899,6 @@ private extension PanelView {
                     let active=model.colleagues.filter{!$0.expired}
                     let available=active.filter{$0.canAsk==true}
                     let receivers=active.filter{$0.canSend==true}
-                    ForEach(active) { row in
-                        if let offer=model.incoming[row.id] {
-                            card {
-                                VStack(alignment:.leading,spacing:8){
-                                    Text(row.label+" 想发给你一个文件").fontWeight(.semibold)
-                                    Text(verbatim:offer.name).lineLimit(2).truncationMode(.middle)
-                                    Text(ByteCountFormatter.string(fromByteCount:offer.bytes,countStyle:.file)+" · 仅保存，请检查来源").foregroundStyle(muted)
-                                    HStack {
-                                        Button("拒收"){model.decide(row.id,false)}
-                                        Spacer()
-                                        Button("保存到下载"){model.decide(row.id,true)}.buttonStyle(InteractivePillButtonStyle(prominent:true))
-                                    }
-                                }.padding(14)
-                            }
-                        }
-                    }
                     if !model.pairing {
                         Picker("协作",selection:$peerPage){
                             Text("查知识").tag(0);Text("传文件").tag(1);Text("管理连接").tag(2)
@@ -5910,15 +5909,18 @@ private extension PanelView {
                             card { RemoteLookup(peers:available,focus:$searching) }
                         } else if peerPage == 1 && !receivers.isEmpty {
                             card { FileDrop(model:model,peers:receivers) }
-                        } else {
+                        } else if active.isEmpty {
                             card {
-                                VStack(spacing:12) {
-                                    Image(systemName:"person.2").font(.title2).foregroundStyle(mint)
-                                    Text(active.isEmpty ? "连接第一位同事":peerPage==0 ? "暂无可查询的知识库":"暂无可接收的同事").fontWeight(.semibold)
+                                VStack(spacing:Design.m) {
+                                    Image(systemName:"person.2").font(Design.title).foregroundStyle(mint)
+                                    Text("连接第一位同事").fontWeight(.semibold)
                                     Text("双方打开新版胶囊，保持局域网互通。查知识还需要对方授权。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                                     Button("管理连接"){peerPage=2}.buttonStyle(InteractivePillButtonStyle(prominent:true))
-                                }.padding(18)
+                                }.padding(Design.l)
                             }
+                        }
+                        ForEach(active.filter { peerPage == 1 ? $0.canSend != true : $0.canAsk != true }) { row in
+                            waitingPeer(row,files:peerPage==1)
                         }
                         HStack {
                             Button {model.refreshColleagues()} label:{Label("刷新连接",systemImage:"arrow.clockwise")}
@@ -5941,10 +5943,10 @@ private extension PanelView {
 
                     ForEach(model.colleagues) { c in colleagueRow(c) }
                     card {
-                        VStack(alignment:.leading,spacing:9) {
+                        VStack(alignment:.leading,spacing:Design.s) {
                             Label("从剪贴板导入笔记",systemImage:"doc.on.clipboard").foregroundStyle(mint)
                             Text("选择接收应用和项目，预览全文后再确认。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
-                            HStack(spacing:14) {
+                            HStack(spacing:Design.m) {
                                 Menu("粘贴笔记正文") {
                                     ForEach(["codex","claude","antigravity"],id:\.self) { client in
                                         Button(client.capitalized) { importPacket(client) }
@@ -5953,7 +5955,7 @@ private extension PanelView {
                                 Button("本机试问") { reviewPeer(.rehearsal) }
                                     .buttonStyle(InteractivePillButtonStyle(prominent:true))
                             }
-                        }.padding(16)
+                        }.padding(Design.l)
                     }
                     if model.peerError {
                         Button("暂时无法读取申请，点击重试") { model.refreshPeers() }
@@ -5970,17 +5972,20 @@ private extension PanelView {
             // Reading one directory timestamp avoids spawning a CLI on every tick.
             let env = ProcessInfo.processInfo.environment
             let root = env["MEMPOOL_HOME"] ?? NSHomeDirectory() + "/.agent-mempool-community"
-            func stamp() -> Date? {
-                (try? FileManager.default.attributesOfItem(atPath: root + "/a2a"))?[.modificationDate] as? Date
+            func stamp(_ folder:String) -> Date? {
+                (try? FileManager.default.attributesOfItem(atPath: root + "/" + folder))?[.modificationDate] as? Date
             }
-            var last = stamp()
+            var last = stamp("a2a"), lastReturn = stamp("peer-return")
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
-                let current = stamp()
+                let current = stamp("a2a"), reply = stamp("peer-return")
                 if last != current || model.peers.contains(where:{ $0.expiry <= Date() }) {
                     last = current
                     model.refreshPeers()
+                } else if reply != lastReturn {
+                    model.refreshColleagues()
                 }
+                lastReturn = reply
             }
         }
         .onDisappear { clearCollaboration() }
@@ -5988,22 +5993,22 @@ private extension PanelView {
     }
     func peerList(_ pending:Bool) -> some View {
         let rows = model.peers.filter { $0.pending == pending && $0.expiry > Date() }
-        return VStack(alignment:.leading,spacing:8) {
+        return VStack(alignment:.leading,spacing:Design.s) {
             section((pending ? "待确认" : "已授权") + "  ·  " + String(rows.count))
             card {
                 if rows.isEmpty { empty(pending ? "暂无新申请" : "当前没有共享笔记") }
                 ForEach(rows) { p in
                     Button { reviewPeer(p) } label: {
-                        HStack(spacing:10) {
+                        HStack(spacing:Design.s) {
                             Image(systemName:pending ? "person.badge.clock" : "person.crop.circle.badge.checkmark")
-                                .foregroundStyle(pending ? amber : mint).font(.system(size:18))
-                            VStack(alignment:.leading,spacing:4) {
+                                .foregroundStyle(pending ? amber : mint).font(Design.title)
+                            VStack(alignment:.leading,spacing:Design.xs) {
                                 Text("工号 " + p.code)
-                                Text(p.expiry.formatted(date:.abbreviated,time:.shortened) + " 到期").font(.caption).foregroundStyle(muted)
+                                Text(p.expiry.formatted(date:.abbreviated,time:.shortened) + " 到期").font(Design.caption).foregroundStyle(muted)
                             }
                             Spacer()
-                            Text(pending ? "选择笔记" : "\(p.live) 张 · 余 \(p.left) 次").font(.caption).foregroundStyle(mint)
-                            Image(systemName:"chevron.right").font(.caption).foregroundStyle(muted)
+                            Text(pending ? "选择笔记" : "\(p.live) 张 · 余 \(p.left) 次").font(Design.caption).foregroundStyle(mint)
+                            Image(systemName:"chevron.right").font(Design.caption).foregroundStyle(muted)
                         }.rowPadding()
                     }
                 }
@@ -6012,8 +6017,8 @@ private extension PanelView {
     }
     func trialBox(_ p: CollaborationPeer) -> some View {
         card {
-            VStack(alignment:.leading,spacing:10) {
-                HStack(spacing:8) {
+            VStack(alignment:.leading,spacing:Design.s) {
+                HStack(spacing:Design.s) {
                     TextField("输入同事可能问的问题",text:$trialQuestion)
                         .textFieldStyle(.plain).focused($searching)
                         .onChange(of:trialQuestion) { trialResult = "" }
@@ -6022,9 +6027,9 @@ private extension PanelView {
                 }
                 hairline
                 Text(verbatim: trialResult.isEmpty ? "仅在本机检索，不发送，不消耗次数。" : trialResult)
-                    .font(.system(size:12)).foregroundStyle(trialResult.isEmpty ? muted : mint)
+                    .font(Design.body).foregroundStyle(trialResult.isEmpty ? muted : mint)
                     .fixedSize(horizontal:false,vertical:true)
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.m)
         }
     }
     func tryQuestion(_ p: CollaborationPeer) {
@@ -6054,11 +6059,11 @@ private extension PanelView {
                         }
                     }
                 } else if review.isEmpty {
-                    TextField("搜索项目或笔记",text:$query).focused($searching).textFieldStyle(.plain).padding(10).islandCard()
+                    TextField("搜索项目或笔记",text:$query).focused($searching).textFieldStyle(.plain).padding(Design.s).islandCard()
                     section("选择 1–20 张笔记","不共享原始会话、书签或源码。")
                     let rows = catalog.filter { query.isEmpty || ($0.repo+" "+$0.title).localizedCaseInsensitiveContains(query) }
                     if rows.isEmpty { empty("没有可选笔记") }
-                    LazyVStack(spacing:4) {
+                    LazyVStack(spacing:Design.xs) {
                         ForEach(rows) { item in
                             Button {
                                 if grants.contains(item.id) { grants.remove(item.id) }
@@ -6067,9 +6072,9 @@ private extension PanelView {
                             } label: {
                                 HStack {
                                     Image(systemName:grants.contains(item.id) ? "checkmark.circle.fill" : "circle").foregroundStyle(mint)
-                                    VStack(alignment:.leading,spacing:3) {
+                                    VStack(alignment:.leading,spacing:Design.xs) {
                                         Text(item.title).lineLimit(2)
-                                        Text(item.repo).font(.caption).foregroundStyle(muted)
+                                        Text(item.repo).font(Design.caption).foregroundStyle(muted)
                                     }
                                     Spacer()
                                 }.rowPadding()
@@ -6091,10 +6096,10 @@ private extension PanelView {
                     section(p.demo ? "所选笔记" : "确认共享范围","对方能分次查询所选笔记的全部正文。试问只展示一个问题的结果。")
                     ForEach(review) { item in
                         card {
-                            VStack(alignment:.leading,spacing:8) {
+                            VStack(alignment:.leading,spacing:Design.s) {
                                 Text(item.repo + " · " + item.title).foregroundStyle(mint)
-                                Text(verbatim:item.body ?? "").font(.system(size:12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                            }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+                                Text(verbatim:item.body ?? "").font(Design.body).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                            }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.m)
                         }
                     }
                     if !p.direct && !p.demo { section("需要私聊握手","复制口令后发给自己的协作助手，收到确认才生效。") }
@@ -6113,7 +6118,7 @@ private extension PanelView {
                         if p.pending {
                             if review.isEmpty {
                                 Button("预览所选 (\(grants.count))") { submitCollaboration(p,"review") }
-                                    .buttonStyle(InteractivePillButtonStyle(prominent:true)).disabled(grants.isEmpty).opacity(grants.isEmpty ? 0.45 : 1)
+                                    .buttonStyle(InteractivePillButtonStyle(prominent:true)).disabled(grants.isEmpty).opacity(grants.isEmpty ? Design.disabled : Design.visible)
                             } else if p.demo {
                                 Button("重新选笔记") { review = []; trialQuestion = ""; trialResult = "" }.foregroundStyle(mint)
                             } else if p.direct {

@@ -20,7 +20,7 @@ Add-Type -AssemblyName PresentationFramework
 <Button Name="Reload" Margin="0,12" Content="刷新用量"/>
 <Separator Background="#394245"/>
 <TextBlock Text="向同事的知识库提问" FontSize="15" Margin="0,10,0,4"/>
-<TextBlock Text="粘贴同事的连接码，核对两端校验码后由对方确认。" TextWrapping="Wrap" Foreground="#BBC3CC"/>
+<TextBlock Text="核对两端校验码，仅绑定可信同事。绑定后双向自动收件。" TextWrapping="Wrap" Foreground="#BBC3CC"/>
 <PasswordBox Name="Code" Padding="6" Margin="0,6"/>
 <Button Name="Connect" Content="连接同事"/>
 <ComboBox Name="Peers" Margin="0,10,0,0" DisplayMemberPath="label" Padding="5"/>
@@ -74,15 +74,11 @@ function render($msg){
  'verify' {$Answer.Text="请双方核对 $v，等待对方确认"}
  'connect' {$Answer.Text='连接成功，请选择同事并输入主题。'}
  'engines' {if($Peers.SelectedItem.id -eq $v.id){$Engine.ItemsSource=@($v.names);$Engine.SelectedIndex=0}}
- 'offer' {
-   $choice=[Windows.MessageBox]::Show("来自 $($v.label) 的 $($v.name) ($($v.bytes) 字节)。保存到下载目录？不会自动打开。","接收文件",'YesNo','Question','No')
-   $decision=if($choice -eq 'Yes'){'yes'}else{'no'}
-   send 'decision' "$($v.nonce) $decision" $v.id
- }
  'received' {$Answer.Text='已保存到 Downloads\Mempool。请先检查来源。'}
  'send' {$SendFile.IsEnabled=$true;$Answer.Text=if($v -eq 'SAVED'){'已送达'}else{'对方未接收或正在忙'}}
  'ask' {$Peers.IsEnabled=$true;$Ask.IsEnabled=$true;$Engine.IsEnabled=$true;$Answer.Text=$v}
  'error' {
+   if($v -eq 'receive'){$Answer.Text='文件接收未完成，请重新发送。';break}
    if($v -eq 'send'){$SendFile.IsEnabled=$true}
    if($v -eq 'ask'){$Peers.IsEnabled=$true;$Ask.IsEnabled=$true;$Engine.IsEnabled=$true}
    if($v -eq 'engines'){$Answer.Text='对方可能离线或版本较旧，可尝试关键词。';break}
@@ -125,7 +121,7 @@ $Ask.Add_Click({
 function sendItem([string]$file){
  if(!$Peers.SelectedItem){$Answer.Text='请先选择同事。';return}
  if([Windows.MessageBox]::Show("原样发送 $file 给 $($Peers.SelectedItem.label)？请确保不含敏感内容。",'发送文件','YesNo','Question','No') -ne 'Yes'){return}
- $SendFile.IsEnabled=$false;send 'send' $file $Peers.SelectedItem.id;$Answer.Text='等待对方确认…'
+ $SendFile.IsEnabled=$false;send 'send' $file $Peers.SelectedItem.id;$Answer.Text='正在发送…'
 }
 $SendFile.Add_Drop({param($sender,$eventArgs)
  $files=$eventArgs.Data.GetData([Windows.DataFormats]::FileDrop)
