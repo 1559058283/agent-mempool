@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import tls from 'node:tls'
 import {respond,rediscover} from './peer-discovery.js'
 import {extraNotes} from './shared-layers.js'
-import {constants,randomUUID,createHmac} from 'node:crypto'
-import {create,local,redact,locked,replace} from './store.js'
+import {constants,randomBytes,randomUUID,createHmac} from 'node:crypto'
+import {create,local,redact,redactLocal,locked,replace} from './store.js'
 import {selected,card,catalog as allCards} from './a2a.js'
 import {choices,localEngines,permitted,capabilities,engineName,sharedSearch} from './peer-search.js'
 import {contextHeader,type SharedNote} from './a2a-context.js'
@@ -15,7 +15,7 @@ import {protocol,privateIP,readLine,peer,lanHost} from './peer.js'
 import {matchBackendTitle,auditLabel} from './peer-intent.js'
 
 type Scope={path:string,hash:string,title:string}
-type Binding={engines?:string[],peerZev?:boolean,layers?:string[],allNotes?:boolean,persistent?:boolean,id:string,label:string,host:string,port:number,secret:string,until:number,side:'host'|'guest',cards:Scope[]}
+type Binding={auditQuestion?:boolean,engines?:string[],peerZev?:boolean,layers?:string[],allNotes?:boolean,persistent?:boolean,id:string,label:string,host:string,port:number,secret:string,until:number,side:'host'|'guest',cards:Scope[]}
 const denied=()=>Error('连接不可用，请核对授权、双方网络和分享方胶囊')
 const enabled=()=>{if(process.env.MEMPOOL_COLLAB==='0') throw Error('协作插件已关闭')}
 const file=(id:string)=>{
@@ -54,7 +54,7 @@ const granting=(row:Binding)=>row.side==='host'||row.allNotes||row.layers?.lengt
 function valid(c:Scope){
   try {const n=card(c.path);if(n.hash===c.hash)return n} catch {}
 }
-type Audit={outcome?:string,id:string,at:number,query:string,hits:string[]}
+type Audit={ranked?:string[],original?:string,outcome?:string,id:string,at:number,query:string,hits:string[]}
 const backendFile=()=>local('backend-peer.txt')
 function defaultPeer(){
   const f=backendFile()
@@ -71,6 +71,30 @@ function record(id:string,q:string,hits:string[],metrics:object){
   if(fs.existsSync(f))replace(f,data)
   else create(f,data)
 }
+// Score only explicit independent labels, never treat a non-empty result as recall.
+function reviewedHistory(id:string){
+  const rows=history(id)
+  const scores:number[]=[]
+  let queries=0,withResults=0
+  const dir=local('peer-eval',id)
+  const exists=fs.existsSync(dir)
+  const entries=rows.map(entry=>{
+    if(entry.outcome!=='hit'&&entry.outcome!=='miss')return entry
+    queries++
+    if(entry.outcome==='hit')withResults++
+    if(!exists||!entry.ranked)return entry
+    try{
+      const item=JSON.parse(fs.readFileSync(local('peer-eval',id,entry.id+'.json'),'utf8'))
+      if(!Array.isArray(item.gold)||!item.gold.length)return {...entry,reviewed:true}
+      const gold=new Set<string>(item.gold)
+      const found=new Set(entry.ranked.slice(0,3).filter(hash=>gold.has(hash))).size
+      scores.push(found/gold.size)
+      return {...entry,reviewed:true,found,relevant:gold.size}
+    }catch{return entry}
+  })
+  const recall3=scores.length?scores.reduce((a,b)=>a+b,0)/scores.length:undefined
+  return {history:entries,metrics:{queries,withResults,labeled:scores.length,recall3}}
+}
 function roster(){
   enabled()
   const dir=local('colleagues')
@@ -78,11 +102,27 @@ function roster(){
   return fs.readdirSync(dir).flatMap(name=>{
     if(!name.endsWith('.json'))return []
     try{
-      const {id,label,until,side,cards,allNotes,layers,peerZev,engines}=get(name.slice(0,-5))
-      return [{id,label,until,side,layers,peerZev,engines,canSend:mayAsk(id,true),canAsk:mayAsk(id),allNotes:allNotes===true,backendDefault:id===defaultPeer(),
-        history:history(id),expired:until!==0 && until<=Date.now(),notes:cards.map(c=>valid(c)?c.title:'已失效，需重新授权')}]
+      const {id,label,until,side,cards,allNotes,layers,peerZev,engines,auditQuestion}=get(name.slice(0,-5))
+      const person=identity(id)
+      return [{id,label:person.name||label,alias:label,avatar:person.avatar,until,side,layers,peerZev,engines,canSend:mayAsk(id,true),canAsk:mayAsk(id),allNotes:allNotes===true,backendDefault:id===defaultPeer(),
+        ...reviewedHistory(id),auditQuestion:auditQuestion===true,expired:until!==0 && until<=Date.now(),notes:cards.map(c=>valid(c)?c.title:'已失效，需重新授权')}]
     }catch{return []}
   })
+}
+type Profile={name:string,avatar?:string}
+function profile(input:unknown):Profile {
+  const {name,avatar}=input as Profile
+  if(typeof name!=='string'||(avatar!==undefined&&(typeof avatar!=='string'||avatar.length>24000||!/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(avatar))))throw denied()
+  return {name:name?nickname(name):'',avatar}
+}
+function identity(id='self'):Profile {
+  try{return profile(JSON.parse(fs.readFileSync(local('peer-profiles',id+'.json'),'utf8')))}catch{return {name:''}}
+}
+function saveProfile(id:string,input:unknown){
+  const value=JSON.stringify(profile(input))
+  if(JSON.stringify(identity(id))===value)return
+  fs.mkdirSync(local('peer-profiles'),{recursive:true,mode:0o700})
+  replace(local('peer-profiles',id+'.json'),value)
 }
 export function nickname(value:string){
   if(!/^[\p{L}\p{N}_. -]{1,32}$/u.test(value)||!value.trim()||redact(value)!==value)throw Error('请填写同事备注名（1–32 字）')
@@ -111,33 +151,64 @@ export async function servePeer(id:string,loopback=false,files=false){
   if((!files&&!granting(row))||(!reverse&&!row.persistent&&row.host!==address))throw denied()
   const key=Buffer.from(reverse?reverseKey(row):row.secret,'base64url')
   const clients=new Set<import('node:net').Socket>()
+  // Only the local send-file process can use the relay identity. Never send this key to the peer.
+  const relayKey=randomBytes(32)
+  const senders=new WeakSet<tls.TLSSocket>()
+  let waiting:tls.TLSSocket|undefined, outbound:tls.TLSSocket|undefined
   let incoming=false,lastOffer=0
+  async function accept(socket:tls.TLSSocket,offer:Offer){
+    const check=()=>{if(live(id,row.side).secret!==row.secret)throw denied()}
+    check()
+    if(!files||incoming||Date.now()-lastOffer<5000){socket.end('"BUSY"\n');return}
+    incoming=true;lastOffer=Date.now()
+    try{await receiveFile(socket,offer,check)}
+    catch{console.log('FILE_FAILED');socket.destroy()}
+    finally{incoming=false}
+  }
   let since=0,count=0,ranking=false
   const server=tls.createServer({...transport,dhparam:'auto',handshakeTimeout:4500,
-    pskCallback:(_,name)=>name==='mempool-read-v2'?key:null},socket=>{
+    pskCallback:(client,name)=>{
+      if(!reverse&&files&&name==='mempool-local-send'){senders.add(client);return relayKey}
+      return name==='mempool-read-v2'?key:null
+    }},socket=>{
     socket.on('error',()=>socket.destroy())
     socket.setTimeout(6000,()=>socket.destroy())
     void readLine(socket,4096).then(async line=>{
       const request:unknown=JSON.parse(line)
+      if(senders.has(socket)){
+        if((request as Offer)?.op!=='file'||live(id,'host').secret!==row.secret)throw denied()
+        const peer=waiting
+        if(!peer||peer.destroyed)return socket.end('"BUSY"\n')
+        waiting=undefined
+        socket.setTimeout(30000);peer.setTimeout(30000)
+        socket.once('close',()=>peer.destroy())
+        peer.once('close',()=>{if(!socket.writableEnded)socket.destroy()})
+        peer.write(line+'\n')
+        socket.pipe(peer).pipe(socket)
+        return
+      }
       const port=(request as {returnPort?:number})?.returnPort
       if(!reverse && typeof port==='number' && Number.isSafeInteger(port) && port>=1024 && port<=65535){
         const host=socket.remoteAddress??''
         if(live(id,'host').secret!==row.secret||!(privateIP(host)||loopback&&host==='127.0.0.1'))throw denied()
         const f=backFile(id)
         fs.mkdirSync(local('peer-return'),{recursive:true,mode:0o700})
-        replace(f,JSON.stringify({host,port,filesOnly:(request as {filesOnly?:boolean}).filesOnly===true,until:Date.now()+75000}))
-        return socket.end('"READY"\n')
-      }
-      if((request as Offer)?.op==='file'){
-        const check=()=>{if(live(id,row.side).secret!==row.secret)throw denied()}
-        check()
-        if(!files||incoming||Date.now()-lastOffer<5000)return socket.end('"BUSY"\n')
-        incoming=true;lastOffer=Date.now()
-        try{await receiveFile(socket,request as Offer,check)}
-        catch{console.log('FILE_FAILED');socket.destroy()}
-        finally{incoming=false}
+        const relay=files&&(request as {pull?:boolean}).pull===true
+        if(relay){
+          socket.write(JSON.stringify({listen:true,profile:identity()})+'\n')
+          const hello=JSON.parse(await readLine(socket,30000))
+          if(live(id,'host').secret!==row.secret)throw denied()
+          saveProfile(id,hello)
+          waiting?.destroy()
+          waiting=socket
+          socket.setTimeout(45000)
+          socket.once('close',()=>{if(waiting===socket)waiting=undefined})
+        }
+        replace(f,JSON.stringify({host,port,...(relay?{relay:relayKey.toString('base64url')}:{}),filesOnly:(request as {filesOnly?:boolean}).filesOnly===true,until:Date.now()+75000}))
+        if(!relay)socket.end('"READY"\n')
         return
       }
+      if((request as Offer)?.op==='file')return accept(socket,request as Offer)
       const catalog=JSON.stringify(request)==='{"op":"catalog"}'
       const op=(request as {op?:string})?.op
       const engine=op==='search'?engineName((request as Search).engine):'basic'
@@ -177,6 +248,7 @@ export async function servePeer(id:string,loopback=false,files=false){
       // Recheck the grant after retrieval, never expose raw storage or execute requests.
       if(JSON.stringify(live(id,row.side))!==JSON.stringify(current))throw denied()
       record(id,q,answer?.selected.map(n=>n.title)??['目录 · '+corpus.length+' 张'],answer?{
+        ...(op==='search'&&(request as Search).auditQuestion===true?{original:redactLocal(q)}:{}),
         engine,rankings:answer.rankings,used:answer.used,skipped:answer.skipped,reason:answer.reason,ms:Math.round(performance.now()-started),
         ranked:answer.selected.map(n=>n.hash),outcome:answer.selected.length?'hit':'miss'
       }:{outcome:'catalog'})
@@ -197,7 +269,24 @@ export async function servePeer(id:string,loopback=false,files=false){
       if(!a||typeof a==='string'||closed||checking)return
       checking=true
       try{
-        await queryPeer(id,{returnPort:a.port,filesOnly:!granting(live(id,row.side))},loopback)
+        await queryPeer(id,{returnPort:a.port,filesOnly:!granting(live(id,row.side)),pull:files},loopback,undefined,async socket=>{
+          if(closed){socket.destroy();return}
+          if(incoming){socket.destroy();return}
+          outbound?.destroy()
+          outbound=socket
+          socket.setTimeout(50000,()=>socket.destroy())
+          try{
+            const offer=JSON.parse(await readLine(socket,4096))
+            if(offer?.op!=='file')throw denied()
+            await accept(socket,offer)
+          }catch{socket.destroy()}
+          finally{
+            if(outbound===socket){
+              outbound=undefined
+              if(!closed)setTimeout(()=>void announce(),500).unref()
+            }
+          }
+        })
         report('READY')
       }catch(error){
         const message=error instanceof Error?error.message:''
@@ -207,14 +296,14 @@ export async function servePeer(id:string,loopback=false,files=false){
     const stop=()=>{
       if(closed)return
       closed=true
-      clearInterval(timer);stopDiscovery?.();server.close();for(const s of clients)s.destroy()
+      outbound?.destroy();relayKey.fill(0);clearInterval(timer);stopDiscovery?.();server.close();for(const s of clients)s.destroy()
       key.fill(0);process.stdin.pause();resolve()
     }
     const timer=setInterval(()=>{
       try{
         const current=live(id,row.side)
         if(current.secret!==row.secret||(!files&&!granting(current))||address!==lanHost(loopback))return stop()
-        if(reverse && ++ticks%2===0)void announce()
+        if(reverse && ++ticks%2===0 && !incoming)void announce()
       }catch{stop()}
     },15000)
     process.stdin.once('end',stop);process.stdin.resume()
@@ -228,15 +317,20 @@ export async function servePeer(id:string,loopback=false,files=false){
     })
   })
 }
-type Search={op:'search',engine:string,question:string}
-async function queryPeer(id:string,input:string|null|{returnPort:number,filesOnly?:boolean}|Search|{op:'engines'}|Offer,loopback=false,data?:Buffer){
+type Search={auditQuestion?:boolean,op:'search',engine:string,question:string}
+async function queryPeer(id:string,input:string|null|{returnPort:number,filesOnly?:boolean,pull?:boolean}|Search|{op:'engines'}|Offer,loopback=false,data?:Buffer,listen?:(s:tls.TLSSocket)=>Promise<void>){
   const q=input===null?{op:'catalog'}:typeof input==='object'?input:question(input),row=endpoint(id,!!data)
   if(!(privateIP(row.host)||loopback&&row.host==='127.0.0.1'))throw denied()
+  const relay=data&&row.side==='host'?JSON.parse(fs.readFileSync(backFile(id),'utf8')).relay:undefined
+  if(relay){
+    const self=live(id,'host')
+    row.host=lanHost(loopback);row.port=self.port
+  }
   let sent=false
   async function attempt(host:string,port:number){
     const socket=tls.connect({...transport,host,port,rejectUnauthorized:false,
-      pskCallback:()=>({identity:'mempool-read-v2',psk:Buffer.from(row.secret,'base64url')})})
-    let reason='对方未响应，请检查网络'
+      pskCallback:()=>({identity:relay?'mempool-local-send':'mempool-read-v2',psk:Buffer.from(relay||row.secret,'base64url')})})
+    let retained=false,reason='对方未响应，请检查网络'
     socket.on('error',e=>{
       const code=(e as NodeJS.ErrnoException).code
       if(code==='ECONNREFUSED')reason='对方端口拒绝连接，请确认胶囊已打开'
@@ -269,6 +363,13 @@ async function queryPeer(id:string,input:string|null|{returnPort:number,filesOnl
         return JSON.stringify(result.filter(s=>choices.includes(s)))
       }
       if(input && typeof input==='object' && 'returnPort' in input){
+        if(input.pull&&listen&&(result as {listen?:boolean})?.listen===true){
+          saveProfile(id,(result as {profile:unknown}).profile)
+          socket.write(JSON.stringify(identity())+'\n')
+          retained=true
+          void listen(socket)
+          return 'READY'
+        }
         if(result!=='READY')throw denied()
         return 'READY'
       }
@@ -279,7 +380,7 @@ async function queryPeer(id:string,input:string|null|{returnPort:number,filesOnl
       }
       if(typeof result!=='string')throw denied()
       return contextHeader+'\n'+redact(result)
-    }catch{throw sent?denied():Error(reason)}finally{clearTimeout(end);socket.destroy()}
+    }catch{throw sent?denied():Error(reason)}finally{clearTimeout(end);if(!retained)socket.destroy()}
   }
   try{return await attempt(row.host,row.port)}catch(error){
     // Never replay a question after writing to an authenticated connection.
@@ -297,13 +398,20 @@ async function queryPeer(id:string,input:string|null|{returnPort:number,filesOnl
 }
 export async function sendFile(id:string,file:string,loopback=false){
   enabled()
-  endpoint(id,true)
-  const {header,data}=prepareFile(file)
-  return queryPeer(id,header,loopback,data)
+  get(id)
+  try{endpoint(id,true)}catch{return 'OFFLINE'}
+  let packet
+  try{packet=prepareFile(file)}catch{return 'INVALID'}
+  try{return await queryPeer(id,packet.header,loopback,packet.data)}
+  catch(error){
+    if(error instanceof Error&&error.message.includes('拒绝连接'))return 'REFUSED'
+    return 'UNCONFIRMED'
+  }
 }
 export async function ask(id:string,input:string,loopback=false,engine='basic'){
   const text=question(input)
-  return queryPeer(id,engine==='basic'?text:{op:'search',engine:engineName(engine),question:text},loopback)
+  const auditQuestion=get(id).auditQuestion===true
+  return queryPeer(id,engine==='basic'&&!auditQuestion?text:{op:'search',engine:engineName(engine),question:text,auditQuestion},loopback)
 }
 export async function colleague(action:string,value:string,ids:string[]=[],engine='basic'){
   enabled()
@@ -319,6 +427,13 @@ export async function colleague(action:string,value:string,ids:string[]=[],engin
       return 'OK'
     })
   }
+  if(action==='audit-on'||action==='audit-off'){
+    return locked(file(value),()=>{
+      const row=live(value,get(value).side)
+      replace(file(value),JSON.stringify({...row,auditQuestion:action==='audit-on'}))
+      return 'OK'
+    })
+  }
   if(action==='eval'){
     file(value)
     const input=JSON.parse(fs.readFileSync(0,'utf8'))
@@ -326,7 +441,20 @@ export async function colleague(action:string,value:string,ids:string[]=[],engin
       get(value)
       const entry=history(value).find(e=>e.id===input.id)
       if(!entry||!['hit','miss'].includes(entry.outcome??''))throw denied()
-      const item={...entry,question:question(input.question),expected:question(input.expected)}
+      const labels:string[]=input.labels?question(input.labels).split('|').map(t=>t.trim()).filter(Boolean):[]
+      let gold:string[]|undefined
+      if(labels.length){
+        if(!Array.isArray(entry.ranked))throw denied()
+        const row=live(value,get(value).side)
+        const scope=row.allNotes?allCards():row.cards.filter(valid)
+        const catalog=[...scope,...extraNotes(row.layers??[],'')]
+        gold=[...new Set(labels.map(label=>{
+          const matches=catalog.filter(n=>n.title===label||n.hash===label)
+          if(matches.length!==1)throw Error('证据标题不存在或重名，请核对授权笔记')
+          return matches[0].hash
+        }))]
+      }
+      const item={...entry,question:entry.original??question(input.question),expected:question(input.expected),gold}
       create(local('peer-eval',value,entry.id+'.json'),JSON.stringify(item))
       return 'OK'
     })
@@ -340,6 +468,11 @@ export async function colleague(action:string,value:string,ids:string[]=[],engin
       replace(f,JSON.stringify({...row,peerZev:action==='zev-on'}))
       return 'OK'
     })
+  }
+  if(action==='profile')return JSON.stringify(identity())
+  if(action==='profile-set'){
+    saveProfile('self',JSON.parse(fs.readFileSync(0,'utf8')))
+    return 'OK'
   }
   if(action==='list')return JSON.stringify(roster())
   if(action==='send-file')return sendFile(value,fs.readFileSync(0,'utf8'))
@@ -359,6 +492,7 @@ export async function colleague(action:string,value:string,ids:string[]=[],engin
       if(action==='remove'){
         get(value);fs.unlinkSync(f)
         fs.rmSync(backFile(value),{force:true})
+        fs.rmSync(local('peer-profiles',value+'.json'),{force:true})
         fs.rmSync(local('peer-audit',value+'.json'),{force:true})
         fs.rmSync(local('peer-eval',value),{recursive:true,force:true})
         return 'REMOVED'
@@ -397,7 +531,7 @@ export function peerTools(loopback=false):Plugin{
       return {source:row.label,title,excerpt:await queryPeer(id,title,loopback)}
     }
     if(name==='memory_peer_catalog')return queryPeer(args.peer_id,null,loopback)
-    if(name==='memory_peers')return roster().filter(r=>r.canAsk&&!r.expired).map(({id,label,until})=>({id,label,until}))
+    if(name==='memory_peers')return roster().filter(r=>r.canAsk&&!r.expired).map(({id,alias,until})=>({id,label:alias,until}))
     if(name==='memory_peer_engines')return queryPeer(args.peer_id,{op:'engines'},loopback)
     return ask(args.peer_id,args.question,loopback,args.engine)
   }}

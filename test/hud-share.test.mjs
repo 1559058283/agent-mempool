@@ -16,7 +16,7 @@ test('HUD 共享确认、异步保存、权限回显与失败恢复',{skip:proce
   const src=fs.readFileSync(new URL('../macos/MempoolPopover.swift',import.meta.url),'utf8')
   assert.match(src,/if !inside && .*self.model.holdingShare/)
   assert.match(src,/if inside \{ model.resumeHover\(\) \}/)
-  assert.equal(src.match(/toggleStyle\(ShareSwitchStyle\(\)\)/g)?.length,2)
+  assert.equal(src.match(/toggleStyle\(ShareSwitchStyle\(\)\)/g)?.length,3)
   assert.ok(src.includes("configuration.isOn ? mint : muted"))
   function section(a,b){
     const start=src.indexOf(a),end=src.indexOf(b,start)
@@ -28,11 +28,14 @@ test('HUD 共享确认、异步保存、权限回显与失败恢复',{skip:proce
 import SwiftUI
 let localEngines=["local-bm25","sag2"]
 struct PeerQuery:Decodable {}
+struct PeerMetrics:Decodable {}
 ${section('private struct Colleague:','\n}')}
 }
 enum Tab {case collaboration}
 private final class Model: ObservableObject {
   let tab=Tab.collaboration
+  var peerPage=0, sendingFile=false
+  var pendingFile:URL?
   var colleagues=[Colleague]()
   var success=false
   var confirm=true
@@ -63,6 +66,21 @@ enum Mem {
 _ = NSApplication.shared
 private let m=Model()
 m.colleagues=[try! JSONDecoder().decode(Colleague.self,from:Data(#"{"id":"${id}","side":"host","until":0,"expired":false,"notes":[],"label":"fixture"}"#.utf8))]
+m.peerPage=1
+m.pendingFile=URL(fileURLWithPath:"/tmp/file.txt")
+precondition(m.holdingShare)
+m.pendingFile=nil
+precondition(!m.holdingShare)
+m.confirm=false
+m.auditConsent(m.colleagues[0],false)
+Mem.pending!()
+precondition(m.colleagues[0].auditQuestion==false)
+m.auditConsent(m.colleagues[0],true)
+precondition(Mem.pending==nil && m.colleagues[0].auditQuestion==false)
+m.confirm=true
+m.auditConsent(m.colleagues[0],true)
+Mem.pending!()
+precondition(m.colleagues[0].auditQuestion==true)
 m.confirm=false
 m.setFullShare(m.colleagues[0],enabled:true)
 precondition(m.holdingShare && Mem.pending==nil && !m.colleagues[0].sharesEverything)
