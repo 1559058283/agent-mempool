@@ -30,3 +30,9 @@
 !/skills/*.bin
 !/config/mempool-peer.md
 !/macos/Mempool.icns
+
+!/windows/
+!/windows/Start.cmd
+!/windows/Capsule.ps1
+!/windows/bridge.mjs
+!/windows/README.md

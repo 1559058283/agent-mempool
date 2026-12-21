@@ -47,9 +47,10 @@ export function selectContext(notes:SharedNote[],input:string,prior?:Focus){
   const words=keys(q),symbols=codeSymbols(q)
   const ranked=notes.flatMap(note=>{
     const plain=note.lines.join('\n')
-    const title=score(words,note.title),matched=score(words,note.title+' '+plain)
+    const tokens=new Set(terms(note.title+' '+plain))
+    const title=score(words,note.title),matched=words.filter(k=>tokens.has(k)).length
     const priorIndex=scope.indexOf(note.hash)
-    if(symbols.some(k=>!terms(note.title+' '+plain).includes(k)))return []
+    if(symbols.some(k=>!tokens.has(k)))return []
     if(follow&&previous.length&&priorIndex<0)return []
     const scoped=!!follow&&priorIndex>=0
     if(!scoped&&(!matched||matched<Math.ceil(words.length*.35)))return []

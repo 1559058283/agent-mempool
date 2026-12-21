@@ -31,3 +31,14 @@ test('Grok 与 Muse 独立上报、权限隔离、脱敏、完成和超时',asyn
   const stale=(await usage([],Date.now()+310000)).compact
   assert.equal(stale.tasks.length+stale.ends.length,0)
 })
+
+test('空清单在两次刷新间复用，6 秒后重新探测',async()=>{
+  const now=new Date().setHours(12,0,0,0)
+  const file=path.join(home,'usage-files.json')
+  const stamp=()=>JSON.parse(fs.readFileSync(file,'utf8')).at
+  await usage([],now)
+  await usage(undefined,now+2000)
+  assert.equal(stamp(),now)
+  await usage(undefined,now+6000)
+  assert.equal(stamp(),now+6000)
+})

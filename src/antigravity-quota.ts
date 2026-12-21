@@ -1,7 +1,7 @@
 import {execFile} from 'node:child_process'
 import {accessSync,constants} from 'node:fs'
 import {homedir} from 'node:os'
-import {join} from 'node:path'
+import {join,win32} from 'node:path'
 import {promisify} from 'node:util'
 
 type Window = {minutes:number,remaining:number,resets_at:number|null}
@@ -61,10 +61,17 @@ async function systemProxyEnv(baseEnv:NodeJS.ProcessEnv):Promise<Record<string,s
   } catch { return {} }
 }
 
+export function windowsAgyPaths(home:string,env:NodeJS.ProcessEnv){
+  const roots=[win32.join(home,'.local','bin'),win32.join(home,'.antigravity','bin'),
+    win32.join(home,'AppData','Local','Programs','Antigravity','bin'),
+    ...(env.PATH??'').split(';').filter(s=>/^[a-z]:[\\/]/i.test(s)&&!s.includes('..'))]
+  return [...new Set(roots.map(s=>win32.join(s,'agy.exe')))]
+}
+
 export async function antigravityQuota() {
   // Finder launches have a minimal PATH. Never resolve an executable from a project.
   const home=homedir()
-  const bin=[join(home,'.local/bin/agy'),'/opt/homebrew/bin/agy','/usr/local/bin/agy'].find(file=>{
+  const bin=(process.platform==='win32'?windowsAgyPaths(home,process.env):[join(home,'.local/bin/agy'),'/opt/homebrew/bin/agy','/usr/local/bin/agy']).find(file=>{
     try {accessSync(file,constants.X_OK);return true} catch {return false}
   })
   if(!bin) return {state:'missing'}
@@ -75,7 +82,7 @@ export async function antigravityQuota() {
     if(attempt>0) await sleep(600*attempt)
     try {
       const {stdout}=await execFileAsync(bin,['usage','--json'],{
-        cwd:home,env,timeout:20000,maxBuffer:128*1024,killSignal:'SIGKILL'
+        cwd:home,env,windowsHide:true,timeout:20000,maxBuffer:128*1024,killSignal:'SIGKILL'
       })
       return antigravityAllowance(JSON.parse(stdout))
     } catch(e:any) {

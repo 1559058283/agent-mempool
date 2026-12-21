@@ -1,0 +1,101 @@
+﻿$ErrorActionPreference='Stop'
+Add-Type -AssemblyName PresentationFramework
+[xml]$layout=@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Mempool" Width="320" SizeToContent="Height" WindowStyle="None" AllowsTransparency="True" Background="Transparent" Topmost="True" ResizeMode="NoResize" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="#F5F7FA">
+<Window.Resources>
+<Style TargetType="Button"><Setter Property="Background" Value="#8BE7CF"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Foreground" Value="#102521"/><Setter Property="Padding" Value="9,5"/><Setter Property="Cursor" Value="Hand"/></Style>
+<Style TargetType="TextBox"><Setter Property="Padding" Value="6"/><Setter Property="Margin" Value="0,5"/><Setter Property="Background" Value="#24282B"/><Setter Property="Foreground" Value="White"/><Setter Property="BorderBrush" Value="#394245"/></Style>
+</Window.Resources>
+<Border CornerRadius="19" Background="#FA111417" BorderBrush="#353B3F" BorderThickness="1" Padding="14,7">
+<StackPanel>
+<DockPanel Name="Bar" Background="Transparent" Height="26">
+<TextBlock Text="●  Mempool" FontWeight="SemiBold" Foreground="#8BE7CF" VerticalAlignment="Center"/>
+<Button Name="Exit" DockPanel.Dock="Right" Content="×" Background="Transparent" Foreground="White" ToolTip="退出"/>
+<TextBlock Name="Summary" Text="读取中…" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+</DockPanel>
+<StackPanel Name="Panel" Visibility="Collapsed" Margin="0,10,0,8">
+<TextBlock Text="用量与额度" FontSize="17" FontWeight="SemiBold"/>
+<TextBlock Name="Codex" Margin="0,9" TextWrapping="Wrap"/>
+<TextBlock Name="Agy" Text="正在查询 Antigravity CLI…" TextWrapping="Wrap" Foreground="#A4C9FF"/>
+<Button Name="Reload" Margin="0,12" Content="刷新用量"/>
+<Separator Background="#394245"/>
+<TextBlock Text="向同事的知识库提问" FontSize="15" Margin="0,10,0,4"/>
+<TextBlock Text="粘贴同事的连接码，核对两端校验码后由对方确认。" TextWrapping="Wrap" Foreground="#BBC3CC"/>
+<PasswordBox Name="Code" Padding="6" Margin="0,6"/>
+<Button Name="Connect" Content="连接同事"/>
+<ComboBox Name="Peers" Margin="0,10,0,0" DisplayMemberPath="label" Padding="5"/>
+<TextBox Name="Question" MaxLength="120" ToolTip="仅输入简短主题，勿发敏感信息"/>
+<Button Name="Ask" Content="查授权笔记"/>
+<TextBox Name="Answer" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="126" VerticalScrollBarVisibility="Auto" Text="仅在点击查询时发送主题。"/>
+</StackPanel></StackPanel></Border></Window>
+'@
+$w=[Windows.Markup.XamlReader]::Load(([System.Xml.XmlNodeReader]::new($layout)))
+foreach($n in 'Panel Bar Summary Exit Codex Agy Reload Code Connect Peers Question Ask Answer'.Split(' ')){Set-Variable -Name $n -Value $w.FindName($n)}
+if($args -contains '-Check'){Write-Output 'WPF OK';return}
+$w.Left=[Windows.SystemParameters]::WorkArea.Right-344
+$w.Top=[Windows.SystemParameters]::WorkArea.Top+22
+$p=New-Object Diagnostics.Process
+$p.StartInfo.FileName=(Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+$p.StartInfo.Arguments='bridge.mjs'
+$p.StartInfo.WorkingDirectory=$PSScriptRoot
+$p.StartInfo.UseShellExecute=$false
+$p.StartInfo.CreateNoWindow=$true
+$p.StartInfo.RedirectStandardInput=$true
+$p.StartInfo.RedirectStandardOutput=$true
+$p.StartInfo.StandardOutputEncoding=[Text.Encoding]::UTF8
+[void]$p.Start()
+$writer=[IO.StreamWriter]::new($p.StandardInput.BaseStream,[Text.UTF8Encoding]::new($false))
+$writer.AutoFlush=$true
+function send($op,$text='',$id=''){
+ if(!$p.HasExited){$writer.WriteLine((@{op=$op;text=$text;id=$id}|ConvertTo-Json -Compress))}
+}
+function quotaText($rows){
+ $parts=foreach($win in $rows){if($null -ne $win -and (!$win.resets_at -or $win.resets_at -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())){ $label=if($win.minutes -eq 300){'5h'}elseif($win.minutes -eq 10080){'7d'}else{"$($win.minutes)m"}; "$label $([math]::Round($win.remaining))%" }}
+ if(!$parts){return '暂无读数'}
+ return $parts -join '   '
+}
+function render($msg){
+ $v=$msg.data
+ switch($msg.kind){
+ 'meter' {$Codex.Text="Codex   $(quotaText $v.codex)  ·  今日 $($v.tokens) tokens"}
+ 'quota' {
+  if($v.state -eq 'ready'){
+   $lines=foreach($b in $v.snapshot.buckets){"$($b.name)   $(quotaText $b.windows)"}
+   $Agy.Text=$lines -join "`n"
+   $Summary.Text=@($lines)[0]
+  }else{
+   $Summary.Text='AGY · 暂无读数'
+   $Agy.Text="Antigravity · $($v.state)  请检查 agy 安装与登录"
+  }
+ }
+ 'list' {$Peers.ItemsSource=@($v);if($Peers.Items.Count -eq 1){$Peers.SelectedIndex=0}}
+ 'verify' {$Answer.Text="请双方核对 $v，等待对方确认"}
+ 'connect' {$Answer.Text='连接成功，请选择同事并输入主题。'}
+ 'ask' {$Answer.Text=$v}
+ 'error' {$Answer.Text="操作未完成 ($v)，请检查登录、网络及授权。"}
+ }
+}
+$script:line=$p.StandardOutput.ReadLineAsync()
+$timer=New-Object Windows.Threading.DispatcherTimer
+$timer.Interval=[TimeSpan]::FromMilliseconds(250)
+$script:next=[datetime]::MinValue
+$timer.Add_Tick({
+ if($p.HasExited){$Summary.Text='已断开，请重启';$timer.Stop();return}
+ if($script:line.IsCompleted){
+  $s=$script:line.Result
+  $script:line=$p.StandardOutput.ReadLineAsync()
+  if($s){render ($s|ConvertFrom-Json)}
+ }
+ if([datetime]::Now -ge $script:next){send 'meter';send 'quota';$script:next=[datetime]::Now.AddMinutes(5)}
+})
+$Bar.Add_MouseLeftButtonDown({if($_.ClickCount -eq 2){$Panel.Visibility='Collapsed'}else{$w.DragMove()}})
+$w.Add_MouseEnter({$Panel.Visibility='Visible'})
+$w.Add_MouseLeave({if(!$Panel.IsKeyboardFocusWithin -and !$Peers.IsDropDownOpen){$Panel.Visibility='Collapsed'}})
+$w.Add_KeyDown({if($_.Key -eq 'Escape'){$Panel.Visibility='Collapsed'}})
+$Exit.Add_Click({$w.Close()})
+$Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list'})
+$Connect.Add_Click({send 'connect' ($Code.Password.Trim());$Code.Clear();$Answer.Text='正在连接…'})
+$Ask.Add_Click({if($Peers.SelectedItem -and $Question.Text.Trim()){send 'ask' $Question.Text.Trim() $Peers.SelectedItem.id;$Answer.Text='正在检索…'}else{$Answer.Text='请选择同事并输入主题。'}})
+$timer.Start()
+send 'list'
+try{[void]$w.ShowDialog()}finally{$timer.Stop();$writer.Close();if(!$p.WaitForExit(1200)){$p.Kill()};$p.Dispose()}

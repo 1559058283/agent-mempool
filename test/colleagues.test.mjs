@@ -72,6 +72,8 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
   assert.deepEqual(JSON.parse(ask('bob',bob.id)),{titles:['Cedar']})
   assert.equal(ask('bob',alice.id),'DENIED')
   assert.equal(mcp('alice','memory_peer_catalog',{peer_id:alice.id},{MEMPOOL_COLLAB:'0'}).isError,true)
+  assert.throws(()=>mem('alice',['colleague','ask',alice.id],'x'.repeat(513)),/512/)
+  assert.match(ask('alice',alice.id,'DeltaRouter'),/Orchid/)
   const first=ask('alice',alice.id,'Orchid')
   assert.match(first,/DeltaRouter/);assert.doesNotMatch(first,/FakeSensitive|OtherRoute/)
   assert.doesNotMatch(ask('alice',alice.id,'Cedar'),/OtherRoute/)

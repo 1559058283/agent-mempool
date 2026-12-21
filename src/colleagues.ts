@@ -248,6 +248,7 @@ export async function ask(id:string,input:string,loopback=false){
 export async function colleague(action:string,value:string,ids:string[]=[]){
   enabled()
   if(action==='nearby'||action==='near-join')return (await import('./nearby.js')).nearby(value,action==='near-join')
+  if(action==='ask')return ask(value,fs.readFileSync(0,'utf8').trim())
   if(action==='list')return JSON.stringify(roster())
   if(action==='serve'){await servePeer(value);return 'STOPPED'}
   if(action==='backend-on'||action==='backend-off') {

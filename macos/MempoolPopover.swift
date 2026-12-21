@@ -1173,6 +1173,60 @@ private struct PeerQuery:Decodable,Identifiable {
     let at:Double
     let hits:[String]
 }
+private struct RemoteLookup: View {
+    let peers: [Colleague]
+    let focus: FocusState<Bool>.Binding
+    @State private var selected = ""
+    @State private var query = ""
+    @State private var result = ""
+    @State private var pending = false
+
+    private var target: Colleague? { peers.first { $0.id == selected } }
+    private var valid: Bool {
+        target != nil && !pending && !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && query.utf16.count <= 512
+    }
+    private func submit() {
+        guard valid, let id = target?.id else { return }
+        pending = true
+        result = ""
+        focus.wrappedValue = false
+        Mem.run(["colleague","ask",id],input:query) { response in
+            pending = false
+            guard selected == id else { return }
+            switch response {
+            case .success(let data): result = String(decoding:data,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
+            case .failure: result = "查询未完成，请检查双方网络和共享授权。"
+            }
+        }
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Label("在对方电脑查",systemImage:"magnifyingglass").fontWeight(.semibold)
+                Spacer()
+                Menu(target?.label ?? "选择同事") {
+                    ForEach(peers) { p in
+                        Button(p.label) { selected = p.id; result = "" }
+                    }
+                }.fixedSize().disabled(pending)
+            }
+            HStack {
+                TextField("输入关键词",text:$query).focused(focus).onSubmit(submit)
+                    .disabled(pending).onChange(of:query) { _,_ in result = "" }
+                if pending { ProgressView().controlSize(.small) }
+                else {
+                    Button("查询",action:submit).buttonStyle(InteractivePillButtonStyle(prominent:true)).disabled(!valid)
+                }
+            }
+            Text(query.utf16.count > 512 ? "关键词过长，最多 512 字" : "只发送输入的关键词，仅查对方授权内容。无需检索插件。")
+                .font(.caption).foregroundStyle(.secondary)
+            if !result.isEmpty && target != nil {
+                Text(verbatim:result).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            }
+        }.padding(16).onAppear { if peers.count == 1 { selected = peers[0].id } }
+    }
+}
+
 private struct Colleague:Decodable,Identifiable {
     static let shareOptions=[("project","温池 · 全部有效项目笔记"),("personal","温池 · 已确认的个人笔记"),("hot","热池 · 任务快照与临时进度"),("cold","冷池 · 所有已归档的对话")]
     var sharesEverything:Bool {
@@ -1267,7 +1321,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.0" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.1" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     private func showRelease(_ tag:String, cached:Bool=false) {
         let newer=String(tag.dropFirst()).compare(version,options:.numeric) == .orderedDescending
@@ -1645,11 +1699,10 @@ private final class PanelModel: ObservableObject {
         }
     }
     var agyLoading: Bool { agyState == "loading" }
-    var antigravity: AntigravityQuota? { agySnapshot?.fresh(at:Date()) ?? meter?.antigravity_quota }
+    var antigravity: AntigravityQuota? { agySnapshot?.fresh(at:Date()) }
     var agyLabel: String {
         if agyLoading { return "刷新中…" }
         if agySnapshot?.fresh(at:Date()) != nil { return agyState == "ready" ? "agy CLI" : "上次读数" }
-        if meter?.antigravity_quota != nil { return "Codex Pacer" }
         switch agyState {
         case "missing": return "未找到 agy CLI"
         case "unsupported": return "请更新 agy CLI"
@@ -1704,6 +1757,7 @@ private final class PanelModel: ObservableObject {
     @Published var showDailySummary: Bool {
         didSet { preferences.set(showDailySummary, forKey:"showDailySummary") }
     }
+    private var lastWalletRead = Date.distantPast
     private let walletQueue = DispatchQueue(label: "mempool.wallet", qos: .utility)
     private let readings = LiveReadings()
     var meter: Meter? { readings.meter }
@@ -1939,12 +1993,15 @@ private final class PanelModel: ObservableObject {
     private var requests: FileHandle?
     func refreshMeter(force: Bool = false) {
         if visibleProviders.contains("antigravity") { checkAntigravity(force:force) }
-        walletQueue.async { [weak self] in
-            let history = UserDefaults(suiteName: "com.codexpacer.app")?.data(forKey: "deepseekBalanceHistory")
-            let reading = WalletReading(history)
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.readings.wallet != reading else { return }
-                self.readings.wallet = reading
+        if visibleProviders.contains("deepseek") && (force || Date().timeIntervalSince(lastWalletRead) >= 60) {
+            lastWalletRead = Date()
+            walletQueue.async { [weak self] in
+                let history = UserDefaults(suiteName: "com.codexpacer.app")?.data(forKey: "deepseekBalanceHistory")
+                let reading = WalletReading(history)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.readings.wallet != reading else { return }
+                    self.readings.wallet = reading
+                }
             }
         }
         guard !checking else { return }
@@ -4936,10 +4993,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 if self.model.visibleProviders.contains("muse") || (self.model.tab == .usage && (self.expanded || self.popover.isShown)) { self.model.checkMuse() }
                 if (self.expanded || self.popover.isShown) && Date().timeIntervalSince(self.lastLibraryRefresh) >= 60 {
                     self.lastLibraryRefresh = Date()
-                    self.model.refresh()
+                    switch self.model.tab {
+                    case .collaboration: self.model.refreshPeers()
+                    case .favorites, .memory: self.model.refresh()
+                    case .usage: break
+                    }
                 }
             }
         }
+        refreshTimer?.tolerance = 0.2
         model.restorePlacement = { [weak self] in
             guard let self else {return}
             self.model.dockTop=false;self.model.vertical=false
@@ -5641,6 +5703,10 @@ private extension PanelView {
                 }
             } else {
                 scroll {
+                    let available = model.colleagues.filter { $0.canAsk == true && !$0.expired }
+                    if !model.pairing && !available.isEmpty {
+                        card { RemoteLookup(peers:available,focus:$searching) }
+                    }
                     if !model.pairing || model.nearbyActive { nearbyCard }
                     if !model.nearbyActive { directPairCard }
                     section("长期协作","每位同事单独授权。分享方会记录查询时间、脱敏关键词和命中标题。")

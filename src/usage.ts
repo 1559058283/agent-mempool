@@ -57,43 +57,6 @@ function claudeQuota(now:number):Quota|null {
     return windows.length?{observed_at:captured_at*1000,windows}:null
   } catch {return null}
 }
-type BucketWindow={minutes:number,remaining:number,resets_at:number|null}
-type Bucket={id:string,name:string,windows:BucketWindow[]}
-function antigravityQuota(now:number) {
-  const dir=path.join(userHome(),'Library/Application Support/CodexPacerIsland/CurrentCycle/Antigravity')
-  // Pacer v1 encodes Swift Date as seconds since 2001, including capturedAt and resetsAt.
-  const appleEpoch=978307200
-  let latest:{observed_at:number,buckets:Bucket[]}|null=null
-  for(const entry of entries(dir)) {
-    if(!entry.isFile()||!/^cycle-[a-f0-9]{64}\.json$/.test(entry.name)) continue
-    const raw=readSafe(path.join(dir,entry.name),4*1024*1024)
-    if(!raw) continue
-    try {
-      const {version,snapshot}=JSON.parse(raw)
-      if(version!==1||!Number.isFinite(snapshot?.capturedAt)||!Array.isArray(snapshot.buckets)) continue
-      const observed=(snapshot.capturedAt+appleEpoch)*1000
-      if(observed>now || observed<=(latest?.observed_at??0)) continue
-      const buckets:Bucket[]=[]
-      for(const b of snapshot.buckets) {
-        if(typeof b?.id!=='string'||!b.id.match(/^[a-z0-9_-]{1,32}$/i)||!Array.isArray(b.windows)) continue
-        const windows:BucketWindow[]=[]
-        for(const w of b.windows) {
-          if(!Number.isSafeInteger(w?.durationMinutes)||w.durationMinutes<=0||!Number.isFinite(w.usedPercent)||
-            w.usedPercent<0||w.usedPercent>100||windows.some(v=>v.minutes===w.durationMinutes)) continue
-          const reset=Number.isFinite(w.resetsAt)?w.resetsAt+appleEpoch:null
-          if(reset!==null ? reset*1000<=now : now-observed>Math.min(w.durationMinutes,60)*60000) continue
-          windows.push({minutes:w.durationMinutes,remaining:100-w.usedPercent,resets_at:reset})
-        }
-        if(windows.length && !buckets.some(v=>v.id===b.id)) {
-          const name=b.id==='3p'?'Claude / GPT':b.id==='gemini'?'Gemini':b.id
-          buckets.push({id:b.id,name,windows})
-        }
-      }
-      latest={observed_at:observed,buckets}
-    } catch { /* Skip malformed snapshots, including concurrent replacements. */ }
-  }
-  return latest?.buckets.length?latest:null
-}
 function add(to:Counts,part:Counts,sign=1) {
   for(const k of Object.keys(part) as (keyof Counts)[]) to[k]+=sign*part[k]
 }
@@ -176,10 +139,13 @@ export async function usage(candidates?:Pick<SessionSource,'client'|'file'|'mtim
   const roots:Record<string,string>={codex:path.join(codexHome(),'sessions'),claude:path.join(claudeHome(),'projects'),antigravity:agBrain}
   type Row=Pick<SessionSource,'client'|'file'|'mtime'>
   const inventory=local('usage-files.json')
-  let recent:Row[]=[]
+  let recent:Row[]=[],fresh=false
   try {
     const memo=JSON.parse(fs.readFileSync(inventory,'utf8'))
-    if(memo.start===start&&now-memo.at<30000&&Array.isArray(memo.rows)) recent=memo.rows
+    if(memo.start===start && Array.isArray(memo.rows) && now>=memo.at && now-memo.at<(memo.rows.length?30000:6000)) {
+      recent=memo.rows
+      fresh=true
+    }
   } catch {}
   function walk(client:string,dir:string):Row[] {
     return entries(dir).flatMap(e=>{
@@ -192,7 +158,7 @@ export async function usage(candidates?:Pick<SessionSource,'client'|'file'|'mtim
   }
   let rows:Row[]
   if(candidates) rows=candidates.filter(r=>r.mtime>=Math.min(start,now-120000))
-  else if(recent.length && !otherClients.length) {
+  else if(fresh && !otherClients.length) {
     rows=recent.flatMap(r=>{
       if(!roots[r.client]) return [{...r,file:''}]
       if(!r.file.startsWith(roots[r.client]+path.sep)||!safePath(r.file)||!r.file.endsWith('.jsonl')) return []
@@ -208,7 +174,7 @@ export async function usage(candidates?:Pick<SessionSource,'client'|'file'|'mtim
     }
   }
   if(otherClients.length) rows.push(...otherClients.filter(r=>!roots[r.client]&&now-r.mtime<120000))
-  if(candidates||!recent.length||otherClients.length) {
+  if(candidates||!fresh||otherClients.length) {
     fs.mkdirSync(path.dirname(inventory),{recursive:true,mode:0o700})
     replace(inventory,JSON.stringify({start,at:now,rows:rows.map(({client,file,mtime})=>({client,file:roots[client]?file:'',mtime}))}))
   }
@@ -285,5 +251,5 @@ export async function usage(candidates?:Pick<SessionSource,'client'|'file'|'mtim
   const history=[...recentTurns('ending'),...external.filter(r=>r.percent===100)].sort((a,b)=>b.at-a.at).slice(0,60)
   // Keep the short notification window independent of paginated task history.
   const ends=history.filter(turn=>now-turn.at<=90000)
-  return {compact:{tasks,ends,history,running:tasks[0]??null,ending:ends[0]??null},antigravity_quota:antigravityQuota(now),claude_quota:claudeQuota(now),codex_quota:quota?.windows.length?quota:null,today_usage,active_progress:{clients:[...active],dream,flow:null}}
+  return {compact:{tasks,ends,history,running:tasks[0]??null,ending:ends[0]??null},antigravity_quota:null,claude_quota:claudeQuota(now),codex_quota:quota?.windows.length?quota:null,today_usage,active_progress:{clients:[...active],dream,flow:null}}
 }
