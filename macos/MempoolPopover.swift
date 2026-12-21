@@ -2202,6 +2202,9 @@ private final class PanelModel: ObservableObject {
     private var notified = Set<String>()
     private func applyMeter(_ value: Meter) {
         readings.meter = value
+        if value.compact?.running != nil, finish != nil {
+            clearFinish()
+        }
         let arrivals = (value.compact?.ends ?? []).filter {
             $0.at > launched.timeIntervalSince1970 * 1000 && notified.insert("\($0.client)-\($0.thread ?? "")-\($0.start)").inserted
         }
@@ -2747,7 +2750,7 @@ private struct ProviderMark: View {
     var colorLogo = false
     private static let appIcons:[String:NSImage] = {
         let roots=["/Applications",NSHomeDirectory()+"/Applications"]
-        let apps=["codex":["Codex"],"antigravity":["Antigravity","Google Antigravity"],"openclaw":["OpenClaw"],"chatgpt":["ChatGPT"],"t3code":["T3 Code","T3 Code (Beta)"],"vanish":["Vanish"],"grok":["Grok Bot"],"muse":["Muse"],"opencode":["OpenCode"],"hermes":["Hermes"],"cursor":["Cursor"],"vscode":["Visual Studio Code"],"qoder":["Qoder","Qoder CN"],"windsurf":["Windsurf"],"trae":["Trae","Trae CN"],"claude":["Claude","Claude Code"]]
+        let apps=["codex":["ChatGPT","Codex"],"antigravity":["Antigravity","Google Antigravity"],"openclaw":["OpenClaw"],"chatgpt":["ChatGPT"],"t3code":["T3 Code","T3 Code (Beta)"],"vanish":["Vanish"],"grok":["Grok Bot"],"muse":["Muse"],"opencode":["OpenCode"],"hermes":["Hermes"],"cursor":["Cursor"],"vscode":["Visual Studio Code"],"qoder":["Qoder","Qoder CN"],"windsurf":["Windsurf"],"trae":["Trae","Trae CN"],"claude":["Claude","Claude Code"]]
         var found=[String:NSImage]()
         for (key,names) in apps {
             let paths=roots.flatMap{root in names.map{root+"/"+$0+".app"}}
@@ -2825,6 +2828,7 @@ private struct ProviderMark: View {
 }
 
 private struct QuotaLine: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     let window: QuotaSnapshot.Window
     let tint: Color
     let now: Date
@@ -2849,7 +2853,10 @@ private struct QuotaLine: View {
                         }
                     }
             }.frame(height:6)
+             .animation(reduced ? nil : .easeOut(duration: 0.28), value: fraction)
+             .animation(reduced ? nil : .easeInOut(duration: 0.22), value: low)
             Text(window.percent).font(Design.emphasis)
+                .contentTransition(.numericText())
                 .foregroundStyle(low ? amber : textColor).frame(width:46,alignment:.trailing)
             Text(window.countdown(at:now).map { $0 + "后重置" } ?? "—")
                 .foregroundStyle(muted).frame(width:110,alignment:.trailing)
@@ -4576,6 +4583,8 @@ private struct LiveDot: View {
 }
 
 private struct CompactHUDState {
+    enum Phase: Equatable { case child, running, done, waiting, dreaming, idle }
+    let phase: Phase
     let tasks: [CompactMeter.Turn]
     let turn: CompactMeter.Turn?
     let child: ChildProgress?
@@ -4628,14 +4637,22 @@ private struct CompactHUDState {
         self.lowQuota = lowQuota
         self.quotaTint = lowQuota ? amber : mint
         if childActive, let child {
+            self.phase = .child
             self.statusAccent = child.tint
-        } else if turn != nil || done {
+        } else if turn != nil {
+            self.phase = .running
+            self.statusAccent = mint
+        } else if done {
+            self.phase = .done
             self.statusAccent = mint
         } else if waiting {
+            self.phase = .waiting
             self.statusAccent = amber
         } else if dreaming {
+            self.phase = .dreaming
             self.statusAccent = mint
         } else {
+            self.phase = .idle
             self.statusAccent = nil
         }
     }
@@ -4669,63 +4686,69 @@ private struct PacerStrip: View {
         let washOpacity = colorScheme == .dark ? Design.washDark : Design.washLight
 
         HStack(spacing: Design.sm) {
-            if state.childActive, let child = state.child {
-                ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
-                HStack(spacing: Design.xs) {
-                    Text(child.activity).font(Design.caption).foregroundStyle(textColor)
-                    Text(child.label).font(Design.caption).foregroundStyle(child.tint)
-                }
-            } else if let turn = state.turn {
-                let accent = mint
-                ZStack {
-                    Circle().fill(accent.opacity(Design.badgeFill))
-                    Circle().strokeBorder(accent.opacity(Design.badgeStroke), lineWidth: 1)
-                    if state.tasks.count > 1 {
-                        Text(String(state.tasks.count))
+            HStack(spacing: Design.sm) {
+                if state.childActive, let child = state.child {
+                    ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
+                    HStack(spacing: Design.xs) {
+                        Text(child.activity).font(Design.caption).foregroundStyle(textColor)
+                        Text(child.label).font(Design.caption).foregroundStyle(child.tint)
+                    }
+                } else if let turn = state.turn {
+                    let accent = mint
+                    ZStack {
+                        Circle().fill(accent.opacity(Design.badgeFill))
+                        Circle().strokeBorder(accent.opacity(Design.badgeStroke), lineWidth: 1)
+                        if state.tasks.count > 1 {
+                            Text(String(state.tasks.count))
+                                .font(Design.caption)
+                                .foregroundStyle(accent)
+                        } else {
+                            ProviderMark(id: turn.client, size: Design.badgeIcon).foregroundStyle(accent)
+                        }
+                    }
+                    .frame(width: 22, height: 22)
+                    .overlay(alignment: .bottomTrailing) {
+                        LiveDot(tint: accent)
+                    }
+
+                    HStack(alignment: .firstTextBaseline, spacing: Design.xs) {
+                        Text(state.rateText)
+                            .font(Design.emphasis)
+                            .contentTransition(.numericText())
+                        Text("t/s")
                             .font(Design.caption)
-                            .foregroundStyle(accent)
-                    } else {
-                        ProviderMark(id: turn.client, size: Design.badgeIcon).foregroundStyle(accent)
+                            .foregroundStyle(muted)
                     }
-                }
-                .frame(width: 22, height: 22)
-                .overlay(alignment: .bottomTrailing) {
-                    LiveDot(tint: accent)
-                }
 
-                HStack(alignment: .firstTextBaseline, spacing: Design.xs) {
-                    Text(state.rateText)
-                        .font(Design.emphasis)
-                    Text("t/s")
+                    Rectangle()
+                        .fill(rule)
+                        .frame(width: 1, height: 11)
+                        .padding(.horizontal, Design.xs)
+
+                    Text(state.elapsedText(at: date))
                         .font(Design.caption)
-                        .foregroundStyle(muted)
+                        .contentTransition(.numericText())
+                        .foregroundStyle(textColor)
+                } else {
+                    ZStack {
+                        Circle().fill(state.done ? mint.opacity(Design.badgeFill) : state.waiting ? amber.opacity(Design.badgeFill) : state.dreaming ? mint.opacity(Design.badgeFill) : hudContrast.opacity(Design.pillFill))
+                        if state.done {
+                            Image(systemName: "checkmark").font(Design.caption).foregroundStyle(mint)
+                        } else if state.waiting {
+                            Circle().fill(amber).frame(width: 6.5, height: 6.5)
+                        } else if state.dreaming {
+                            Image(systemName: "sparkles").font(Design.caption).foregroundStyle(mint)
+                        } else {
+                            Image(systemName: "moon.fill").font(Design.caption).foregroundStyle(muted)
+                        }
+                    }.frame(width: 22, height: 22)
+                    Text(state.done ? "已完成" : state.waiting ? "待确认" : state.dreaming ? "整理中" : "空闲")
+                        .font(Design.caption)
+                        .foregroundStyle(state.done ? mint : state.waiting ? amber : state.dreaming ? mint : muted)
                 }
-
-                Rectangle()
-                    .fill(rule)
-                    .frame(width: 1, height: 11)
-                    .padding(.horizontal, Design.xs)
-
-                Text(state.elapsedText(at: date))
-                    .font(Design.caption)
-                    .foregroundStyle(textColor)
-            } else {
-                ZStack {
-                    Circle().fill(state.done ? mint.opacity(Design.badgeFill) : state.waiting ? amber.opacity(Design.badgeFill) : state.dreaming ? mint.opacity(Design.badgeFill) : hudContrast.opacity(Design.pillFill))
-                    if state.done {
-                        Image(systemName: "checkmark").font(Design.caption).foregroundStyle(mint)
-                    } else if state.waiting {
-                        Circle().fill(amber).frame(width: 6.5, height: 6.5)
-                    } else if state.dreaming {
-                        Image(systemName: "sparkles").font(Design.caption).foregroundStyle(mint)
-                    } else {
-                        Image(systemName: "moon.fill").font(Design.caption).foregroundStyle(muted)
-                    }
-                }.frame(width: 22, height: 22)
-                Text(state.done ? "已完成" : state.waiting ? "待确认" : state.dreaming ? "整理中" : "空闲")
-                    .font(Design.caption)
-                    .foregroundStyle(state.done ? mint : state.waiting ? amber : state.dreaming ? mint : muted)
             }
+            .id(state.phase)
+            .transition(.opacity.combined(with: .scale(scale: Design.press)))
 
             Spacer(minLength: 4)
 
@@ -4758,6 +4781,7 @@ private struct PacerStrip: View {
 
                     Text(state.balance ?? "—")
                         .font(Design.caption)
+                        .contentTransition(.numericText())
                         .foregroundStyle(state.lowQuota ? amber : textColor)
                 }
                 .padding(.leading, Design.xs)
@@ -4795,12 +4819,16 @@ private struct PacerStrip: View {
                 }
             }
         }
+        .animation(reduced ? nil : Design.transition, value: state.phase)
         .animation(reduced ? nil : .easeInOut(duration: 0.32), value: state.providerID)
+        .animation(reduced ? nil : .easeOut(duration: 0.28), value: state.selectedWindow?.remaining)
+        .animation(reduced ? nil : .easeInOut(duration: 0.22), value: state.lowQuota)
         .help(state.turn.map { model.name($0.client) + " · " + String($0.output) + " Token" } ?? "当前空闲")
     }
 }
 
 private struct DockStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model:PanelModel
     let date:Date
@@ -4809,61 +4837,67 @@ private struct DockStrip: View {
         let washOpacity = colorScheme == .dark ? Design.washDark : Design.washLight
 
         return VStack(spacing: Design.sm) {
-            if state.childActive, let child = state.child {
-                ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
-                Text(child.label)
-                    .font(Design.caption)
-                    .foregroundStyle(child.tint)
-            } else if let turn = state.turn {
-                let accent = mint
-                ZStack {
-                    Circle().fill(accent.opacity(Design.badgeFill))
-                    Circle().strokeBorder(accent.opacity(Design.badgeStroke), lineWidth: 1)
-                    if state.tasks.count > 1 {
-                        Text(String(state.tasks.count))
-                            .font(Design.caption)
-                            .foregroundStyle(accent)
-                    } else {
-                        ProviderMark(id: turn.client, size: Design.badgeIcon).foregroundStyle(accent)
-                    }
-                }
-                .frame(width: 22, height: 22)
-                .overlay(alignment: .bottomTrailing) {
-                    LiveDot(tint: accent)
-                }
-
-                VStack(spacing: 0) {
-                    Text(state.rateText)
+            VStack(spacing: Design.sm) {
+                if state.childActive, let child = state.child {
+                    ChildRing(child: child).scaleEffect(22.0 / 28.0).frame(width: 22, height: 22)
+                    Text(child.label)
                         .font(Design.caption)
-                    Text("t/s").font(Design.caption).foregroundStyle(muted)
-                }
-
-                Rectangle()
-                    .fill(rule)
-                    .frame(width: 14, height: 1)
-
-                Text(state.elapsedText(at: date))
-                    .font(Design.caption)
-                    .foregroundStyle(textColor.opacity(Design.visible))
-                    .lineLimit(1).minimumScaleFactor(0.75)
-            } else {
-                ZStack {
-                    Circle().fill(state.done ? mint.opacity(Design.badgeFill) : state.waiting ? amber.opacity(Design.badgeFill) : state.dreaming ? mint.opacity(Design.badgeFill) : hudContrast.opacity(Design.pillFill))
-                    if state.done {
-                        Image(systemName: "checkmark").font(Design.caption).foregroundStyle(mint)
-                    } else if state.waiting {
-                        Circle().fill(amber).frame(width: 6.5, height: 6.5)
-                    } else if state.dreaming {
-                        Image(systemName: "sparkles").font(Design.caption).foregroundStyle(mint)
-                    } else {
-                        Image(systemName: "moon.fill").font(Design.caption).foregroundStyle(muted)
+                        .foregroundStyle(child.tint)
+                } else if let turn = state.turn {
+                    let accent = mint
+                    ZStack {
+                        Circle().fill(accent.opacity(Design.badgeFill))
+                        Circle().strokeBorder(accent.opacity(Design.badgeStroke), lineWidth: 1)
+                        if state.tasks.count > 1 {
+                            Text(String(state.tasks.count))
+                                .font(Design.caption)
+                                .foregroundStyle(accent)
+                        } else {
+                            ProviderMark(id: turn.client, size: Design.badgeIcon).foregroundStyle(accent)
+                        }
                     }
-                }.frame(width: 22, height: 22)
+                    .frame(width: 22, height: 22)
+                    .overlay(alignment: .bottomTrailing) {
+                        LiveDot(tint: accent)
+                    }
 
-                Text(state.done ? "完成" : state.waiting ? "待审" : state.dreaming ? "整理" : "空闲")
-                    .font(Design.caption)
-                    .foregroundStyle(state.done ? mint : state.waiting ? amber : state.dreaming ? mint : muted)
+                    VStack(spacing: 0) {
+                        Text(state.rateText)
+                            .font(Design.caption)
+                            .contentTransition(.numericText())
+                        Text("t/s").font(Design.caption).foregroundStyle(muted)
+                    }
+
+                    Rectangle()
+                        .fill(rule)
+                        .frame(width: 14, height: 1)
+
+                    Text(state.elapsedText(at: date))
+                        .font(Design.caption)
+                        .contentTransition(.numericText())
+                        .foregroundStyle(textColor.opacity(Design.visible))
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                } else {
+                    ZStack {
+                        Circle().fill(state.done ? mint.opacity(Design.badgeFill) : state.waiting ? amber.opacity(Design.badgeFill) : state.dreaming ? mint.opacity(Design.badgeFill) : hudContrast.opacity(Design.pillFill))
+                        if state.done {
+                            Image(systemName: "checkmark").font(Design.caption).foregroundStyle(mint)
+                        } else if state.waiting {
+                            Circle().fill(amber).frame(width: 6.5, height: 6.5)
+                        } else if state.dreaming {
+                            Image(systemName: "sparkles").font(Design.caption).foregroundStyle(mint)
+                        } else {
+                            Image(systemName: "moon.fill").font(Design.caption).foregroundStyle(muted)
+                        }
+                    }.frame(width: 22, height: 22)
+
+                    Text(state.done ? "完成" : state.waiting ? "待审" : state.dreaming ? "整理" : "空闲")
+                        .font(Design.caption)
+                        .foregroundStyle(state.done ? mint : state.waiting ? amber : state.dreaming ? mint : muted)
+                }
             }
+            .id(state.phase)
+            .transition(.opacity.combined(with: .scale(scale: Design.press)))
 
             Spacer(minLength: 4)
 
@@ -4882,6 +4916,7 @@ private struct DockStrip: View {
                     VStack(spacing:0) {
                         Text(state.balance?.replacingOccurrences(of: "%", with: "").replacingOccurrences(of: "¥", with: "") ?? "—")
                             .font(Design.caption)
+                            .contentTransition(.numericText())
                             .frame(width: 22).lineLimit(1).minimumScaleFactor(0.65)
                         Text(id == "deepseek" ? "¥" : "%")
                             .font(Design.caption)
@@ -4892,6 +4927,8 @@ private struct DockStrip: View {
                 .frame(width: 24)
                 .background(hudContrast.opacity(Design.pillFill), in: RoundedRectangle(cornerRadius: Design.compactRadius, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: Design.compactRadius, style: .continuous).strokeBorder(rule, lineWidth: Design.hair))
+                .id(id)
+                .transition(.opacity)
             }
         }
         .padding(.top, Design.sm)
@@ -4918,11 +4955,16 @@ private struct DockStrip: View {
                 }
             }
         }
+        .animation(reduced ? nil : Design.transition, value: state.phase)
+        .animation(reduced ? nil : .easeInOut(duration: 0.32), value: state.providerID)
+        .animation(reduced ? nil : .easeOut(duration: 0.28), value: state.selectedWindow?.remaining)
+        .animation(reduced ? nil : .easeInOut(duration: 0.22), value: state.lowQuota)
         .contentShape(Rectangle())
     }
 }
 
 private struct IslandView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @ObservedObject var model: PanelModel
     let expand: () -> Void
     let collapse: () -> Void
@@ -4932,13 +4974,18 @@ private struct IslandView: View {
             if model.expanded {
                 PanelView(model: model, isPinned: true, collapse: collapse, pin: {})
             } else if let turn = model.finish {
-                TurnReceipt(model:model,turn:turn,expand:expand).id(turn.start)
+                TurnReceipt(model:model,turn:turn,expand:expand)
+                    .id(turn.start)
+                    .transition(.opacity.combined(with: .scale(scale: Design.press)))
             } else {
                 TimelineView(.periodic(from: model.launched, by: 1)) { tick in
                     compactBar(at: tick.date)
-                }.frame(width: model.capsuleSize.width, height: model.capsuleSize.height)
+                }
+                .frame(width: model.capsuleSize.width, height: model.capsuleSize.height)
+                .transition(.opacity.combined(with: .scale(scale: Design.press)))
             }
         }
+        .animation(reduced ? nil : Design.transition, value: model.finish?.start)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { BlackGlass().overlay(Design.film).allowsHitTesting(false) }
         .overlay(alignment: .top) { Design.light.frame(height: Design.hair).allowsHitTesting(false) }
