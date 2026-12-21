@@ -120,6 +120,16 @@ func checkReadings() {
     assert(decoder.changedReading(changed)?.active_progress.dream == true)
     assert(decoder.changedReading(first)?.active_progress.dream == false)
 
+    let observed = Date(timeIntervalSince1970:1_800_000_000)
+    let agy = AntigravityQuota(observed_at:observed.timeIntervalSince1970*1000,buckets:[
+        .init(id:"gemini",name:"Gemini",windows:[
+            .init(minutes:300,remaining:0,resets_at:observed.timeIntervalSince1970+60)]),
+        .init(id:"3p",name:"Claude / GPT",windows:[
+            .init(minutes:300,remaining:100,resets_at:nil)])])
+    assert(agy.fresh(at:observed)?.buckets.count == 2)
+    assert(agy.fresh(at:observed.addingTimeInterval(60))?.buckets.map { $0.id } == ["3p"])
+    assert(agy.fresh(at:observed.addingTimeInterval(900)) == nil)
+
     let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(36000)
     let stamp = now.timeIntervalSinceReferenceDate
     let data = try! JSONSerialization.data(withJSONObject: ["samples":[
