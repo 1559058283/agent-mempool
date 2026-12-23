@@ -12,7 +12,7 @@ let pair,closing=false
 const listeners=new Map()
 function listen({id}){
   if(closing||listeners.has(id))return
-  const child=spawn(process.execPath,[fileURLToPath(new URL('../dist/cli.js',import.meta.url)),'colleague','desktop',id],{windowsHide:true,stdio:['pipe','pipe','ignore']})
+  const child=spawn(process.execPath,['--optimize-for-size',fileURLToPath(new URL('../dist/cli.js',import.meta.url)),'colleague','desktop',id],{windowsHide:true,stdio:['pipe','pipe','ignore']})
   listeners.set(id,child)
   child.stdin.on('error',()=>{})
   createInterface({input:child.stdout}).on('line',line=>{
@@ -22,12 +22,15 @@ function listen({id}){
   child.on('exit',()=>{listeners.delete(id)})
 }
 async function handle({op,id,text,engine}) {
-  if(op==='meter'){
+  if(op==='history'){
+    const {searchHistory}=await import('../dist/search-history.js')
+    emit(op,await searchHistory(id,text))
+  } else if(op==='meter'){
     const {codex_quota,today_usage}=await usage()
     emit(op,{codex:codex_quota?.windows??[],tokens:today_usage.codex.total_tokens})
   } else if(op==='quota') emit(op,await antigravityQuota())
   else if(op==='list'){
-    const rows=JSON.parse(await colleague('list','')).filter(r=>!r.expired)
+    const rows=JSON.parse(await colleague('list','compact')).filter(r=>!r.expired)
     rows.forEach(listen)
     emit(op,rows.map(({id,label,canAsk})=>({id,label,canAsk})))
   }
@@ -39,7 +42,7 @@ async function handle({op,id,text,engine}) {
   else if(op==='ask')emit(op,redact(await peers.invoke('memory_ask_peer',{peer_id:id,question:text,engine})))
   else if(op==='connect'){
     if(pair||!/^mp[23]:[\d.]+:\d{4,5}:[\w-]{43}$/.test(text))throw Error()
-    const p=pair=spawn(process.execPath,[fileURLToPath(new URL('../dist/cli.js',import.meta.url)),'peer','connect','--target-repo','Mac 同事'],{windowsHide:true,stdio:['pipe','pipe','ignore']})
+    const p=pair=spawn(process.execPath,['--optimize-for-size',fileURLToPath(new URL('../dist/cli.js',import.meta.url)),'peer','connect','--target-repo','Mac 同事'],{windowsHide:true,stdio:['pipe','pipe','ignore']})
     p.stdin.on('error',()=>{})
     p.stdin.end(text+'\n')
     let bound=false

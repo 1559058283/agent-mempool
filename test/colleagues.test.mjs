@@ -51,6 +51,9 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
     assert.equal(await guest.read(),success);assert.equal(await host.read(),success)
     const grant=list('host').find(x=>x.label===person)
     const remote=JSON.parse(mcp(person,'memory_peers').content[0].text)[0]
+    const compact=JSON.parse(mem('host',['colleague','list','compact'])).find(r=>r.id===grant.id)
+    assert.equal(compact.canAsk,grant.canAsk)
+    assert.deepEqual(Object.keys(compact).sort(),['alias','canAsk','expired','id','label','until'])
     assert.equal(remote.label,'author')
     assert.equal(grant.until===0,persistent)
     assert.equal(remote.until===0,persistent)

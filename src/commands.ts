@@ -33,6 +33,7 @@ mem checkpoint --done "已验证" --open "待确认" --next "下一步"
 mem boot [--query <关键词>] | mem search <关键词> [--engine <名称>] [--strict] [--cold] [--json] | mem search-engines [--check] [--json] | mem status`
 async function run() {
   const [cmd,...args] = process.argv.slice(2)
+  if(cmd==='search-history')return JSON.stringify(await (await import('./search-history.js')).searchHistory(args[0],args[0]?fs.readFileSync(0,'utf8'):undefined))
   if (!cmd || cmd==='--help') return help
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{
     check:{type:'boolean'},strict:{type:'boolean'},engine:{type:'string'},cold:{type:'boolean'},json:{type:'boolean'},

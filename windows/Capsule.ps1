@@ -18,6 +18,7 @@ Add-Type -AssemblyName PresentationFramework
 <TextBlock Text="用量与额度" FontSize="17" FontWeight="SemiBold"/>
 <TextBlock Name="Codex" Margin="0,9" TextWrapping="Wrap"/>
 <TextBlock Name="Agy" Text="正在查询 Antigravity CLI…" TextWrapping="Wrap" Foreground="#A4C9FF"/>
+<Button Name="HistoryButton" Content="知识库使用情况  ›" Margin="0,6,0,0"/>
 <Button Name="Reload" Margin="0,12" Content="刷新用量"/>
 <Separator Background="#394245"/>
 <TextBlock Text="向同事的知识库提问" FontSize="15" Margin="0,10,0,4"/>
@@ -33,13 +34,13 @@ Add-Type -AssemblyName PresentationFramework
 </StackPanel></StackPanel></Border></Window>
 '@
 $w=[Windows.Markup.XamlReader]::Load(([System.Xml.XmlNodeReader]::new($layout)))
-foreach($n in 'Receipt Panel Bar Summary Exit Codex Agy Reload Code Connect Peers Engine SendFile Question Ask Answer'.Split(' ')){Set-Variable -Name $n -Value $w.FindName($n)}
+foreach($n in 'Receipt Panel Bar Summary Exit Codex Agy HistoryButton Reload Code Connect Peers Engine SendFile Question Ask Answer'.Split(' ')){Set-Variable -Name $n -Value $w.FindName($n)}
 if($args -contains '-Check'){Write-Output 'WPF OK';return}
 $w.Left=[Windows.SystemParameters]::WorkArea.Right-344
 $w.Top=[Windows.SystemParameters]::WorkArea.Top+22
 $p=New-Object Diagnostics.Process
 $p.StartInfo.FileName=(Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
-$p.StartInfo.Arguments='bridge.mjs'
+$p.StartInfo.Arguments='--optimize-for-size bridge.mjs'
 $p.StartInfo.WorkingDirectory=$PSScriptRoot
 $p.StartInfo.UseShellExecute=$false
 $p.StartInfo.CreateNoWindow=$true
@@ -71,9 +72,47 @@ function fileNotice($text,$received=$false){
  $Receipt.Visibility='Visible'
  $hideReceipt.Stop();$hideReceipt.Start()
 }
+function showHistory($report){
+ [xml]$markup=@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="知识库使用情况" Width="590" Height="580" WindowStartupLocation="CenterScreen" Background="#15181C" Foreground="White">
+ <Grid Margin="16"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="2*"/><RowDefinition Height="3*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+ <TextBlock Name="Stats" TextWrapping="Wrap" Margin="0,0,0,12"/>
+ <ListBox Name="Logs" Grid.Row="1" HorizontalContentAlignment="Stretch"/>
+ <TextBox Name="Details" Grid.Row="2" Margin="0,10" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="8"/>
+ <StackPanel Grid.Row="3">
+ <TextBlock TextWrapping="Wrap" Text="填写所有应命中的完整标题，包含漏掉的笔记，用 | 分隔。留空取消标注。Recall@3 按每题前 3 条找回的预期标题比例取平均。"/>
+ <TextBox Name="Gold" Margin="0,8" MaxLength="8192" Padding="5"/>
+ <Button Name="Save" Content="保存标注" Padding="6" IsEnabled="False"/>
+ </StackPanel></Grid>
+</Window>
+'@
+ $dialog=[Windows.Markup.XamlReader]::Load(([System.Xml.XmlNodeReader]::new($markup)))
+ foreach($key in 'Stats Logs Details Gold Save'.Split(' ')){Set-Variable -Name $key -Value $dialog.FindName($key)}
+ $Stats.Text=$report.caption+'  ·  '+$report.metric
+ foreach($r in $report.rows){
+  $date=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$r.at).LocalDateTime.ToString('MM-dd HH:mm:ss')
+  [void]$Logs.Items.Add("$date  $($r.agent)  $($r.query)")
+ }
+ $Logs.Add_SelectionChanged({
+  if($Logs.SelectedIndex -lt 0){return}
+  $r=$report.rows[$Logs.SelectedIndex]
+  $Save.IsEnabled=!$r.failed
+  $Gold.Text=$r.gold -join ' | '
+  $info=if($r.failed){'失败'}else{"$($r.hits.Count) 条"}
+  $parts=@("$($r.agent) · $($r.session) · $($r.scope) · $info · $($r.ms) ms",$r.query)
+  foreach($hit in $r.hits){$parts+=($hit.title+"`n"+$hit.summary)}
+  $Details.Text=$parts -join "`n`n"
+ })
+ $Save.Add_Click({send 'history' $Gold.Text $report.rows[$Logs.SelectedIndex].id; $dialog.Close()})
+ if($Logs.Items.Count){$Logs.SelectedIndex=0}else{$Details.Text='暂无记录。连接新版 MCP 后，调用 memory_search 即可记录。'}
+ $script:choosing=$true
+ try{[void]$dialog.ShowDialog()}finally{$script:choosing=$false}
+}
+$HistoryButton.Add_Click({send 'history'})
 function render($msg){
  $v=$msg.data
  switch($msg.kind){
+ 'history' {showHistory $v}
  'meter' {$Codex.Text="Codex   $(quotaText $v.codex)  ·  今日 $($v.tokens) tokens"}
  'quota' {
   if($v.state -eq 'ready'){

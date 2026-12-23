@@ -10,3 +10,7 @@ Windows 10/11 桌面，Node.js 20+，Windows PowerShell 5.1 和 WPF。解压后�
 
 选择同事后，下方列表显示分享端支持的检索方式。basic 为关键词，hybrid 为 BM25 + SAG2。SAG2 + Zev 需对方为你单独开放，可能产生费用或向云端发送候选片段。
 双方升级后可拖入普通文件或 Skill 目录（需含 SKILL.md）直接传输，单项上限 16 MiB。发送前自行检查内容，文件不做脱敏。配对后双方在线即自动接收，存入用户目录下的 Downloads\Mempool，不会自动执行或安装。
+
+### 知识库使用情况
+
+展开胶囊，点击「知识库使用情况」，选择一条记录查看详情、填写预期标题并保存。重新打开可刷新。AI 的 MCP 启动命令须使用新版解压目录里的 `node "完整路径\Mempool\dist\cli.js" mcp`，与 Windows 胶囊使用同一记忆目录。先重启 MCP，再让 AI 调用 memory_search。仅启动胶囊不会自动读取所有聊天。

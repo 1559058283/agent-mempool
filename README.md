@@ -38,11 +38,19 @@ macOS 可把单个文件或含 SKILL.md 的目录拖到胶囊，在 Finder 右�
 
 发送成功或失败会有提示。收件后点击横幅即可打开下载目录，横幅 6 秒后自动消失。
 
-## 安装与更新 · v0.6.5
+## 用量 → 知识库使用情况
+
+升级后重启 AI 的 MCP 连接，打开用量页，展开「知识库使用情况」并点刷新。列表记录本机新版 MCP 的最近 100 次 `memory_search`，包含客户端、会话、时间、问题、耗时和按排名返回的标题与摘录。Codex 有会话 ID 时尝试匹配本地标题。宿主未传会话信息时显示未知。独立启动的旧 MCP、CLI 搜索、唤醒、同事远程请求和历史聊天不计入。同事授权查询仍在协作页单独统计。
+
+点一条记录，独立核对全部应命中笔记，按完整标题用 `|` 分隔，**漏掉的也要填写**。例如应有 A、B，前三条为 A、C、D，单题 Recall@3 为 50%。同名标题只计一次。已标注且成功执行的查询逐题平均，零结果有标注计 0；失败、没有正确笔记或留空的题不参与。这个数衡量笔记找回程度，不能衡量最终回答是否正确。
+
+记录保存在本机记忆目录的 `search-history.json`，不参与共享或上报。问题、标题和摘录分别限 300、160、180 字符，常见凭据会脱敏，仍请勿在检索词中填写隐私。用 `mem search-history` 可本地查看，关闭 MCP 后删除此文件可清空。更新不会还原旧问题。
+
+## 安装与更新 · v0.6.6
 
 已安装的用户在「设置 → 软件更新」点击「检查更新」，再点「立即更新并重启」。长期协作双方都建议更新，原有绑定和授权会保留。
 
-Mac 首次安装请下载 [Mempool-0.6.5.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.6.5/Mempool-0.6.5.zip) 并解压。
+Mac 首次安装请下载 [Mempool-0.6.6.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.6.6/Mempool-0.6.6.zip) 并解压。
 
 适用 macOS 15+，需要 Node.js 20+、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。打开终端进入解压后的 Mempool 目录。
 
@@ -267,4 +275,4 @@ npm run menubar:build
 
 ## Windows 内测
 
-[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.6.5/Mempool-Windows-Preview-0.6.5.zip) · [启动说明](windows/README.md)。使用原生 WPF，支持查看 Codex 用量、读取 agy CLI 额度和向已授权的同事提问。仍需 Windows 实机验证。
+[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.6.6/Mempool-Windows-Preview-0.6.6.zip) · [启动说明](windows/README.md)。使用原生 WPF，支持查看 Codex 用量、读取 agy CLI 额度和向已授权的同事提问。仍需 Windows 实机验证。

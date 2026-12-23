@@ -1072,7 +1072,8 @@ private enum Mem {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: env["MEMPOOL_NODE"] ?? "/usr/bin/env")
         if let cli = env["MEMPOOL_CLI"] {
-            process.arguments = env["MEMPOOL_NODE"] == nil ? ["node", cli] + args : [cli] + args
+            let runtime = args.first == "panel-activity" ? ["--optimize-for-size"] : []
+            process.arguments = (env["MEMPOOL_NODE"] == nil ? ["node"] : []) + runtime + [cli] + args
         } else {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             process.arguments = ["mem"] + args
@@ -1578,7 +1579,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.5" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.6" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     private func showRelease(_ tag:String, cached:Bool=false) {
         let newer=String(tag.dropFirst()).compare(version,options:.numeric) == .orderedDescending
@@ -2974,6 +2975,93 @@ private struct BalanceLine: View {
     }
 }
 
+private struct SearchUsage: View {
+    struct Report: Decodable {
+        let caption, metric: String
+        let rows: [Row]
+        struct Row: Decodable, Identifiable {
+            let id, agent, session, scope, query: String
+            let at: Double
+            let ms: Int
+            let failed: Bool
+            let hits: [Hit]
+            let gold: [String]?
+            let recall: Double?
+            struct Hit: Decodable { let title, summary: String }
+        }
+    }
+    let model: PanelModel
+    @State private var report: Report?
+    @State private var error = false
+    @State private var limit = 5
+    private func load(_ id:String? = nil, labels:String? = nil) {
+        Mem.run(["search-history"] + (id.map { [$0] } ?? []),input:labels) { result in
+            if let data=try? result.get(), let next=try? JSONDecoder().decode(Report.self,from:data) {
+                report=next; error=false
+            } else { error=true }
+        }
+    }
+    private func label(_ row:Report.Row) {
+        model.beginShareDialog(); defer { model.endShareDialog() }
+        let alert=NSAlert()
+        alert.messageText="应找回哪些笔记？"
+        alert.informativeText=row.query+"\n按完整标题填写，包含漏掉的笔记。多条用 | 分隔，留空取消标注。"
+        let field=NSTextField(string:row.gold?.joined(separator:" | ") ?? "")
+        field.frame=NSRect(x:0,y:0,width:360,height:26)
+        alert.accessoryView=field
+        alert.window.initialFirstResponder=field
+        alert.addButton(withTitle:"保存"); alert.addButton(withTitle:"取消")
+        if alert.runModal() == .alertFirstButtonReturn { load(row.id,labels:field.stringValue) }
+    }
+    private func entry(_ row:Report.Row) -> some View {
+        let stamp = Date(timeIntervalSince1970:row.at/1000).formatted(date:.numeric,time:.standard)
+        let outcome = row.failed ? "失败" : String(row.hits.count)+" 条"
+        let header = [row.agent,stamp,outcome].joined(separator:" · ")
+        let score = row.recall.map { "召回 "+String(Int(($0*100).rounded()))+"% · 修改标注" } ?? "标注应命中的笔记"
+        return DisclosureGroup {
+            VStack(alignment:.leading,spacing:Design.s) {
+                Text(row.scope+" · "+row.session+" · "+String(row.ms)+" ms").foregroundStyle(muted)
+                ForEach(row.hits.indices,id:\.self) { i in
+                    Text(String(i+1)+". "+row.hits[i].title).font(Design.emphasis)
+                    Text(row.hits[i].summary).foregroundStyle(muted)
+                }
+                if !row.failed {
+                    Button(score) { label(row) }.foregroundStyle(mint)
+                }
+            }.textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+        } label: {
+            VStack(alignment:.leading,spacing:Design.xs) {
+                Text(header).foregroundStyle(muted)
+                Text(row.query).font(Design.body).fixedSize(horizontal:false,vertical:true)
+            }
+        }
+    }
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment:.leading,spacing:Design.m) {
+                HStack {
+                    Text(error ? "读取或保存失败" : report?.caption ?? "读取中…")
+                    Spacer()
+                    Button("刷新") { load() }.foregroundStyle(mint)
+                }
+                Text("最近 100 次本机 MCP 检索。每题前 3 条找到的预期标题数 ÷ 全部预期标题数，按已标注题平均。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                if let report {
+                    ForEach(report.rows.prefix(limit)) { row in entry(row) }
+                    if limit < report.rows.count { Button("更多记录") { limit += 10 } }
+                }
+            }.padding(.top,Design.s)
+        } label: {
+            HStack {
+                Text("知识库使用情况").font(Design.emphasis)
+                Spacer()
+                Text(report?.metric ?? "查看记录").foregroundStyle(muted)
+            }
+        }.font(Design.caption).padding(Design.m)
+         .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+         .onAppear { load() }
+    }
+}
+
 private struct PanelView: View {
     @Environment(\.accessibilityReduceMotion) private var reducePages
     @ObservedObject var model: PanelModel
@@ -3249,6 +3337,7 @@ private struct PanelView: View {
             pacerHeader(rows.isEmpty ? "额度概览" : "任务",count:rows.isEmpty ? nil : rows.count)
             ScrollView {
                 VStack(spacing:0) {
+                    SearchUsage(model:model).padding(.bottom,Design.m)
                     if !rows.isEmpty {
                         taskPages(rows)
                         hairline.padding(.vertical,Design.s)

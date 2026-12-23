@@ -95,7 +95,7 @@ function reviewedHistory(id:string){
   const recall3=scores.length?scores.reduce((a,b)=>a+b,0)/scores.length:undefined
   return {history:entries,metrics:{queries,withResults,labeled:scores.length,recall3}}
 }
-function roster(){
+function roster(compact=false){
   enabled()
   const dir=local('colleagues')
   if(!fs.existsSync(dir))return []
@@ -104,8 +104,9 @@ function roster(){
     try{
       const {id,label,until,side,cards,allNotes,layers,peerZev,engines,auditQuestion}=get(name.slice(0,-5))
       const person=identity(id)
-      return [{id,label:person.name||label,alias:label,avatar:person.avatar,until,side,layers,peerZev,engines,canSend:mayAsk(id,true),canAsk:mayAsk(id),allNotes:allNotes===true,backendDefault:id===defaultPeer(),
-        ...reviewedHistory(id),auditQuestion:auditQuestion===true,expired:until!==0 && until<=Date.now(),notes:cards.map(c=>valid(c)?c.title:'已失效，需重新授权')}]
+      return [{id,label:person.name||label,alias:label,until,canAsk:mayAsk(id),expired:until!==0 && until<=Date.now(),
+        ...(compact?{}:{avatar:person.avatar,side,layers,peerZev,engines,canSend:mayAsk(id,true),allNotes:allNotes===true,backendDefault:id===defaultPeer(),
+        ...reviewedHistory(id),auditQuestion:auditQuestion===true,notes:cards.map(c=>valid(c)?c.title:'已失效，需重新授权')})}]
     }catch{return []}
   })
 }
@@ -474,7 +475,7 @@ export async function colleague(action:string,value:string,ids:string[]=[],engin
     saveProfile('self',JSON.parse(fs.readFileSync(0,'utf8')))
     return 'OK'
   }
-  if(action==='list')return JSON.stringify(roster())
+  if(action==='list')return JSON.stringify(roster(value==='compact'))
   if(action==='send-file')return sendFile(value,fs.readFileSync(0,'utf8'))
   if(action==='serve'||action==='desktop'){await servePeer(value,false,action==='desktop');return 'STOPPED'}
   if(action==='backend-on'||action==='backend-off') {
@@ -531,7 +532,7 @@ export function peerTools(loopback=false):Plugin{
       return {source:row.label,title,excerpt:await queryPeer(id,title,loopback)}
     }
     if(name==='memory_peer_catalog')return queryPeer(args.peer_id,null,loopback)
-    if(name==='memory_peers')return roster().filter(r=>r.canAsk&&!r.expired).map(({id,alias,until})=>({id,label:alias,until}))
+    if(name==='memory_peers')return roster(true).filter(r=>r.canAsk&&!r.expired).map(({id,alias,until})=>({id,label:alias,until}))
     if(name==='memory_peer_engines')return queryPeer(args.peer_id,{op:'engines'},loopback)
     return ask(args.peer_id,args.question,loopback,args.engine)
   }}
