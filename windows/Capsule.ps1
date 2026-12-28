@@ -80,7 +80,11 @@ $hideReceipt=New-Object Windows.Threading.DispatcherTimer
 $hideReceipt.Interval=[TimeSpan]::FromSeconds(6)
 $hideReceipt.Add_Tick({$Receipt.Visibility='Collapsed';$hideReceipt.Stop()})
 $Receipt.Add_Click({
- if($Receipt.Tag){$dir=Join-Path $HOME 'Downloads\Mempool';if(Test-Path -LiteralPath $dir){Invoke-Item -LiteralPath $dir}}
+ if($Receipt.Tag){
+  $dir=Join-Path $HOME 'Downloads\Mempool'
+  if($Receipt.Tag -is [string] -and $Receipt.Tag -match '^Received-[\p{L}\p{N}_ -]+$'){$dir=Join-Path $dir $Receipt.Tag}
+  if(Test-Path -LiteralPath $dir -PathType Container){Invoke-Item -LiteralPath $dir}
+ }
  $Receipt.Visibility='Collapsed';$hideReceipt.Stop()
 })
 function fileNotice($text,$received=$false){
@@ -88,7 +92,13 @@ function fileNotice($text,$received=$false){
  $Receipt.Tag=$received
  $Receipt.Content=$text
  $Receipt.Visibility='Visible'
- $hideReceipt.Stop();$hideReceipt.Start()
+ $hideReceipt.Stop()
+ $hideReceipt.Interval=[TimeSpan]::FromSeconds($(if($received){14}else{6}))
+ if($received -and [Windows.SystemParameters]::ClientAreaAnimation){
+  $fade=[Windows.Media.Animation.DoubleAnimation]::new(0,1,[Windows.Duration]::new([TimeSpan]::FromMilliseconds(240)))
+  $Receipt.BeginAnimation([Windows.UIElement]::OpacityProperty,$fade)
+ }
+ $hideReceipt.Start()
 }
 function showHistory($report){
  [xml]$markup=@'
@@ -342,7 +352,7 @@ function Show-People {
     try{$dlg=New-Object Microsoft.Win32.OpenFileDialog;if($dlg.ShowDialog($w)){Set-Staged $dlg.FileName}}finally{$script:choosing=$false}
    } $null $true
   }
-  Add-Action $Body '打开已收文件' {
+  Add-Action $Body '按同事查看文件' {
    $dir=Join-Path $HOME 'Downloads\Mempool'
    if(Test-Path -LiteralPath $dir){Invoke-Item -LiteralPath $dir}else{fileNotice '还没有收到文件'}
   }
@@ -543,7 +553,10 @@ function render($msg){
   verify {$Status.Text="请双方核对 $v"}
   connect {fileNotice '连接成功';Show-Page '同事'}
   engines {if($peerID -eq $v.id){$engine.ItemsSource=@('basic')+@($v.names|Where-Object {$_ -and $_ -ne 'basic'});$engine.SelectedIndex=0}}
-  received {fileNotice '已收到文件 · 打开下载目录' $true}
+  received {
+   if($v -is [bool]){fileNotice '已收到文件 · 打开下载目录' $true}
+   else{fileNotice "$($v.sender) 发来文件`n$($v.file)" $v.folder}
+  }
   send {
    $script:sending=$false
    if($v -eq 'SAVED'){$script:staged='';fileNotice '对方已保存文件'}

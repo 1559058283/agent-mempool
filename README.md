@@ -76,11 +76,11 @@ macOS 可把单个文件或含 SKILL.md 的目录拖到胶囊，在 Finder 右�
 
 记录保存在本机记忆目录的 `search-history.json`，不参与共享或上报。问题、标题和摘录分别限 300、160、180 字符，常见凭据会脱敏，仍请勿在检索词中填写隐私。用 `mem search-history` 可本地查看，关闭 MCP 后删除此文件可清空。更新不会还原旧问题。
 
-## 安装与更新 · v0.7.0
+## 安装与更新 · v0.7.1
 
 已安装的用户在「设置 → 软件更新」点击「检查更新」，再点「立即更新并重启」。长期协作双方都建议更新，原有绑定和授权会保留。
 
-Mac 首次安装请下载 [Mempool-0.7.0.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.7.0/Mempool-0.7.0.zip) 并解压。
+Mac 首次安装请下载 [Mempool-0.7.1.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.7.1/Mempool-0.7.1.zip) 并解压。
 
 适用 macOS 15+，需要 Node.js 20+、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。打开终端进入解压后的 Mempool 目录。
 
@@ -305,4 +305,4 @@ npm run menubar:build
 
 ## Windows 内测
 
-[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.7.0/Mempool-Windows-Preview-0.7.0.zip) · [启动说明](windows/README.md)。Windows 使用原生 WPF，提供用量、链接、记忆、同事和工作台。解压到新文件夹，双击 windows/Start.cmd，先退出旧版。需要 Node.js 20+。
+[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.7.1/Mempool-Windows-Preview-0.7.1.zip) · [启动说明](windows/README.md)。Windows 使用原生 WPF，提供用量、链接、记忆、同事和工作台。解压到新文件夹，双击 windows/Start.cmd，先退出旧版。需要 Node.js 20+。

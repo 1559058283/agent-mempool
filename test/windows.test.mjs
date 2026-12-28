@@ -33,12 +33,12 @@ test('Windows reports automatic receipt without exposing file paths or asking fo
   'antigravity-quota':'export const antigravityQuota=null',
   usage:'export const usage=null',store:'export const redact=s=>s',
   colleagues:`export const peerTools=()=>({}),sendFile=null,colleague=()=>JSON.stringify([{id:'demo',label:'sample'}])`,
-  cli:`console.log('RECEIVED private-fixture.txt')`
+  cli:`console.log('RECEIVED private-fixture.txt');console.log('RECEIVED '+JSON.stringify('/hidden/Received-Lin-123/sample.txt'))`
  }))fs.writeFileSync(path.join(tmp,'dist',file+'.js'),body)
  const result=execFileSync(process.execPath,['windows/bridge.mjs'],{cwd:tmp,input:'{"op":"list"}\n',encoding:'utf8',timeout:5000})
  const events=result.trim().split('\n').map(s=>JSON.parse(s))
- assert.deepEqual(events.filter(e=>e.kind==='received'),[{kind:'received',data:true}])
- assert.doesNotMatch(result,/private-fixture|offer|cancelled/)
+ assert.deepEqual(events.filter(e=>e.kind==='received'),[{kind:'received',data:true},{kind:'received',data:{sender:'sample',folder:'Received-Lin-123',file:'sample.txt'}}])
+ assert.doesNotMatch(result,/hidden|private-fixture|offer|cancelled/)
 })
 test('Windows categories use only HTTP(S) without embedded credentials',async()=>{
  const {linkRows}=await import('../windows/library.mjs')

@@ -10,14 +10,21 @@ const emit=(kind,data)=>console.log(JSON.stringify({kind,data}))
 const peers=peerTools()
 let pair,closing=false
 const listeners=new Map()
-function listen({id}){
+function listen({id,label}){
   if(closing||listeners.has(id))return
   const child=spawn(process.execPath,['--optimize-for-size',fileURLToPath(new URL('../dist/cli.js',import.meta.url)),'colleague','desktop',id],{windowsHide:true,stdio:['pipe','pipe','ignore']})
   listeners.set(id,child)
   child.stdin.on('error',()=>{})
   createInterface({input:child.stdout}).on('line',line=>{
     if(line==='FILE_FAILED')emit('error','receive')
-    if(line.startsWith('RECEIVED '))emit('received',true)
+    if(line.startsWith('RECEIVED ')){
+      try{
+        const parts=JSON.parse(line.slice(9)).split(/[\\/]/)
+        const folder=parts.at(-2),file=parts.at(-1)
+        if(!/^Received-[\p{L}\p{N}_ -]+$/u.test(folder)||!file)throw Error()
+        emit('received',{sender:label,folder,file})
+      }catch{emit('received',true)}
+    }
   })
   child.on('exit',()=>{listeners.delete(id)})
 }

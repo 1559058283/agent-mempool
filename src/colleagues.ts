@@ -162,7 +162,7 @@ export async function servePeer(id:string,loopback=false,files=false){
     check()
     if(!files||incoming||Date.now()-lastOffer<5000){socket.end('"BUSY"\n');return}
     incoming=true;lastOffer=Date.now()
-    try{await receiveFile(socket,offer,check)}
+    try{await receiveFile(socket,offer,check,id,row.label)}
     catch{console.log('FILE_FAILED');socket.destroy()}
     finally{incoming=false}
   }

@@ -2040,11 +2040,11 @@ private final class PanelModel: ObservableObject {
     @Published var fileState=""
     private var receipt:NSPanel?
     private var dismissReceipt:DispatchWorkItem?
-    func fileResult(_ message:String,success:Bool,received:Bool=false) {
+    func fileResult(_ message:String,success:Bool,received:Bool=false,item:ReceivedItem?=nil) {
         fileState=message
         dismissReceipt?.cancel()
         receipt?.orderOut(nil)
-        let panel=NSPanel(contentRect:NSRect(x:0,y:0,width:320,height:64),
+        let panel=NSPanel(contentRect:NSRect(x:0,y:0,width:360,height:64),
             styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         panel.level = .statusBar
         panel.hidesOnDeactivate=false
@@ -2056,18 +2056,18 @@ private final class PanelModel: ObservableObject {
                 .foregroundStyle(success ? mint:amber)
             VStack(alignment:.leading,spacing:Design.xs) {
                 Text(message).font(Design.emphasis).lineLimit(1)
-                if received { Text("下载 / Mempool").font(Design.caption).foregroundStyle(muted) }
+                if received && success { Text(item?.url.lastPathComponent ?? "下载 / Mempool").font(Design.body).lineLimit(1).truncationMode(.middle).foregroundStyle(muted) }
             }
             Spacer(minLength:0)
             if received {
                 Button("查看") { [weak panel] in
-                    NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/Mempool"))
+                    ReceivedItem.reveal(item)
                     panel?.orderOut(nil)
                 }.buttonStyle(InteractivePillButtonStyle(prominent:true))
             }
             Button { [weak panel] in panel?.orderOut(nil)} label:{Image(systemName:"xmark").frame(width:20,height:20)}
                 .buttonStyle(.plain).accessibilityLabel("关闭通知")
-        }.padding(.horizontal,Design.l).frame(width:320,height:64)
+        }.padding(.horizontal,Design.l).frame(width:360,height:64)
          .foregroundStyle(textColor).glass(RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
          .preferredColorScheme(scheme)
         panel.contentView=NSHostingView(rootView:banner)
@@ -2075,14 +2075,31 @@ private final class PanelModel: ObservableObject {
         if let area=(hud?.screen ?? NSScreen.main)?.visibleFrame {
             let x=area.maxX-panel.frame.width-Design.l
             let y=area.maxY-panel.frame.height-Design.l
-            let overlaps=hud?.frame.intersects(CGRect(x:x,y:y,width:320,height:64)) == true
+            let overlaps=hud?.frame.intersects(CGRect(x:x,y:y,width:360,height:64)) == true
             panel.setFrameOrigin(NSPoint(x:overlaps ? area.minX+Design.l : x,y:y))
         }
         receipt=panel
-        panel.orderFrontRegardless()
+        let animate=received && success && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let delay:Double=0
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak panel] in
+            guard let panel else{return}
+            let finalFrame=panel.frame
+            if animate {
+                panel.alphaValue=0
+                panel.setFrameOrigin(NSPoint(x:finalFrame.minX,y:finalFrame.minY+12))
+            }
+            panel.orderFrontRegardless()
+            if animate {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration=0.24
+                    panel.animator().alphaValue=1
+                    panel.animator().setFrame(finalFrame,display:true)
+                }
+            }
+        }
         let work=DispatchWorkItem { [weak panel] in panel?.orderOut(nil) }
         dismissReceipt=work
-        DispatchQueue.main.asyncAfter(deadline:.now()+6,execute:work)
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay+(received ? 14:6),execute:work)
     }
     @Published var serving:Set<String> = []
     @Published var lastingPair = false
@@ -2125,7 +2142,7 @@ private final class PanelModel: ObservableObject {
                     if line=="FILE_FAILED" {fileResult("文件接收失败，请让对方重发",success:false)}
                     if line.hasPrefix("RECEIVED ") {
                         let sender=colleagues.first{$0.id==id}?.label ?? "同事"
-                        fileResult("已收到 "+sender+" 的文件",success:true,received:true)
+                        fileResult(sender+" 发来文件",success:true,received:true,item:ReceivedItem.parse(line,sender:sender))
                     }
                     if line.hasPrefix("OFFLINE ") {
                         serving.remove(id)
@@ -6750,7 +6767,7 @@ private extension PanelView {
                                     let dir=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/Mempool")
                                     if FileManager.default.fileExists(atPath:dir.path) {NSWorkspace.shared.open(dir)}
                                     else {model.notice("还没有收到文件")}
-                                } label:{Label("已收文件",systemImage:"folder")}
+                                } label:{Label("按同事查看文件",systemImage:"folder")}
                                 .buttonStyle(InteractivePillButtonStyle())
                             }
                         }
@@ -7123,5 +7140,25 @@ private extension PanelView {
                 }
             }
         }
+    }
+}
+
+
+
+struct ReceivedItem {
+    let url:URL,sender:String
+    static var folder:URL {FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/Mempool")}
+    static func parse(_ line:String,sender:String)->Self? {
+        guard line.hasPrefix("RECEIVED "),
+              let path=try? JSONDecoder().decode(String.self,from:Data(line.dropFirst(9).utf8)) else{return nil}
+        let url=URL(fileURLWithPath:path).standardizedFileURL,dir=url.deletingLastPathComponent()
+        guard path==url.path,dir.deletingLastPathComponent().path==folder.path,
+              dir.lastPathComponent.hasPrefix("Received-") else{return nil}
+        return Self(url:url,sender:sender)
+    }
+    static func reveal(_ item:Self?) {
+        if let item,FileManager.default.fileExists(atPath:item.url.path){
+            NSWorkspace.shared.activateFileViewerSelecting([item.url])
+        } else { NSWorkspace.shared.open(folder) }
     }
 }
