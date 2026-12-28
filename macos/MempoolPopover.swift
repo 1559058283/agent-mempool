@@ -1317,6 +1317,7 @@ private func migrationLabel(_ id: String) -> String {
     return name + " · " + mode
 }
 private struct MigrationDelivery: Decodable {
+    let turnCount:Int?
     let title: String
     let file, resume, reference, instruction, coverage, archivePath: String?
 }
@@ -3585,6 +3586,9 @@ private struct PanelView: View {
     private var memoryView: some View {
         VStack(spacing: 0) {
             if model.transfer != nil { WorkflowLight(flow:nil,transfer:model.transfer,handoffOnly:true) }
+            if model.migrated.indices.contains(model.selectedDelivery) {
+                migrationReceipt(model.migrated[model.selectedDelivery])
+            } else {
             Group {
                 switch page {
                 case .home: homeView
@@ -3596,26 +3600,39 @@ private struct PanelView: View {
                 case .maintenance: scroll { maintenance; historyView }
                 }
             }.frame(maxWidth: .infinity,maxHeight: .infinity).animation(reducePages ? nil:Design.transition,value:page)
-            if model.migrated.indices.contains(model.selectedDelivery) {
-                let delivery = model.migrated[model.selectedDelivery]
-                hairline
-                if let coverage = delivery.coverage {
-                    HStack {
-                        Text(coverage).font(Design.caption).fixedSize(horizontal:false,vertical:true)
-                        Spacer()
-                        if let path = delivery.archivePath {
-                            Button("查看完整归档") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:path)]) }
-                                .buttonStyle(InteractivePillButtonStyle())
-                        }
-                    }.padding(.horizontal,Design.s)
+            }
+        }
+    }
+
+    private func migrationReceipt(_ delivery:MigrationDelivery) -> some View {
+        let created=delivery.resume != nil
+        let label=created ? "新会话已创建" : delivery.file != nil ? "交接包已生成":"已发送，等待领取"
+        return VStack(alignment:.leading,spacing:Design.m) {
+            HStack {
+                Label(label,systemImage:"checkmark.circle.fill").font(Design.emphasis).foregroundStyle(mint)
+                Spacer()
+                Button("完成") {model.migrated=[];model.selectedDelivery=0}.buttonStyle(InteractivePillButtonStyle())
+            }
+            VStack(alignment:.leading,spacing:Design.m) {
+                if model.migrated.count == 1 {
+                    Text(verbatim:delivery.title).font(Design.title).lineLimit(3).help(delivery.title)
                 }
-                HStack {
+                if let coverage=delivery.coverage {
+                    Text(coverage).font(Design.body).fixedSize(horizontal:false,vertical:true).help(coverage)
+                } else if created,let n=delivery.turnCount {
+                    Text("已带入全部 \(n) 条对话消息").font(Design.body)
+                }
+                if let path=delivery.archivePath {
+                    Button {NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:path)])}
+                        label:{Label("查看完整归档",systemImage:"folder")}.font(Design.caption).foregroundStyle(mint)
+                }
+                HStack(spacing:Design.s) {
                     if model.migrated.count > 1 {
                         optionButton(delivery.title,.deliveries)
                     }
                     Spacer()
                     if let command = delivery.resume {
-                        Button("在终端恢复") { model.openDelivery(command) }.buttonStyle(InteractivePillButtonStyle(prominent:true)).fixedSize()
+                        Button("打开会话") { model.openDelivery(command) }.buttonStyle(InteractivePillButtonStyle(prominent:true)).fixedSize()
                         icon("doc.on.doc","复制恢复命令") { model.copy(command) }
                     } else if let reference = delivery.reference, let file = delivery.file {
                         Button("复制引用路径") { model.copy(reference) }.buttonStyle(InteractivePillButtonStyle(prominent:true))
@@ -3623,10 +3640,14 @@ private struct PanelView: View {
                     } else if let instruction = delivery.instruction {
                         Button("复制对话领取提示") { model.copy(instruction) }.buttonStyle(InteractivePillButtonStyle(prominent:true))
                     }
-                }.font(Design.caption).padding(Design.s).background(Design.raised)
-            }
-        }
+                }.font(Design.caption)
+            }.padding(Design.l).frame(maxWidth:.infinity,alignment:.leading)
+             .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+            Spacer(minLength:0)
+        }.padding(Design.l)
     }
+
+
 
     private var activitySummary:some View {
         let active=model.taskRows.filter{!$0.done}.count
