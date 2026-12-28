@@ -123,21 +123,34 @@ export function turn(role:unknown,content:unknown,time?:unknown):Turn[] {
   const timestamp=typeof time==='string' && Number.isFinite(Date.parse(time))?new Date(time).toISOString():undefined
   return [{role,text,...(timestamp?{timestamp}:{})}]
 }
-function* fileRecords(file:string) {
+function* fileRecords(file:string,dialogueOnly=false) {
   const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW)
   const decoder=new StringDecoder('utf8'),buf=Buffer.alloc(128*1024)
-  let tail=''
+  // Split each chunk once. Compaction records can span hundreds of chunks.
+  let parts:string[]=[]
+  function parse(line:string){
+    if(dialogueOnly && /^\{"timestamp":"[0-9T:.Z+-]+",(?:"ordinal":\d+,)?"type":"(?:event_msg|compacted|turn_context|response_item","payload":\{"type":"(?:reasoning|function_call|function_call_output|custom_tool_call|custom_tool_call_output))"/.test(line))return
+    try{return JSON.parse(line)}catch{return}
+  }
   try {
     let left=fs.fstatSync(fd).size
     while(left>0) {
       const n=fs.readSync(fd,buf,0,Math.min(buf.length,left),null)
       if(!n) break
       left-=n
-      const lines=(tail+decoder.write(buf.subarray(0,n))).split('\n')
-      tail=lines.pop()!
-      for(const line of lines) {try {yield JSON.parse(line)} catch { /* incomplete record */ }}
+      const chunk=decoder.write(buf.subarray(0,n))
+      let start=0,end
+      while((end=chunk.indexOf('\n',start))!==-1){
+        const piece=chunk.slice(start,end)
+        const record=parse(parts.length ? parts.join('')+piece : piece)
+        parts=[]
+        if(record!==undefined)yield record
+        start=end+1
+      }
+      if(start<chunk.length)parts.push(chunk.slice(start))
     }
-    yield* records(tail+decoder.end())
+    const final=parse(parts.join('')+decoder.end())
+    if(final!==undefined)yield final
   } finally {fs.closeSync(fd)}
 }
 
@@ -239,7 +252,7 @@ export function sessionContent(source:SessionSource,preview=false,streamPreview=
     try {const bytes=Buffer.allocUnsafe(512*1024); raw=bytes.subarray(0,fs.readSync(fd,bytes)).toString('utf8')}
     finally {fs.closeSync(fd)}
   }
-  for(const entry of raw===undefined?fileRecords(source.file):records(raw)) {
+  for(const entry of raw===undefined?fileRecords(source.file,source.client==='codex'):records(raw)) {
     if(!entry || entry.isSidechain || entry.isMeta) continue
     const p=entry.payload
     if(source.client==='vanish') {

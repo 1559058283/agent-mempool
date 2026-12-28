@@ -4386,7 +4386,8 @@ private struct PanelView: View {
                     }
                     }
                     Spacer()
-                    Button("导入所选 (\(selected.count))") {
+                    if model.busy {ProgressView().controlSize(.small).accessibilityLabel("正在导入")}
+                    Button(model.busy ? (memoryMode || importTarget == "shared" ? "正在导入记忆":"正在整理会话") : "导入所选 (\(selected.count))") {
                         if memoryMode {
                             model.perform(["import-memory","--target",importTarget,"--repo",chosenProject] + selected.sorted()) { bytes in
                                 let result = try JSONDecoder().decode(ImportResult.self,from:bytes)
