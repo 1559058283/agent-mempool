@@ -41,3 +41,9 @@
 !/macos/CapsuleKit.swift
 !/macos/Options.swift
 !/macos/PanelStream.swift
+!/windows/Capsule.xaml
+!/windows/version.txt
+!/windows/library.mjs
+!/.github/
+!/.github/workflows/
+!/.github/workflows/windows.yml

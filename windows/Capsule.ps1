@@ -1,43 +1,46 @@
-﻿$ErrorActionPreference='Stop'
+﻿param([switch]$Check)
+$ErrorActionPreference='Stop'
 Add-Type -AssemblyName PresentationFramework
-[xml]$layout=@'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Mempool" Width="320" SizeToContent="Height" WindowStyle="None" AllowsTransparency="True" Background="Transparent" Topmost="True" ResizeMode="NoResize" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="#F5F7FA">
-<Window.Resources>
-<Style TargetType="Button"><Setter Property="Background" Value="#8BE7CF"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Foreground" Value="#102521"/><Setter Property="Padding" Value="9,5"/><Setter Property="Cursor" Value="Hand"/></Style>
-<Style TargetType="TextBox"><Setter Property="Padding" Value="6"/><Setter Property="Margin" Value="0,5"/><Setter Property="Background" Value="#24282B"/><Setter Property="Foreground" Value="White"/><Setter Property="BorderBrush" Value="#394245"/></Style>
-</Window.Resources>
-<Border CornerRadius="19" Background="#FA111417" BorderBrush="#353B3F" BorderThickness="1" Padding="14,7">
-<StackPanel>
-<DockPanel Name="Bar" Background="Transparent" Height="26">
-<TextBlock Text="●  Mempool" FontWeight="SemiBold" Foreground="#8BE7CF" VerticalAlignment="Center"/>
-<Button Name="Exit" DockPanel.Dock="Right" Content="×" Background="Transparent" Foreground="White" ToolTip="退出"/>
-<TextBlock Name="Summary" Text="读取中…" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-</DockPanel>
-<Button Name="Receipt" Visibility="Collapsed" Margin="0,6,0,0" HorizontalContentAlignment="Left" Background="#254642" Foreground="White"/>
-<StackPanel Name="Panel" Visibility="Collapsed" Margin="0,10,0,8">
-<TextBlock Text="用量与额度" FontSize="17" FontWeight="SemiBold"/>
-<TextBlock Name="Codex" Margin="0,9" TextWrapping="Wrap"/>
-<TextBlock Name="Agy" Text="正在查询 Antigravity CLI…" TextWrapping="Wrap" Foreground="#A4C9FF"/>
-<Button Name="HistoryButton" Content="知识库使用情况  ›" Margin="0,6,0,0"/>
-<Button Name="Reload" Margin="0,12" Content="刷新用量"/>
-<Separator Background="#394245"/>
-<TextBlock Text="向同事的知识库提问" FontSize="15" Margin="0,10,0,4"/>
-<TextBlock Text="核对两端校验码，仅绑定可信同事。绑定后双向自动收件。" TextWrapping="Wrap" Foreground="#BBC3CC"/>
-<PasswordBox Name="Code" Padding="6" Margin="0,6"/>
-<Button Name="Connect" Content="连接同事"/>
-<ComboBox Name="Peers" Margin="0,10,0,0" DisplayMemberPath="label" Padding="5"/>
-<ComboBox Name="Engine" Margin="0,5,0,0" Padding="5" ToolTip="使用对方电脑上的检索引擎"/>
-<TextBox Name="Question" MaxLength="120" ToolTip="仅输入简短主题，勿发敏感信息"/>
-<Button Name="Ask" Content="查授权笔记"/>
-<Button Name="SendFile" AllowDrop="True" Margin="0,6,0,0" Background="#2B343C" Foreground="White" Content="拖入文件或 Skill 文件夹 · 点击选文件"/>
-<TextBox Name="Answer" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="126" VerticalScrollBarVisibility="Auto" Text="仅在点击查询时发送主题。"/>
-</StackPanel></StackPanel></Border></Window>
-'@
-$w=[Windows.Markup.XamlReader]::Load(([System.Xml.XmlNodeReader]::new($layout)))
-foreach($n in 'Receipt Panel Bar Summary Exit Codex Agy HistoryButton Reload Code Connect Peers Engine SendFile Question Ask Answer'.Split(' ')){Set-Variable -Name $n -Value $w.FindName($n)}
-if($args -contains '-Check'){Write-Output 'WPF OK';return}
-$w.Left=[Windows.SystemParameters]::WorkArea.Right-344
-$w.Top=[Windows.SystemParameters]::WorkArea.Top+22
+[xml]$layout=Get-Content (Join-Path $PSScriptRoot 'Capsule.xaml') -Raw -Encoding UTF8
+$w=[Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($layout))
+foreach($n in 'Panel Bar Body Nav Status Summary Receipt Reload Fold Pin ExitButton Scroller'.Split(' ')){
+ Set-Variable -Name $n -Value $w.FindName($n)
+}
+$version=(Get-Content (Join-Path $PSScriptRoot 'version.txt') -Raw).Trim()
+$settings=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Mempool\display.json'
+$options=@{Codex=$true;Claude=$true;Antigravity=$true;Total=$true;Dark=$false}
+if(!$Check -and (Test-Path -LiteralPath $settings)){
+ try{(Get-Content -LiteralPath $settings -Encoding UTF8 -Raw|ConvertFrom-Json).PSObject.Properties|ForEach-Object{$options[$_.Name]=$_.Value}}catch{$Status.Text='显示偏好读取失败'}
+}
+function Save-Options {
+ if($Check){return}
+ try{
+  [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($settings))
+  $options|ConvertTo-Json|Set-Content -LiteralPath $settings -Encoding UTF8
+ }catch{$Status.Text='显示偏好保存失败'}
+}
+function Set-Theme {
+ $palette=if($options.Dark){'#15181C','#23282D','#F4F6F8','#AAB4BF','#70E3CA','#173D38','#364247'}else{'#F2F4F6','#FFFFFF','#192128','#57636D','#006D61','#D5ECE7','#E1E8E9'}
+ $i=0
+ foreach($key in 'Base Card Ink Muted Mint Wash Hover'.Split(' ')){$w.Resources[$key]=[Windows.Media.BrushConverter]::new().ConvertFromString($palette[$i++])}
+}
+Set-Theme
+$area=[Windows.SystemParameters]::WorkArea
+$w.Left=$area.Right-$w.Width-20
+$w.Top=$area.Top+20
+$Panel.Height=[Math]::Min(508.0,$area.Height-110)
+function Set-Open($open){
+ $right=$w.Left+$w.Width
+ $Panel.Visibility=if($open){'Visible'}else{'Collapsed'}
+ $Fold.Content=if($open){'⌃'}else{'⌄'}
+ $w.Width=if($open){460}else{292}
+ $bounds=[Windows.SystemParameters]::WorkArea
+ if($right -ge $bounds.Left -and $right -le $bounds.Right){
+  $w.Left=[Math]::Max($bounds.Left,$right-$w.Width)
+  if($open){$w.Top=[Math]::Max($bounds.Top,[Math]::Min($w.Top,$bounds.Bottom-$Panel.Height-102))}
+ }else{$w.Left=$right-$w.Width}
+}
+if(!$Check){
 $p=New-Object Diagnostics.Process
 $p.StartInfo.FileName=(Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 $p.StartInfo.Arguments='--optimize-for-size bridge.mjs'
@@ -50,7 +53,9 @@ $p.StartInfo.StandardOutputEncoding=[Text.Encoding]::UTF8
 [void]$p.Start()
 $writer=[IO.StreamWriter]::new($p.StandardInput.BaseStream,[Text.UTF8Encoding]::new($false))
 $writer.AutoFlush=$true
+}
 function send($op,$text='',$id='',$engine='basic'){
+ if($Check){$script:lastAction=$op;return;}
  if(!$p.HasExited){$writer.WriteLine((@{op=$op;text=$text;id=$id;engine=$engine}|ConvertTo-Json -Compress))}
 }
 function quotaText($rows){
@@ -66,7 +71,7 @@ $Receipt.Add_Click({
  $Receipt.Visibility='Collapsed';$hideReceipt.Stop()
 })
 function fileNotice($text,$received=$false){
- $Answer.Text=$text
+ $Status.Text=$text
  $Receipt.Tag=$received
  $Receipt.Content=$text
  $Receipt.Visibility='Visible'
@@ -108,36 +113,396 @@ function showHistory($report){
  $script:choosing=$true
  try{[void]$dialog.ShowDialog()}finally{$script:choosing=$false}
 }
-$HistoryButton.Add_Click({send 'history'})
+function Add-Label($parent,$value,$tone='Ink',$size=13){
+ $t=[Windows.Controls.TextBlock]::new()
+ $t.Text=$value;$t.FontSize=$size;$t.Margin='6,5';$t.TextWrapping='Wrap'
+ if($size -ge 15){$t.FontWeight='SemiBold'}
+ $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,$tone)
+ [void]$parent.Children.Add($t)
+}
+function Add-Row($parent,$columns=2){
+ $row=[Windows.Controls.Primitives.UniformGrid]::new()
+ $row.Columns=$columns;$row.Margin='0,3';[void]$parent.Children.Add($row)
+ return $row
+}
+function Add-Card($parent){
+ $b=[Windows.Controls.Border]::new()
+ $b.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Card')
+ $b.CornerRadius=14;$b.Padding=8;$b.Margin='0,4';$b.Child=[Windows.Controls.StackPanel]::new()
+ [void]$parent.Children.Add($b)
+ return $b.Child
+}
+function Add-Action($parent,$label,$click,$tag=$null,$selected=$false,$hint=''){
+ $btn=[Windows.Controls.Button]::new()
+ $btn.Tag=$tag;$btn.Margin=2
+ if($hint){
+  $desc=[Windows.Controls.StackPanel]::new()
+  Add-Label $desc $label 'Ink' 13
+  Add-Label $desc $hint 'Muted' 12
+  $btn.Content=$desc;$btn.HorizontalContentAlignment='Left'
+  $btn.SetResourceReference([Windows.Controls.Button]::BackgroundProperty,'Card')
+ }else{$btn.Content=$label}
+ if($selected){
+  $btn.SetResourceReference([Windows.Controls.Button]::BackgroundProperty,'Wash')
+  $btn.SetResourceReference([Windows.Controls.Button]::ForegroundProperty,'Mint')
+  $btn.FontWeight='SemiBold'
+ }
+ [Windows.Automation.AutomationProperties]::SetName($btn,("$label $hint").Trim())
+ $btn.Add_Click($click);[void]$parent.Children.Add($btn)
+}
+function Add-Field($parent,$label,$max=160){
+ Add-Label $parent $label 'Muted' 12
+ $field=[Windows.Controls.TextBox]::new()
+ $field.MaxLength=$max
+ [Windows.Automation.AutomationProperties]::SetName($field,$label)
+ [void]$parent.Children.Add($field)
+ return $field
+}
+$cache=@{}
+$page='用量'
+$sub=''
+$staged=''
+$holding=$false
+$askBusy=$false
+$sending=$false
+function Show-Meter {
+ $v=$cache.meter
+ $lines=@{}
+ $lines.Codex=quotaText $v.codex
+ $lines.Claude=quotaText $v.claude
+ $q=$cache.quota
+ $lines.Antigravity=if($q.state -eq 'ready'){(@(foreach($b in $q.snapshot.buckets){"$($b.name)   $(quotaText $b.windows)"}) -join [Environment]::NewLine)}else{'暂无读数 · 请检查 agy 登录'}
+ $Summary.Text='Mempool'
+ foreach($name in 'Codex','Claude','Antigravity'){
+  if($options[$name] -and $lines[$name] -match '\d+%'){$Summary.Text="$name   $($lines[$name].Split([char]10)[0])";break}
+ }
+ if($page -ne '用量' -or $sub){return}
+ $Body.Children.Clear()
+ $row=Add-Row $Body
+ Add-Label $row '额度与余额' 'Ink' 15
+ Add-Action $row '管理显示' {Show-Page '用量' '管理显示'}
+ $box=Add-Card $Body
+ foreach($name in 'Codex','Claude','Antigravity'){
+  if(!$options[$name]){continue}
+  Add-Label $box $name 'Ink' 15
+  Add-Label $box $lines[$name] 'Mint'
+ }
+ if($options.Total){
+  $box=Add-Card $Body
+  Add-Label $box '今日 Token' 'Muted' 12
+  Add-Label $box ('{0:N0}' -f ([long]$v.tokens+[long]$v.claudeTokens)) 'Ink' 22
+  Add-Label $box ("Codex  {0:N0}      Claude Code  {1:N0}" -f [long]$v.tokens,[long]$v.claudeTokens) 'Muted' 12
+ }
+ foreach($item in $v.tasks){Add-Label $Body "$($item.client)  ·  $($item.title)  $($item.percent)%"}
+ Add-Action $Body '知识库使用情况   ›' {send 'history'}
+}
+function Show-Settings {
+ Add-Action $Body '‹  管理显示' {Show-Page '用量'}
+ $box=Add-Card $Body
+ foreach($k in 'Codex','Claude','Antigravity','Total','Dark'){
+  $c=[Windows.Controls.CheckBox]::new()
+  $c.Content=switch($k){Total{'今日用量'} Dark{'深色外观'} Claude{'Claude Code'} default{$k}}
+  $c.Tag=$k;$c.IsChecked=$options[$k]
+  $c.Add_Click({$options[$this.Tag]=$this.IsChecked;Set-Theme;Save-Options;Show-Meter})
+  [void]$box.Children.Add($c)
+ }
+ Add-Label $Body "Windows 预览版  $version" 'Muted' 12
+ Add-Action $Body '检查更新' {$Status.Text='正在检查…';send 'update'} $null $true
+ Add-Action $Body '打开 Windows 发布页' {Start-Process 'https://github.com/1559058283/agent-mempool/releases?q=windows'}
+}
+function Show-Library {
+ $isLink=$page -eq '链接'
+ $choices=if($isLink){'分类','专题','从会话收录'}else{'我的笔记','写笔记','会话归档'}
+ if(!$sub){$script:sub=$choices[0]}
+ $row=Add-Row $Body 3
+ foreach($x in $choices){Add-Action $row $x {Show-Page $page $this.Tag} $x ($sub -eq $x)}
+ if($sub -eq '写笔记'){
+  $script:note=Add-Field $Body '仅保存到个人知识库 · 最多 1000 字' 1000
+  $note.AcceptsReturn=$true;$note.TextWrapping='Wrap';$note.Height=150;$note.VerticalScrollBarVisibility='Auto'
+  $note.Text=$script:draft
+  $note.Add_TextChanged({$script:draft=$this.Text})
+  Add-Action $Body '保存笔记' {if($note.Text.Trim()){send 'save' $note.Text}} $null $true
+  return
+ }
+ $script:sourceKey=switch($sub){'从会话收录'{'suggest'} '会话归档'{'scan'} '我的笔记'{'notes'} default{'links'}}
+ $script:searchBox=Add-Field $Body $(if($isLink){'搜索名称或网址'}else{'搜索标题或来源'})
+ $script:results=[Windows.Controls.StackPanel]::new()
+ [void]$Body.Children.Add($results)
+ $searchBox.Add_TextChanged({$script:section='';$script:limit=24;Show-Results})
+ $script:limit=24
+ Show-Results
+ if(!$Check){send $sourceKey}
+}
+function Show-Results {
+ $results.Children.Clear()
+ if(!$cache.ContainsKey($sourceKey)){Add-Label $results '正在读取本机内容…' 'Muted';return}
+ $term=$searchBox.Text.Trim().ToLowerInvariant()
+ $rows=@($cache[$sourceKey]|Where-Object{$_ -and "$($_.title) $($_.site) $($_.repo) $($_.client) $($_.group)".ToLowerInvariant().Contains($term)})
+ if($sourceKey -eq 'links'){
+  $groups=@($rows|Group-Object -Property {if($sub -eq '专题'){if($options['topic'+$_.key]){$options['topic'+$_.key]}else{'未分组'}}else{$_.group}})
+  if(!$term -and !$section -and $groups.Count){
+   $grid=Add-Row $results 2
+   foreach($g in $groups){
+    Add-Action $grid $g.Name {$script:section=$this.Tag;Show-Results} $g.Name $false "$($g.Count) 个入口"
+   }
+   return
+  }
+  if($section){
+   Add-Action $results "‹  $section" {$script:section='';Show-Results}
+   $rows=@($groups|Where-Object Name -eq $section|ForEach-Object{$_.Group})
+  }
+  $rows=@($rows|Sort-Object -Property { [bool]$options['pin'+$_.key] },{ [int]$options['use'+$_.key] } -Descending)
+ }
+ if(!$rows.Count){
+  $msg=switch($sourceKey){links{'还没有匹配的链接。可从已归档会话收录。'} suggest{'已归档的会话里没有新的可收录链接。'} notes{'没有匹配的笔记。可先写一条个人笔记。'} scan{'没有匹配的本机会话。'}}
+  Add-Label $results $msg 'Muted'
+ }
+ foreach($r in ($rows|Select-Object -First $limit)){
+  switch($sourceKey){
+   links {
+    $dock=[Windows.Controls.DockPanel]::new()
+    [void]$results.Children.Add($dock)
+    Add-Action $dock '···' {Show-LinkDetail $this.Tag} $r
+    [Windows.Controls.DockPanel]::SetDock($dock.Children[0],'Right')
+    $dock.Children[0].ToolTip='置顶、复制与专题'
+    $title=if($options['pin'+$r.key]){"★  $($r.title)"}else{$r.title}
+    Add-Action $dock $title {
+     $link=$this.Tag
+     $uri=[uri]$link.url
+     if($uri.IsAbsoluteUri -and $uri.Scheme -in 'http','https' -and !$uri.UserInfo){
+      try{Start-Process -FilePath $uri.AbsoluteUri;$options['use'+$link.key]=1+[int]$options['use'+$link.key];Save-Options}
+      catch{fileNotice '打开链接失败'}
+     }
+    } $r $false $r.site
+   }
+   suggest {Add-Action $results $r.title {send 'add' $this.Tag.url $this.Tag.title} $r $false "$($r.site)  ·  点击收录"}
+   notes {Add-Action $results $r.title {$script:noteID=$this.Tag.id;send 'detail' '' $noteID} $r $false $r.repo}
+   scan {Add-Action $results $r.title {
+    if([Windows.MessageBox]::Show($w,'仅将选中的会话归档到本机，不调用模型。','确认归档','YesNo','Question','No') -eq 'Yes'){send 'archive' '' $this.Tag.id}
+   } $r $false "$($r.client)  ·  $($r.day)  ·  归档到本机"}
+  }
+ }
+ if($rows.Count -gt $limit){Add-Action $results '显示更多' {$script:limit+=24;Show-Results}}
+}
+function Show-LinkDetail($link){
+ $results.Children.Clear()
+ Add-Action $results '‹  返回链接' {Show-Results}
+ Add-Label $results $link.title 'Ink' 15
+ Add-Label $results $link.site 'Muted'
+ $row=Add-Row $results
+ Add-Action $row '复制网址' {try{[Windows.Clipboard]::SetText($this.Tag.url);fileNotice '已复制网址'}catch{fileNotice '复制失败，请重试'}} $link
+ Add-Action $row $(if($options['pin'+$link.key]){'取消置顶'}else{'置顶'}) {
+  $k='pin'+$this.Tag.key;$options[$k]=!$options[$k];Save-Options;Show-Results
+ } $link
+ $script:topic=Add-Field $results '专题名称 · 留空移出专题' 32
+ $topic.Text=$options['topic'+$link.key]
+ Add-Action $results '保存专题' {$options['topic'+$this.Tag.key]=$topic.Text.Trim();Save-Options;$script:section='';Show-Results} $link $true
+}
+function Show-People {
+ if(!$sub){$script:sub='联系人'}
+ $row=Add-Row $Body
+ foreach($mode in '联系人','传文件'){Add-Action $row $mode {Show-Page '同事' $this.Tag} $mode ($sub -eq $mode)}
+ if($sub -eq '传文件'){
+  $box=Add-Card $Body
+  if($staged){
+   Add-Label $box ([IO.Path]::GetFileName($staged)) 'Ink' 15
+   Add-Label $box '选择下方同事，确认后发送' 'Muted'
+   if(!$sending){Add-Action $box '移除' {$script:staged='';Show-Page '同事' '传文件'}}
+  }else{
+   Add-Label $box '拖入文件或 Skill 文件夹' 'Ink' 15
+   Add-Label $box '每次一项，最多 16 MiB。收到的文件不会自动运行。' 'Muted'
+   Add-Action $box '选择文件' {
+    $script:choosing=$true
+    try{$dlg=New-Object Microsoft.Win32.OpenFileDialog;if($dlg.ShowDialog($w)){Set-Staged $dlg.FileName}}finally{$script:choosing=$false}
+   } $null $true
+  }
+  Add-Action $Body '打开已收文件' {
+   $dir=Join-Path $HOME 'Downloads\Mempool'
+   if(Test-Path -LiteralPath $dir){Invoke-Item -LiteralPath $dir}else{fileNotice '还没有收到文件'}
+  }
+ }else{
+  Add-Action $Body '＋  用连接码添加同事' {
+   $Body.Children.Clear()
+   Add-Action $Body '‹  返回同事' {Show-Page '同事'}
+   Add-Label $Body '粘贴对方发来的连接码'
+   $script:codeBox=[Windows.Controls.PasswordBox]::new();$codeBox.Padding=8;$codeBox.MaxLength=128
+   [void]$Body.Children.Add($codeBox)
+   Add-Action $Body '连接' {send 'connect' $codeBox.Password.Trim();$codeBox.Clear();$Status.Text='等待双方核对…'} $null $true
+   [void]$codeBox.Focus()
+  } $null $true
+ }
+ $script:people=[Windows.Controls.StackPanel]::new()
+ [void]$Body.Children.Add($people)
+ Show-Roster
+}
+function Show-Roster {
+ $people.Children.Clear()
+ $files=$sub -eq '传文件'
+ $rows=@($cache.list|Where-Object{$_})
+ if(!$rows.Count){Add-Label $people '暂未连接同事' 'Muted';return}
+ Add-Label $people $(if($files){'接收人'}else{'已连接的同事'}) 'Muted' 12
+ foreach($r in $rows){
+  $suffix=$r.id.Substring([Math]::Max(0,$r.id.Length-6))
+  $hint=if($files){if(!$r.canSend){'等待连接'}elseif($sending){'发送中…'}elseif(!$staged){'可接收'}else{'发送给这位同事'}}elseif($r.canAsk){'查授权笔记  ›'}else{'未开放查询'}
+  Add-Action $people $r.label {
+   if($sub -eq '传文件'){Send-Staged $this.Tag}else{Show-Query $this.Tag}
+  } $r $false "$suffix   ·   $hint"
+  $people.Children[$people.Children.Count-1].IsEnabled=if($files){$r.canSend -and $staged -and !$sending}else{[bool]$r.canAsk}
+ }
+}
+function Set-Staged($path){
+ if($sending){return}
+ $script:staged=$path
+ Set-Open $true
+ Show-Page '同事' '传文件'
+ send 'list'
+}
+function Send-Staged($peer){
+ if($sending -or !$staged -or !$peer.canSend){return}
+ $script:choosing=$true
+ try{
+  if([Windows.MessageBox]::Show($w,"原样发送 $staged 给 $($peer.label) · $($peer.id)？请检查敏感信息。",'确认发送','YesNo','Question','No') -eq 'Yes'){
+   $script:sending=$true;send 'send' $staged $peer.id;Show-Page '同事' '传文件'
+  }
+ }finally{$script:choosing=$false}
+}
+function Show-Query($peer){
+ $script:sub='查询';$script:peerID=$peer.id
+ $Body.Children.Clear()
+ Add-Action $Body '‹  返回联系人' {Show-Page '同事'}
+ Add-Label $Body $peer.label 'Ink' 15
+ $script:question=Add-Field $Body '查询对方授权的笔记 · 请勿输入敏感信息' 320
+ $script:engine=[Windows.Controls.ComboBox]::new()
+ $engine.ItemsSource=@('basic');$engine.SelectedIndex=0;$engine.Padding=6
+ [void]$Body.Children.Add($engine)
+ Add-Action $Body '查授权笔记' {
+  if($askBusy){fileNotice '请等待上一次查询完成';return}
+  if(!$question.Text.Trim()){return}
+  if($engine.SelectedItem -match 'sag2-jev' -and [Windows.MessageBox]::Show($w,'问题和授权片段可能发送至云端评分，继续吗？','Zev','YesNo','Question','No') -ne 'Yes'){return}
+  $script:askBusy=$true;$answer.Text='正在检索…'
+  send 'ask' $question.Text.Trim() $peerID $engine.SelectedItem
+ } $null $true
+ $script:answer=[Windows.Controls.TextBox]::new()
+ $answer.IsReadOnly=$true;$answer.TextWrapping='Wrap'
+ [void]$Body.Children.Add($answer)
+ send 'engines' '' $peerID
+}
+function Show-Page($name,$mode=''){
+ $script:page=$name;$script:sub=$mode;$script:section='';$script:noteID='';$script:peerID=''
+ $Nav.Children.Clear();$Body.Children.Clear();$Scroller.ScrollToTop()
+ foreach($tab in '用量','链接','记忆','同事'){Add-Action $Nav $tab {Show-Page $this.Tag} $tab ($page -eq $tab)}
+ switch($name){
+  用量 {if($mode){Show-Settings}else{Show-Meter}}
+  同事 {Show-People}
+  default {Show-Library}
+ }
+}
 function render($msg){
  $v=$msg.data
  switch($msg.kind){
- 'history' {showHistory $v}
- 'meter' {$Codex.Text="Codex   $(quotaText $v.codex)  ·  今日 $($v.tokens) tokens"}
- 'quota' {
-  if($v.state -eq 'ready'){
-   $lines=foreach($b in $v.snapshot.buckets){"$($b.name)   $(quotaText $b.windows)"}
-   $Agy.Text=$lines -join "`n"
-   $Summary.Text=@($lines)[0]
-  }else{
-   $Summary.Text='AGY · 暂无读数'
-   $Agy.Text="Antigravity · $($v.state)  请检查 agy 安装与登录"
+  history {showHistory $v}
+  {$_ -in 'quota','meter'} {$cache[$msg.kind]=$v;Show-Meter}
+  {$_ -in 'links','notes','scan','suggest'} {
+   $cache[$msg.kind]=$v
+   if($page -in '链接','记忆' -and $sub -ne '写笔记' -and $sourceKey -eq $msg.kind -and !$noteID){Show-Results}
+  }
+  detail {
+   if($v.id -eq $noteID){
+    $results.Children.Clear()
+    Add-Action $results '‹  返回笔记' {$script:noteID='';Show-Results}
+    Add-Label $results $v.body
+   }
+  }
+  save {$script:draft='';fileNotice '已保存到个人知识库';if($sub -eq '写笔记'){Show-Page '记忆'}}
+  archive {fileNotice '已归档到本机'}
+  add {fileNotice '已收录链接';if($page -eq '链接'){Show-Page '链接'}}
+  list {$cache.list=$v;if($page -eq '同事' -and $sub -ne '查询'){Show-Roster}}
+  verify {$Status.Text="请双方核对 $v"}
+  connect {fileNotice '连接成功';Show-Page '同事'}
+  engines {if($peerID -eq $v.id){$engine.ItemsSource=@('basic')+@($v.names|Where-Object {$_ -and $_ -ne 'basic'});$engine.SelectedIndex=0}}
+  received {fileNotice '已收到文件 · 打开下载目录' $true}
+  send {
+   $script:sending=$false
+   if($v -eq 'SAVED'){$script:staged='';fileNotice '对方已保存文件'}
+   elseif($v -eq 'BUSY'){fileNotice '对方忙，请稍后重试'}
+   else{fileNotice '未确认送达，请先核对收件情况'}
+   if($sub -eq '传文件'){Show-Page '同事' '传文件'}
+  }
+  ask {$script:askBusy=$false;if($peerID -eq $v.id){$answer.Text=$v.answer}}
+  update {$Status.Text=if([version]$v -gt [version]$version){"可更新至 $v · 打开发布页"}else{"已是最新版 $version"}}
+  error {
+   switch($v){
+    receive {fileNotice '文件接收未完成'}
+    send {$script:sending=$false;fileNotice '未确认送达，请检查连接';if($sub -eq '传文件'){Show-Roster}}
+    ask {$script:askBusy=$false;fileNotice '查询失败，请检查授权与连接';if($peerID){$answer.Text='查询未完成'}}
+    engines {fileNotice '无法读取引擎，可尝试关键词'}
+    connect {fileNotice '连接失败，请检查连接码及网络'}
+    update {$Status.Text='检查失败，可直接打开发布页'}
+    save {fileNotice '未保存，请检查内容或重复笔记'}
+    default {fileNotice '读取失败，请刷新重试'}
+   }
   }
  }
- 'list' {$Peers.ItemsSource=@($v);if($Peers.Items.Count -eq 1){$Peers.SelectedIndex=0}}
- 'verify' {$Answer.Text="请双方核对 $v，等待对方确认"}
- 'connect' {$Answer.Text='连接成功，请选择同事并输入主题。'}
- 'engines' {if($Peers.SelectedItem.id -eq $v.id){$Engine.ItemsSource=@($v.names);$Engine.SelectedIndex=0}}
- 'received' {fileNotice '已收到文件 · 打开下载目录' $true}
- 'send' {$SendFile.IsEnabled=$true;if($v -eq 'SAVED'){fileNotice '文件已送达'}else{fileNotice '对方未接收或正在忙'}}
- 'ask' {$Peers.IsEnabled=$true;$Ask.IsEnabled=$true;$Engine.IsEnabled=$true;$Answer.Text=$v}
- 'error' {
-   if($v -eq 'receive'){fileNotice '文件接收未完成，请重新发送。';break}
-   if($v -eq 'send'){$SendFile.IsEnabled=$true;fileNotice '文件未送达，请检查连接。';break}
-   if($v -eq 'ask'){$Peers.IsEnabled=$true;$Ask.IsEnabled=$true;$Engine.IsEnabled=$true}
-   if($v -eq 'engines'){$Answer.Text='对方可能离线或版本较旧，可尝试关键词。';break}
-   $Answer.Text="操作未完成 ($v)，请检查登录、网络及授权。"}
+ $Status.ToolTip=$Status.Text
+}
+$Bar.Add_MouseLeftButtonDown({if($_.ClickCount -eq 2){Set-Open $false}else{$w.DragMove()}})
+$Fold.Add_Click({Set-Open ($Panel.Visibility -ne 'Visible')})
+$Pin.Add_Click({$script:holding=!$holding;$Pin.Content=if($holding){'取消固定'}else{'固定展开'}})
+$w.Add_MouseEnter({Set-Open $true})
+$w.Add_MouseLeave({if(!$holding -and !$script:choosing -and !$Panel.IsKeyboardFocusWithin -and !$staged){Set-Open $false}})
+$w.Add_KeyDown({if($_.Key -eq 'Escape'){Set-Open $false}})
+$w.Add_PreviewDrop({param($sender,$e)
+ if($e.Data.GetDataPresent([Windows.DataFormats]::FileDrop)){
+  $e.Handled=$true
+  $files=$e.Data.GetData([Windows.DataFormats]::FileDrop)
+  if($files.Count -eq 1){Set-Staged $files[0]}else{fileNotice '每次拖入一项'}
  }
+})
+$ExitButton.Add_Click({$w.Close()})
+$Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list';if($page -in '链接','记忆' -and $sub -ne '写笔记'){send $sourceKey}})
+Show-Page '用量'
+if($Check){
+ function Capture-Panel($name){
+  $w.UpdateLayout()
+  $root=$w.Content
+  $bitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new([int]$root.ActualWidth,[int]$root.ActualHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32)
+  $bitmap.Render($root)
+  $encoder=[Windows.Media.Imaging.PngBitmapEncoder]::new()
+  $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+  $file=[IO.File]::Create((Join-Path $env:TEMP "mempool-$name.png"))
+  try{$encoder.Save($file)}finally{$file.Dispose()}
+ }
+ function Invoke-Click($btn){$btn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))}
+ $w.Show();Set-Open $true
+ render @{kind='meter';data=@{codex=@(@{minutes=300;remaining=82});claude=@(@{minutes=10080;remaining=71});tokens=12800;claudeTokens=3800}}
+ render @{kind='quota';data=@{state='ready';snapshot=@{buckets=@(@{name='Gemini';windows=@(@{minutes=300;remaining=65})})}}}
+ Capture-Panel 'usage'
+ Invoke-Click $Body.Children[0].Children[1]
+ if($sub -ne '管理显示'){throw 'Settings'}
+ Capture-Panel 'settings'
+ $cache.links=@(@{title='文档';group='需求与文档';site='example.org';key='one'},@{title='后台';group='业务后台';site='example.org';key='two'})
+ Invoke-Click $Nav.Children[1]
+ Capture-Panel 'links'
+ Invoke-Click $results.Children[0].Children[0]
+ if(!$section){throw 'Category drilldown'}
+ $cache.notes=@(@{title='测试笔记';repo='个人';id='one'})
+ Invoke-Click $Nav.Children[2]
+ Invoke-Click $results.Children[0]
+ if($lastAction -ne 'detail'){throw 'Note selection'}
+ $cache.list=@(@{label='Lin';id='one';canAsk=$true;canSend=$true},@{label='Lin';id='two';canAsk=$false;canSend=$true})
+ Invoke-Click $Nav.Children[3]
+ Invoke-Click $people.Children[1]
+ render @{kind='ask';data=@{id='two';answer='wrong peer'}}
+ if($answer.Text){throw 'Peer isolation'}
+ Set-Staged 'sample.txt'
+ if($lastAction -eq 'send' -or !$people.Children[2].IsEnabled){throw 'Stage before send'}
+ $options.Dark=$true;Set-Theme
+ Capture-Panel 'files'
+ Set-Open $false
+ if($Panel.Visibility -ne 'Collapsed'){throw 'Collapse'}
+ $w.Close()
+ 'WPF OK'
+ return
 }
 $script:line=$p.StandardOutput.ReadLineAsync()
 $timer=New-Object Windows.Threading.DispatcherTimer
@@ -151,42 +516,6 @@ $timer.Add_Tick({
   if($s){render ($s|ConvertFrom-Json)}
  }
  if([datetime]::Now -ge $script:next){send 'meter';send 'quota';$script:next=[datetime]::Now.AddMinutes(5)}
-})
-$Bar.Add_MouseLeftButtonDown({if($_.ClickCount -eq 2){$Panel.Visibility='Collapsed'}else{$w.DragMove()}})
-$w.Add_MouseEnter({$Panel.Visibility='Visible'})
-$w.Add_MouseLeave({if(!$script:choosing -and !$Panel.IsKeyboardFocusWithin -and !$Peers.IsDropDownOpen -and !$Engine.IsDropDownOpen){$Panel.Visibility='Collapsed'}})
-$w.Add_KeyDown({if($_.Key -eq 'Escape'){$Panel.Visibility='Collapsed'}})
-$Exit.Add_Click({$w.Close()})
-$Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list'})
-$Connect.Add_Click({send 'connect' ($Code.Password.Trim());$Code.Clear();$Answer.Text='正在连接…'})
-$Peers.Add_SelectionChanged({
- $Engine.ItemsSource=@('basic');$Engine.SelectedIndex=0
- $Answer.Text=''
- if($Peers.SelectedItem -and $Peers.SelectedItem.canAsk){send 'engines' '' $Peers.SelectedItem.id}
-})
-$Ask.Add_Click({
- if(!$Peers.SelectedItem -or !$Question.Text.Trim()){$Answer.Text='请选择同事并输入主题。';return}
- if(!$Peers.SelectedItem.canAsk){$Answer.Text='对方暂未授权提问。';return}
- if($Engine.SelectedItem -eq 'sag2-jev' -and [Windows.MessageBox]::Show('问题和授权片段可能发送至云端评分，继续吗？','Zev','YesNo','Question','No') -ne 'Yes'){return}
- $Peers.IsEnabled=$false;$Ask.IsEnabled=$false;$Engine.IsEnabled=$false
- send 'ask' $Question.Text.Trim() $Peers.SelectedItem.id $Engine.SelectedItem
- $Answer.Text='正在检索…'
-})
-function sendItem([string]$file){
- if(!$Peers.SelectedItem){$Answer.Text='请先选择同事。';return}
- if([Windows.MessageBox]::Show("原样发送 $file 给 $($Peers.SelectedItem.label)？请确保不含敏感内容。",'发送文件','YesNo','Question','No') -ne 'Yes'){return}
- $SendFile.IsEnabled=$false;send 'send' $file $Peers.SelectedItem.id;$Answer.Text='正在发送…'
-}
-$SendFile.Add_Drop({param($sender,$eventArgs)
- $files=$eventArgs.Data.GetData([Windows.DataFormats]::FileDrop)
- if($files.Count -eq 1){sendItem $files[0]}else{$Answer.Text='每次拖入一项。'}
-})
-$SendFile.Add_Click({
- $script:choosing=$true
- try {
-  $dlg=New-Object Microsoft.Win32.OpenFileDialog
-  if($dlg.ShowDialog($w)){sendItem $dlg.FileName}
- } finally {$script:choosing=$false}
 })
 $timer.Start()
 send 'list'

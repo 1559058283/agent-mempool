@@ -1,0 +1,27 @@
+name: Windows capsule
+on:
+  push:
+    paths: ['windows/**', '.github/workflows/windows.yml', 'test/windows.test.mjs']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node node_modules/typescript/bin/tsc
+      - run: node --test test/windows.test.mjs
+      - shell: powershell
+        run: |
+          powershell.exe -NoProfile -STA -File ./windows/Capsule.ps1 -Check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item "$env:TEMP/mempool-*.png" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-preview
+          path: mempool-*.png
+          if-no-files-found: error
