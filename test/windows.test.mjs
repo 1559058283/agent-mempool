@@ -47,7 +47,7 @@ test('Windows categories use only HTTP(S) without embedded credentials',async()=
  assert.equal(rows[0].key.length,64)
 })
 test('Windows workbench is opt-in, keeps command arguments private and clears view when switched off',t=>{
- const tmp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'desk-test-')))
+ const tmp=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'desk-test-')))
  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
  const env={...process.env,HOME:tmp,USERPROFILE:tmp,MEMPOOL_HOME:tmp,MEMPOOL_DISCOVERY_HOME:tmp,CODEX_HOME:path.join(tmp,'.codex')}
  const dir=path.join(env.CODEX_HOME,'sessions')
@@ -59,7 +59,8 @@ test('Windows workbench is opt-in, keeps command arguments private and clears vi
  assert.equal(call({op:'desk'}).enabled,false)
  const active=call({op:'desk',text:'on'})
  assert.equal(active.enabled,true)
- assert.equal(active.sessions.length,1)
+ const file=path.join(dir,'desk.jsonl')
+ assert.equal(active.sessions.length,1,JSON.stringify({native:fs.realpathSync.native(file),file,truncated:active.truncated,agents:active.agents.length}))
  assert.equal(active.sessions[0].client,'codex')
  assert.doesNotMatch(JSON.stringify(active),/private-canary|watchFiles/)
  assert.deepEqual(call({op:'desk',text:'off'}).sessions,[])

@@ -50,7 +50,15 @@ export function safePath(file:string) {
   try {
     // macOS exposes its temporary folders through the system /var and /tmp aliases.
     const expected=process.platform==='darwin'?absolute.replace(/^\/(tmp|var)(?=\/)/,'/private/$1'):absolute
-    return fs.realpathSync.native(absolute)===expected
+    const real=fs.realpathSync.native(absolute)
+    // Win32 resolves drive letters and profile components with canonical casing.
+    if(process.platform==='win32' && real!==expected){
+      if(real.toLowerCase()!==expected.toLowerCase())return false
+      for(let dir=absolute;dir!==path.dirname(dir);dir=path.dirname(dir)){
+        if(fs.lstatSync(dir).isSymbolicLink())return false
+      }
+    }else if(real!==expected)return false
+    return true
   } catch {return false}
 }
 export function entries(dir:string) {
