@@ -16,7 +16,7 @@ test('HUD 共享确认、异步保存、权限回显与失败恢复',{skip:proce
   const src=fs.readFileSync(new URL('../macos/MempoolPopover.swift',import.meta.url),'utf8')
   assert.match(src,/if !inside && .*self.model.holdingShare/)
   assert.match(src,/if inside \{ model.resumeHover\(\) \}/)
-  assert.equal(src.match(/toggleStyle\(ShareSwitchStyle\(\)\)/g)?.length,3)
+  assert.equal(section('    func sharingDetails(', '    func recipientTitle(').match(/toggleStyle\(ShareSwitchStyle\(\)\)/g)?.length,3)
   assert.ok(src.includes("configuration.isOn ? mint : muted"))
   function section(a,b){
     const start=src.indexOf(a),end=src.indexOf(b,start)

@@ -314,16 +314,6 @@ private struct UsageTotal: Decodable {
     let total_tokens: Int
     let estimated_usd: Double?
 }
-private struct MeterDecoder {
-    private var previous: Data?
-    private let decoder = JSONDecoder()
-
-    mutating func changedReading(_ line: Data) -> Meter? {
-        guard line != previous, let value = try? decoder.decode(Meter.self, from: line) else { return nil }
-        previous = line
-        return value
-    }
-}
 
 // Track live values separately so a running task doesn't invalidate unrelated tabs.
 @Observable private final class LiveReadings {
@@ -686,15 +676,24 @@ private struct PersonalLibrary: View {
                 Text("归档 \(s.cold) 份  ·  待审 \(s.notes.count-count) 条  ·  有效笔记 \(count) 条").font(Design.body).foregroundStyle(.secondary)
             }
             if let s=state {
-                Menu {
-                    ForEach([0,5000,10000,20000,50000,100000],id:\.self){ limit in
-                        Button(limit==0 ? "暂停模型提炼":String(limit)+" Tokens"){run(["budget",String(limit)])}
-                    }
-                } label: {Text("个人库每日预算 · 已计入 \(s.used) / \(s.limit) Tokens")}
+                budget(s)
             }
             controls
             if let s=state { batch(s); notes(s) }
         }.frame(maxWidth:.infinity,alignment:.leading).disabled(busy).onAppear{if state==nil{run(["status"]);scan()}}
+    }
+    private func budget(_ s:PersonalState)->some View {
+        DisclosureGroup {
+            OptionGroup(title:"每日提炼上限 · Token") {
+                ForEach([0,5000,10000,20000,50000,100000],id:\.self){ limit in
+                    Button {run(["budget",String(limit)])} label:{
+                        OptionLine(title:limit==0 ? "暂停模型提炼":limit.formatted(),selected:limit==s.limit)
+                    }
+                }
+            }.padding(.top,Design.s)
+        } label:{
+            Text("调整预算 · 已用 \(s.used.formatted()) / \(s.limit.formatted())").foregroundStyle(mint)
+        }
     }
     @ViewBuilder private var controls:some View {
             inventory
@@ -744,6 +743,42 @@ private struct PersonalLibrary: View {
                         Text(n.body).textSelection(.enabled)
                     }
                 }
+    }
+}
+
+private struct DisplayOptions: View {
+    @ObservedObject var model: PanelModel
+    var body: some View {
+        VStack(alignment:.leading,spacing:Design.l) {
+            tools("额度与余额",PanelModel.providers)
+            OptionGroup(title:"汇总") {
+                Toggle(isOn:$model.showDailySummary) {
+                    OptionLine(title:"今日用量",icon:"chart.bar.fill",detail:"Token 与费用")
+                }.toggleStyle(ShareSwitchStyle()).padding(.trailing,Design.s)
+            }
+            if !model.otherIDs.isEmpty {
+                tools("其他工具 · 仅显示状态",model.otherIDs)
+            }
+        }
+    }
+
+    private func tools(_ title:String,_ ids:[String]) -> some View {
+        OptionGroup(title:title) {
+            ForEach(ids,id:\.self) { id in
+                if id != ids.first {
+                    hairline.padding(.leading,OptionLine.titleInset).padding(.trailing,Design.s)
+                }
+                tool(id)
+            }
+        }
+    }
+
+    private func tool(_ id:String) -> some View {
+        Toggle(isOn:Binding(get:{model.isShown(id)},set:{model.setShown(id,$0)})) {
+            OptionLine(title:model.name(id),agent:id,detail:model.displayStatus(id))
+        }
+        .toggleStyle(ShareSwitchStyle()).padding(.trailing,Design.s)
+        .accessibilityLabel("显示 "+model.name(id)).accessibilityHint(model.displayStatus(id))
     }
 }
 
@@ -914,7 +949,7 @@ private struct MempoolSettings: View {
                 group {
                     step("person.2","和附近的同事协作","双方搜索附近的胶囊，核对后连接。可在连接时开放全部项目笔记，默认不共享。")
                     if ProcessInfo.processInfo.environment["MEMPOOL_COLLAB"] != "0" {
-                        Button("前往协作，搜索附近"){navigate(4)}
+                        Button("前往同事，搜索附近"){navigate(4)}
                     } else {hint("请先在插件与扩展中启用协作。")}
                 }
                 group {
@@ -974,23 +1009,6 @@ private struct MempoolSettings: View {
             }.disabled(clock.running)
         }
     }
-    private func quotaChoice(_ id:String)->some View {
-        HStack(spacing:Design.m) {
-            ProviderMark(id:id,size:Design.icon,colorLogo:true).frame(width:24)
-            Text(model.name(id)).font(Design.body).lineLimit(1)
-            Spacer()
-            Text(model.displayStatus(id)).font(Design.caption).foregroundStyle(.secondary).lineLimit(1)
-            Toggle(model.name(id),isOn:Binding(get:{model.isShown(id)},set:{ model.setShown(id,$0) })).labelsHidden()
-        }.frame(height:34)
-    }
-    private func choiceList(_ title:String,_ ids:[String])->some View {
-        VStack(alignment:.leading,spacing:Design.xs) {
-            Text(title).font(Design.caption).foregroundStyle(.secondary)
-            VStack(spacing:Design.xs) {
-                ForEach(ids,id:\.self) { id in quotaChoice(id) }
-            }.padding(Design.s).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
-        }
-    }
     private var quotaSettings:some View {
         VStack(alignment:.leading,spacing:Design.m) {
             HStack {
@@ -1000,11 +1018,7 @@ private struct MempoolSettings: View {
             }
             hint("包含桌面应用、命令行工具和本地数据目录。开关只控制用量页，不会授权或导入对话。")
             ScrollView {
-                VStack(alignment:.leading,spacing:Design.m) {
-                    choiceList("额度与余额",model.quotaChoices)
-                    if !model.otherIDs.isEmpty { choiceList("工具状态 · 暂无额度接口",model.otherIDs) }
-                    if !model.missingIDs.isEmpty {choiceList("其他可选服务",model.missingIDs)}
-                }.padding(.trailing,Design.s)
+                DisplayOptions(model:model).padding(.trailing,Design.s)
             }
             hint("点击服务名称可交换位置。Antigravity 使用 agy 登录账号的额度，Grok Bot 周用量请点卡片手填。")
         }.onAppear {model.checkMuse()}
@@ -1148,7 +1162,7 @@ private enum Mem {
 private let expandedHUDSize = NSSize(width: 460, height: 580)
 private enum HUDTab: String, CaseIterable {
     static var visible: [HUDTab] { allCases.filter { $0 != .collaboration || ProcessInfo.processInfo.environment["MEMPOOL_COLLAB"] != "0" } }
-    case usage = "用量", favorites = "常用", memory = "记忆", collaboration = "协作"
+    case usage = "用量", favorites = "链接", memory = "记忆", collaboration = "同事"
     var symbol: String {
         switch self {
         case .favorites: return "bookmark"
@@ -1195,7 +1209,7 @@ private struct PeerQuery:Decodable,Identifiable {
 }
 private struct ChoiceChip: ViewModifier {
     func body(content: Content) -> some View {
-        content.menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
+        content.lineLimit(1).foregroundStyle(mint)
             .padding(.horizontal,Design.s).frame(height:30)
             .background(Design.raised,in:Capsule(style:.continuous))
             .overlay(Capsule(style:.continuous).strokeBorder(Design.raised,lineWidth:0.5))
@@ -1318,20 +1332,53 @@ private struct FileDrop:View {
             model.fileResult(message,success:code=="SAVED")
         }
     }
+    private var choose:some View {
+        VStack(spacing:Design.l) {
+            Button(action:chooseFile) {
+                VStack(spacing:Design.m) {
+                    Image(systemName:"folder.badge.plus").font(Design.numeric).foregroundStyle(mint)
+                        .frame(width:56,height:56).background(mint.opacity(Design.track),in:Circle())
+                        .accessibilityHidden(true)
+                    VStack(spacing:Design.xs) {
+                        Text("拖到这里，或选择文件").font(Design.title)
+                        Text("单个文件或 Skill 文件夹 · 最大 16 MiB").font(Design.caption).foregroundStyle(muted)
+                    }
+                    Label("选择文件",systemImage:"plus").font(Design.emphasis).foregroundStyle(ink)
+                        .padding(.horizontal,Design.l).frame(height:32).background(mint,in:Capsule())
+                }.padding(.vertical,Design.m).frame(maxWidth:.infinity).contentShape(Rectangle())
+            }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel("选择文件或 Skill 文件夹")
+            if !peers.isEmpty {
+                VStack(alignment:.leading,spacing:Design.m) {
+                    HStack {
+                        Text("可接收 · \(peers.count) 人").font(Design.emphasis)
+                        Spacer()
+                        Text("选好文件后再选同事").font(Design.caption).foregroundStyle(muted)
+                    }
+                    ScrollView(.horizontal,showsIndicators:false) {
+                        LazyHStack(spacing:Design.m) {
+                            ForEach(peers) { row in
+                                VStack(spacing:Design.xs) {
+                                    PeerFace(name:row.label,avatar:row.avatar)
+                                    Text(row.label).font(Design.body).lineLimit(1)
+                                    Text(String(row.id.suffix(6))).font(Design.caption).foregroundStyle(muted)
+                                }.frame(width:80).accessibilityElement(children:.combine)
+                            }
+                        }
+                    }
+                }.padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+            }
+        }
+    }
     var body:some View {
         VStack(alignment:.leading,spacing:Design.m) {
-            HStack {
-                Button(action:chooseFile){
-                    HStack(spacing:Design.s) {
-                        Image(systemName:model.pendingFile == nil ? "tray.and.arrow.down":"doc.fill").foregroundStyle(mint)
-                        Text(model.pendingFile?.lastPathComponent ?? "拖到胶囊，或点此选择文件").lineLimit(2).truncationMode(.middle)
-                        Spacer()
-                        Image(systemName:"folder")
-                    }.padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
-                }.buttonStyle(.plain)
-                if model.pendingFile != nil {Button {model.pendingFile=nil;model.fileState=""} label:{Image(systemName:"xmark.circle")}.buttonStyle(.plain)}
-            }.disabled(model.sendingFile)
             if let url=model.pendingFile {
+                HStack {
+                    Button(action:chooseFile) {
+                        OptionLine(title:url.lastPathComponent,icon:"doc.text",detail:"更换")
+                    }
+                    Button {model.pendingFile=nil;model.fileState=""} label:{Image(systemName:"xmark.circle")}
+                        .accessibilityLabel("移除所选文件")
+                }.disabled(model.sendingFile)
                 Text("点击头像直接发送原文件，请确认不含敏感内容。").font(Design.caption).foregroundStyle(.secondary)
                 if peers.isEmpty {Text("暂无在线同事，请刷新连接")}
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:90),spacing:Design.s)],spacing:Design.s) {
@@ -1346,7 +1393,10 @@ private struct FileDrop:View {
                         }.buttonStyle(InteractivePillButtonStyle()).disabled(model.sendingFile).help("发送给 "+row.label)
                     }
                 }
-            } else {Text("单个文件或 Skill · 最大 16 MiB").font(Design.caption).foregroundStyle(.secondary)}
+            } else {
+                choose
+                if peers.isEmpty { Button("管理联系人"){model.peerPage=2}.foregroundStyle(mint) }
+            }
             if !model.fileState.isEmpty {
                 HStack { if model.sendingFile {ProgressView().controlSize(.small)};Text(model.fileState) }
             }
@@ -1374,22 +1424,43 @@ private struct RemoteLookup: View {
         }
         engine=keys.isEmpty ? "auto":keys.joined(separator:",")
     }
+    private enum Selector { case peer, engine }
+    @State private var selector:Selector?
+
     private var enginePicker:some View {
-        Menu {
-            ForEach(options,id:\.self) { key in
-                Button { choose(key) } label: {
-                    if parts.contains(key) { Label(engineNames[key] ?? key,systemImage:"checkmark") }
-                    else { Text(engineNames[key] ?? key) }
-                }
-            }
-        } label: {
+        Button { selector = selector == .engine ? nil : .engine } label: {
             Label(parts.count>1 ? "混合 · "+String(parts.count)+" 路":engineNames[engine] ?? "关键词",systemImage:"slider.horizontal.3")
         }.modifier(ChoiceChip()).disabled(pending)
+    }
+    @ViewBuilder private var choices:some View {
+        if selector == .peer {
+            OptionGroup(title:"选择同事") {
+                ForEach(peers) { person in
+                    Button {
+                        selector=nil
+                        if selected != person.id { query=""; result=""; selected=person.id }
+                    } label:{OptionLine(title:person.label+" · "+String(person.id.suffix(6)),icon:"person",selected:person.id==selected)}
+                }
+            }.disabled(pending)
+        } else if selector == .engine {
+            OptionGroup(title:options.contains("auto") ? "检索方式 · 可组合多个引擎":"检索方式") {
+                ForEach(options,id:\.self) { key in
+                    Button {
+                        choose(key)
+                        if !options.contains("auto") || key=="auto" || key=="basic" {selector=nil}
+                    } label:{
+                        OptionLine(title:engineNames[key] ?? key,icon:"magnifyingglass",
+                            detail:key=="sag2-jev" ? "可能使用云端评分":"",selected:parts.contains(key))
+                    }
+                }
+            }.disabled(pending)
+        }
     }
     private func loadOptions() {
         guard let id = target?.id else { return }
         revision += 1
         let ticket=revision
+        selector=nil
         engine = "basic"; options = ["basic"]; status = "正在连接…"; result=""
         Mem.load(["colleague","engines",id],as:[String].self) { response in
             guard selected == id && revision==ticket else { return }
@@ -1411,6 +1482,7 @@ private struct RemoteLookup: View {
     }
     private func submit() {
         guard valid, let id = target?.id else { return }
+        selector=nil
         pending = true
         result = ""
         focus.wrappedValue = false
@@ -1428,12 +1500,9 @@ private struct RemoteLookup: View {
             HStack {
                 Label("在对方电脑查",systemImage:"magnifyingglass").fontWeight(.semibold)
                 Spacer()
-                Menu {
-                    ForEach(peers) { p in
-                        Button(p.label) { selected = p.id; result = "" }
-                    }
-                } label:{ Label(String((target?.label ?? "选择同事").prefix(12)),systemImage:"person.fill") }
-                .modifier(ChoiceChip()).disabled(pending)
+                Button { selector = selector == .peer ? nil : .peer } label:{
+                    Label(target?.label ?? "选择同事",systemImage:"person.fill")
+                }.modifier(ChoiceChip()).disabled(pending)
             }
             HStack {
                 enginePicker
@@ -1442,6 +1511,7 @@ private struct RemoteLookup: View {
                 Text(status).font(Design.caption).foregroundStyle(.secondary).lineLimit(2)
                 Button(action:loadOptions) { Image(systemName:"arrow.clockwise") }.disabled(pending || target == nil).help("刷新对方检索方式")
             }.onChange(of:selected) { _,_ in loadOptions() }
+            choices
             if parts.count>1 {
                 Text(parts.compactMap { engineNames[$0] }.joined(separator:" + ")).font(Design.caption).foregroundStyle(.secondary)
             }
@@ -1490,7 +1560,7 @@ private struct ShareSwitchStyle: ToggleStyle {
                     .animation(reduceMotion ? nil : Design.hoverMotion,value:configuration.isOn)
             }.contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(InteractivePillButtonStyle())
         .opacity(enabled ? Design.visible : Design.disabled)
         .accessibilityRepresentation {
             Toggle(isOn:configuration.$isOn) { configuration.label }.toggleStyle(.switch)
@@ -1599,7 +1669,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.7" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.8" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     private func showRelease(_ tag:String, cached:Bool=false) {
         let newer=String(tag.dropFirst()).compare(version,options:.numeric) == .orderedDescending
@@ -1791,7 +1861,7 @@ private final class PanelModel: ObservableObject {
     var pairing: Bool { linkWorker != nil }
     @Published var peerError = false
     @Published var colleagues:[Colleague] = []
-    @Published var peerPage=0 {didSet{if peerPage>=2 {directPeerID=nil}}}
+    @Published var peerPage=2 {didSet{if peerPage>=2 {directPeerID=nil}}}
     @Published var linkTopics:[String:String]=[:] {
         didSet {preferences.set(linkTopics,forKey:"linkTopics")}
     }
@@ -2253,10 +2323,6 @@ private final class PanelModel: ObservableObject {
     var otherIDs:[String] { foundIDs.filter{!Self.providers.contains($0)} }
     var shownExtras:[String] { otherIDs.filter{extraIDs.contains($0)} }
     var shownCount:Int { visibleProviders.count + shownExtras.count }
-    var quotaChoices:[String] {
-        Self.providers.filter { foundIDs.contains($0) || visibleProviders.contains($0) || quota(for:$0) != nil || ($0=="deepseek" && wallet != nil) }
-    }
-    var missingIDs:[String] { Self.providers.filter{!quotaChoices.contains($0)} }
     func displayStatus(_ id:String)->String {
         if Self.providers.contains(id) {return readingLabel(id)}
         guard let app=agents.first(where:{$0.client==id}) else {return "未检测到"}
@@ -2463,16 +2529,13 @@ private final class PanelModel: ObservableObject {
             meterWorker = process
             DispatchQueue.global(qos:.utility).async { [weak self] in
                 // stdio is a stream: replies can arrive split across reads.
-                var buffer = Data()
-                var decoder = MeterDecoder()
+                var stream=PanelStream<Meter>()
                 while true {
                     let chunk = output.fileHandleForReading.availableData
                     if chunk.isEmpty { break }
-                    buffer.append(chunk)
-                    while let end = buffer.firstIndex(of:10) {
-                        if buffer[..<end].starts(with:"library\t".utf8) {
-                            let reply=Data(buffer[..<end].dropFirst(8))
-                            buffer.removeSubrange(...end)
+                    stream.consume(chunk) { event in
+                        switch event {
+                        case .library(let reply):
                             let result=Result {try JSONDecoder().decode(PanelData.self,from:reply)}
                             DispatchQueue.main.async { [weak self] in
                                 guard let self,self.meterWorker === process,self.libraryPending else {return}
@@ -2480,14 +2543,12 @@ private final class PanelModel: ObservableObject {
                                 if case .failure = result {self.loadLibraryOnce()}
                                 else {self.receiveLibrary(result)}
                             }
-                            continue
-                        }
-                        let value = decoder.changedReading(buffer[..<end])
-                        buffer.removeSubrange(...end)
-                        DispatchQueue.main.async { [weak self] in
-                            guard let self, self.meterWorker === process else { return }
-                            self.checking = false
-                            if let value { self.applyMeter(value) }
+                        case .meter(let value):
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self, self.meterWorker === process else { return }
+                                self.checking = false
+                                if let value { self.applyMeter(value) }
+                            }
                         }
                     }
                 }
@@ -2916,7 +2977,7 @@ private extension QuotaSnapshot.Window {
     }
 }
 
-private struct ProviderMark: View {
+struct ProviderMark: View {
     let id: String
     let size: CGFloat
     var colorLogo = false
@@ -3170,6 +3231,7 @@ private struct PanelView: View {
     @State private var taskDirection: CGFloat = 1
     @Environment(\.accessibilityReduceMotion) private var reducePageMotion
     @State private var grokUsed = ""
+    @State private var options:PanelOptions?
     @State private var hoverTab: HUDTab?
     @State private var isPinnedOpen = false
     @State private var trail: [Page] = []
@@ -3233,6 +3295,7 @@ private struct PanelView: View {
     }
     private var chosenDestination: Project? { routeProjects.first { $0.path == chosenProject } }
     private var holdsOpen: Bool {
+        if options != nil {return true}
         if model.tab == .favorites && (topicLink != nil || shareLink != nil) {return true}
         if model.tab == .collaboration && (peer != nil || !incomingCode.isEmpty) { return true }
         guard model.tab == .memory else { return model.busy }
@@ -3275,6 +3338,12 @@ private struct PanelView: View {
         .animation(reducePages ? nil:Design.transition,value:model.tab)
         .frame(width: expandedHUDSize.width, height: expandedHUDSize.height)
         .font(Design.body).monospacedDigit().foregroundStyle(textColor)
+        .disabled(options != nil)
+        .accessibilityHidden(options != nil)
+        .overlay {
+            if let options { optionPage(options).transition(.opacity) }
+        }
+        .animation(reducePages ? nil:Design.hoverMotion,value:options)
         .overlay(alignment: .top) {
             if let message = model.feedback {
                 Label(message, systemImage: model.success ? "checkmark.circle.fill" : "info.circle")
@@ -3287,10 +3356,10 @@ private struct PanelView: View {
                     .allowsHitTesting(false)
             }
         }
-        .onChange(of:model.tab){_,tab in if tab != .collaboration {model.directPeerID=nil}}
+        .onChange(of:model.tab){_,tab in options=nil; if tab != .collaboration {model.directPeerID=nil; if model.peerPage==0 {model.peerPage=2}}}
         .onChange(of: searching) { _, focused in model.editing = focused }
         .onChange(of: holdsOpen) { _, hold in model.confirming = hold }
-        .onDisappear { model.confirming = false; model.editing = false }
+        .onDisappear { options=nil; model.confirming = false; model.editing = false }
         .onExitCommand(perform: back)
         .onReceive(model.escapeKey) { if isPinned { back() } }
         .onReceive(model.searchKey) { if isPinned { openSearch() } }
@@ -3382,11 +3451,7 @@ private struct PanelView: View {
                 }
                 HStack {
                     if model.migrated.count > 1 {
-                        Menu(delivery.title) {
-                            Picker("会话",selection:$model.selectedDelivery) {
-                                ForEach(model.migrated.indices,id:\.self) { i in Text(model.migrated[i].title).tag(i) }
-                            }
-                        }.choicePill().help(delivery.title)
+                        optionButton(delivery.title,.deliveries)
                     }
                     Spacer()
                     if let command = delivery.resume {
@@ -3525,7 +3590,7 @@ private struct PanelView: View {
             insertion:.offset(x:taskDirection*18).combined(with:.opacity),
             removal:.offset(x:-taskDirection*18).combined(with:.opacity)))
         .frame(height:CGFloat(min(3,rows.count))*56-2,alignment:.top).clipped()
-        .background(TaskPageWheelHandler(enabled:rows.count>3) { changeTaskPage($0) })
+        .background(TaskPageWheelHandler(enabled:options == nil && rows.count>3) { changeTaskPage($0) })
         .simultaneousGesture(DragGesture(minimumDistance:24).onEnded { value in
             if abs(value.translation.width)>max(40,abs(value.translation.height)*1.5) {
                 changeTaskPage(value.translation.width < 0 ? 1 : -1)
@@ -3533,24 +3598,15 @@ private struct PanelView: View {
         })
     }
 
-    private func visibilityToggle(_ id:String) -> some View {
-        Toggle(model.name(id), isOn:Binding(get:{ model.isShown(id) },set:{ model.setShown(id,$0) }))
-    }
-
     private var visibilityMenu: some View {
-        Menu {
-            ForEach(PanelModel.providers,id:\.self) { id in visibilityToggle(id) }
-            if !model.otherIDs.isEmpty {
-                Menu("其他工具状态") {
-                    ForEach(model.otherIDs,id:\.self) { id in visibilityToggle(id) }
-                }
-            }
-            hairline
-            Toggle("今日用量",isOn:$model.showDailySummary)
-        } label: {
-            Label("管理显示",systemImage:"slider.horizontal.3")
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-         .help("勾选需要的额度卡片和用量统计")
+        Button { options = .display } label:{
+            ViewThatFits(in:.horizontal) {
+                Label("管理显示",systemImage:"slider.horizontal.3").fixedSize()
+                Image(systemName:"slider.horizontal.3")
+            }.font(Design.caption)
+                .foregroundStyle(mint).padding(.horizontal,Design.s).frame(height:28)
+                .background(mint.opacity(Design.hover),in:Capsule(style:.continuous))
+        }.accessibilityLabel("管理显示").help("选择要显示的额度、工具状态和今日用量")
     }
 
     private func pacerHeader(_ title:String,count:Int?) -> some View {
@@ -3578,12 +3634,7 @@ private struct PanelView: View {
             }
             visibilityMenu.padding(.horizontal,Design.xs)
             Menu {
-                ForEach(PanelModel.providers,id:\.self) { id in
-                    Button(model.name(id) + " · " + model.readingLabel(id)) {
-                        if id == "antigravity" { model.checkAntigravity() }
-                        model.provider = id; model.showsQuotaDetail = true
-                    }
-                }
+                Button("查看额度详情",systemImage:"gauge.with.dots.needle.33percent"){options = .details}
                 hairline
                 Text("今日输出 " + (model.meter?.today_usage.values.compactMap(\.output).reduce(0,+) ?? 0).formatted() + " Token")
                 hairline
@@ -3719,18 +3770,13 @@ private struct PanelView: View {
 
     @ViewBuilder private var modelGroupMenu: some View {
         if let groups = model.antigravity?.buckets, groups.count > 1 {
-            Menu {
-                Picker("模型组",selection:Binding(get:{model.selectedBucket?.id ?? ""},set:{model.bucket = $0})) {
-                    ForEach(groups) { Text($0.name).tag($0.id) }
-                }
-            } label: {
+            Button {options = .groups} label: {
                 HStack(spacing:Design.xs) {
                     Text(model.selectedBucket?.name ?? "模型组")
                     Image(systemName:"chevron.down").font(Design.symbol)
                 }.padding(.horizontal,Design.s).frame(height:21)
                  .background(mint.opacity(Design.hover),in:Capsule(style:.continuous))
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-             .foregroundStyle(mint)
+            }.fixedSize().foregroundStyle(mint)
              .accessibilityLabel("Antigravity 模型组").help("切换显示的模型组")
         } else if let group = model.selectedBucket {
             Text(group.name).foregroundStyle(muted).lineLimit(1)
@@ -3746,15 +3792,12 @@ private struct PanelView: View {
                 ProviderMark(id: id, size: Design.icon, colorLogo: true).foregroundStyle(mint)
                     .frame(width: 25, height: 25).background(mint.opacity(Design.hover), in: RoundedRectangle(cornerRadius: Design.md, style: .continuous))
             }
-            Menu {
-                Picker("显示服务", selection: Binding(get: { id },
-                                                   set: { model.selectProvider($0, at: index) })) {
-                    ForEach(PanelModel.providers, id: \.self) { Text(model.name($0)).tag($0) }
+            Button {options = .replace(id)} label:{
+                HStack(spacing:Design.xs) {
+                    Text(id == "claude" ? "Claude" : model.name(id))
+                    Image(systemName:"chevron.down").font(Design.caption).foregroundStyle(muted)
                 }
-                hairline
-                Button("隐藏这张卡片",systemImage:"eye.slash") { model.setShown(id,false) }
-            } label: { HStack(spacing:Design.xs) { Text(id == "claude" ? "Claude" : model.name(id)); Image(systemName:"arrow.left.arrow.right").font(Design.symbol) } }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            }
             .help("更换或隐藏这张卡片").accessibilityLabel("更换或隐藏第" + String(index + 1) + "个服务")
         }.font(Design.emphasis)
     }
@@ -3877,6 +3920,7 @@ private struct PanelView: View {
     }
 
     private func back() {
+        if options != nil {options=nil;return}
         if searching && model.tab != .usage && !query.isEmpty { query = ""; return }
         if searching { searching = false; return }
         if model.tab == .favorites && linkFolder != nil && !reviewingLinks {linkFolder=nil;return}
@@ -3908,6 +3952,7 @@ private struct PanelView: View {
     }
 
     private func openSearch() {
+        options=nil
         if model.tab == .collaboration && (peer != nil || !incomingCode.isEmpty) {
             if review.isEmpty && peer?.pending == true { searching = true }
             return
@@ -4160,13 +4205,7 @@ private struct PanelView: View {
                     HStack {
                         Text("导入到").foregroundStyle(muted)
                         Spacer()
-                        Menu(memoryMode || importTarget == "shared" ? model.name(importTarget) : migrationLabel(importTarget)) {
-                            Picker("导入到",selection:$importTarget) {
-                                ForEach(memoryMode ? ["shared","claude","hermes"] : (["shared"] + migrationTargets),id:\.self) { id in
-                                    Text(memoryMode || id == "shared" ? model.name(id) : migrationLabel(id)).tag(id)
-                                }
-                            }
-                        }.choicePill().frame(maxWidth:280)
+                        optionButton(memoryMode || importTarget == "shared" ? model.name(importTarget) : migrationLabel(importTarget),.targets)
                     }
                     if memoryMode || importTarget != "shared" { projectChoice }
                 HStack {
@@ -4220,15 +4259,7 @@ private struct PanelView: View {
             Spacer()
             if routeProjects.isEmpty { Text(page == .send ? "仅复制 · 无需项目" : "本机暂无可接收的项目") }
             else {
-                Menu(chosenDestination?.name ?? (page == .send ? "仅复制" : "选择项目")) {
-                    if page == .send {
-                        Button("仅复制 · 无需项目") { chosenProject = ""; projectChosenByUser = true }
-                        hairline
-                    }
-                    ForEach(routeProjects) { project in
-                        Button(project.name) { chosenProject = project.path; projectChosenByUser = true }
-                    }
-                }.choicePill().frame(maxWidth:280)
+                optionButton(chosenDestination?.name ?? (page == .send ? "仅复制" : "选择项目"), .destination)
             }
         }
     }
@@ -4345,10 +4376,7 @@ private struct PanelView: View {
             searchField
             let names = Array(Set(allNotes.compactMap(\.project))).sorted()
             if !names.isEmpty {
-                Menu(noteFilter.isEmpty ? "全部项目" : noteFilter) {
-                    Button("全部项目") { noteFilter = "" }
-                    ForEach(names, id: \.self) { name in Button(name) { noteFilter = name } }
-                }.choicePill()
+                optionButton(noteFilter.isEmpty ? "全部项目" : noteFilter,.projects)
             }
             let chosen = allNotes.filter {
                 (noteFilter.isEmpty || $0.project == noteFilter) && (query.isEmpty || "\($0.title) \($0.project ?? "")".localizedCaseInsensitiveContains(query))
@@ -4419,7 +4447,7 @@ private struct PanelView: View {
             }.help(link.destination)
             if reviewingLinks {
                 Button("收录"){
-                    model.update(["bookmark-add",link.title,link.url],message:"已加入常用链接") {
+                    model.update(["bookmark-add",link.title,link.url],message:"已收录链接") {
                         suggestions.removeAll{$0.id==link.id}
                         if suggestions.isEmpty {reviewingLinks=false;query=""}
                     }
@@ -4470,7 +4498,7 @@ private struct PanelView: View {
             let host=link.webURL?.host ?? ""
             let group=LinkGroup.classify(link.title,host).rawValue
             let topic=model.linkTopics[link.clickKey]
-            if let folder {return (linkTab==1 ? group:topic)==folder}
+            if let folder {return (linkTab==0 ? group:topic)==folder}
             if term.isEmpty {return true}
             let words=[link.title,link.url,group,topic ?? "",LinkGroup.environment(link.title,host)].joined(separator:" ")
             return term.split(whereSeparator:\.isWhitespace).allSatisfy{words.localizedCaseInsensitiveContains(String($0))}
@@ -4478,39 +4506,39 @@ private struct PanelView: View {
         return VStack(spacing:Design.m){
             searchField
             if browse {
-                StripChoices(labels:["常用","分类","专题"],selection:Binding(get:{linkTab},set:{linkTab=$0;linkFolder=nil}))
+                StripChoices(labels:["分类","专题"],selection:Binding(get:{linkTab},set:{linkTab=$0;linkFolder=nil}))
             }
             HStack(spacing:Design.s){
                 if let folder {
                     Button{linkFolder=nil}label:{Label(folder,systemImage:"chevron.left").font(Design.emphasis).lineLimit(1)}
                 } else {
-                    Text(reviewingLinks ? "待收录 · \(entries.count)" : !browse ? "搜索结果 · \(entries.count)" : ["常用链接 · \(entries.count)","全部分类","我的专题"][linkTab]).font(Design.emphasis)
+                    Text(reviewingLinks ? "待收录 · \(entries.count)" : !browse ? "搜索结果 · \(entries.count)" : (linkTab==0 ? "全部分类":"我的专题")).font(Design.emphasis)
                 }
                 Spacer(minLength:0)
                 Button(action:discoverLinks){
-                    Label(reviewingLinks ? "返回常用":scanningLinks ? "查找中…":"从会话收录",systemImage:reviewingLinks ? "chevron.left":"text.magnifyingglass")
+                    Label(reviewingLinks ? "返回链接":scanningLinks ? "查找中…":"从会话收录",systemImage:reviewingLinks ? "chevron.left":"text.magnifyingglass")
                         .font(Design.body).foregroundStyle(mint).frame(minHeight:28)
                 }.disabled(scanningLinks).fixedSize()
             }
             ScrollView {
                 if entries.isEmpty {
                     Text(model.loading ? "正在读取链接…" : !term.isEmpty ? "没有匹配的链接" : folder != nil ? "专题已空，点击标题返回" : "从会话收录第一个链接").foregroundStyle(muted).padding(Design.xl)
-                } else if browse && folder==nil && linkTab != 0 {
+                } else if browse && folder==nil {
                     let buckets=Dictionary(grouping:entries){ link in
-                        linkTab==1 ? LinkGroup.classify(link.title,link.webURL?.host ?? "").rawValue:model.linkTopics[link.clickKey] ?? ""
+                        linkTab==0 ? LinkGroup.classify(link.title,link.webURL?.host ?? "").rawValue:model.linkTopics[link.clickKey] ?? ""
                     }
-                    let names=linkTab==1 ? LinkGroup.allCases.map(\.rawValue):buckets.keys.filter{!$0.isEmpty}.sorted()
+                    let names=linkTab==0 ? LinkGroup.allCases.map(\.rawValue):buckets.keys.filter{!$0.isEmpty}.sorted()
                     if names.isEmpty {
                         VStack(spacing:Design.m){
                             Image(systemName:"books.vertical").font(Design.numeric).foregroundStyle(mint)
                             Text("把相关链接放在一起").font(Design.emphasis)
-                            Text("在常用链接的「…」中设置专题，同名专题自动归组。").font(Design.body).foregroundStyle(muted)
-                            Button("选择常用链接"){linkTab=0}.foregroundStyle(mint)
+                            Text("在分类里打开链接的「…」中设置专题，同名专题自动归组。").font(Design.body).foregroundStyle(muted)
+                            Button("前往分类"){linkTab=0}.foregroundStyle(mint)
                         }.padding(Design.l).frame(maxWidth:.infinity).islandCard()
                     }
                     LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:Design.m),count:2),spacing:Design.m){
                         ForEach(names,id:\.self){name in
-                            if let items=buckets[name]{linkFolderTile(name,linkTab==1 ? LinkGroup(rawValue:name)?.symbol ?? "link":"books.vertical",items)}
+                            if let items=buckets[name]{linkFolderTile(name,linkTab==0 ? LinkGroup(rawValue:name)?.symbol ?? "link":"books.vertical",items)}
                         }
                     }
                 } else {
@@ -5587,6 +5615,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let view = MempoolSettings(model:model,clock:clock,page:CommandLine.arguments.contains("--quota-settings") ? 5 : (welcome ? 0 : 1)) { [weak self] destination in
                 guard let self else {return}
                 self.preferencesWindow?.close()
+                if destination == 4 {self.model.peerPage=2}
                 self.model.tab = destination == 4 ? .collaboration : .memory
                 self.showHUD(expanded:true,force:true)
                 self.model.settingsDestination = destination == 4 ? nil : destination
@@ -6320,7 +6349,7 @@ private extension PanelView {
                     model.directPeerID=c.id
                     model.peerPage=page
                 }label:{
-                    Label(page==0 ? "查知识":"传文件",systemImage:page==0 ? "magnifyingglass":"paperplane")
+                    Label(page==0 ? "查共享笔记":"传文件",systemImage:page==0 ? "magnifyingglass":"paperplane")
                         .font(Design.emphasis).foregroundStyle(page==0 ? mint:textColor)
                         .frame(maxWidth:.infinity,minHeight:36)
                         .background(page==0 ? mint.opacity(Design.track):Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
@@ -6383,19 +6412,13 @@ private extension PanelView {
         return "\(row.client.capitalized) · \(row.title.prefix(24)) · \(suffix)"
     }
     var recipientMenu: some View {
-        Menu(recipient.map(recipientTitle) ?? "选择接收会话") {
-            Text("直接送到会话 · 无需 Git 项目")
-            ForEach(recentRecipients) { row in
-                Button(recipientTitle(row)) {recipient=row;model.pairState=""}
-            }
-            Button("重新扫描最近会话") {model.refresh()}
-            hairline
-            Menu("改为按项目接收并连接") {
-                ForEach(["codex","claude","antigravity","hermes","opencode"],id:\.self) { client in
-                    Button(client.capitalized) {receiveProject(client)}
-                }
-            }
-        }.lineLimit(1)
+        Button {searching=false;options = .recipients} label:{
+            HStack(spacing:Design.s){
+                Label(recipient.map(recipientTitle) ?? "选择接收会话",systemImage:"bubble.left.and.bubble.right").lineLimit(1)
+                Spacer()
+                Image(systemName:"chevron.right").font(Design.caption)
+            }.foregroundStyle(mint).padding(.horizontal,Design.m).frame(height:40).islandCard()
+        }
     }
     var receiveForm: some View {
         VStack(alignment:.leading,spacing:Design.s) {
@@ -6531,12 +6554,15 @@ private extension PanelView {
                     let available=active.filter{$0.canAsk==true}
                     let receivers=active.filter{$0.canSend==true}
                     if !model.pairing {
-                        StripChoices(labels:["查知识","传文件","同事"],selection:Binding(get:{model.peerPage},set:{model.directPeerID=nil;model.peerPage=$0}))
                         if model.directPeerID != nil {
                             Button{model.directPeerID=nil;model.peerPage=2}label:{Label(active.first?.label ?? "连接已失效，返回同事",systemImage:"chevron.left")}.foregroundStyle(mint)
+                        } else {
+                            StripChoices(labels:["联系人","传文件"],selection:Binding(
+                                get:{model.peerPage==1 ? 1:0},
+                                set:{model.peerPage = $0==1 ? 1:2;selectedContact=nil;searching=false}))
                         }
                     }
-                    if !model.pairing && model.peerPage != 2 {
+                    if !model.pairing && (model.peerPage == 1 || model.directPeerID != nil) {
                         if model.peerPage == 0 && !available.isEmpty {
                             card { RemoteLookup(peers:available,focus:$searching).id(model.directPeerID) }
                         } else if model.peerPage == 1 {
@@ -6771,6 +6797,167 @@ private extension PanelView {
                                     .buttonStyle(InteractivePillButtonStyle(prominent:true))
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private enum PanelOptions: Equatable {
+    case display, targets, destination, details, groups, projects, recipients, deliveries
+    case replace(String)
+
+    var title:String {
+        switch self {
+        case .display: return "管理显示"
+        case .targets: return "导入到"
+        case .destination: return "选择项目"
+        case .details: return "查看额度"
+        case .groups: return "Antigravity 模型组"
+        case .projects: return "筛选项目"
+        case .recipients: return "选择接收会话"
+        case .deliveries: return "选择导入记录"
+        case .replace: return "更换额度卡片"
+        }
+    }
+}
+
+private extension PanelView {
+    func optionPage(_ page:PanelOptions) -> some View {
+        VStack(alignment:.leading,spacing:0) {
+            HStack(spacing:Design.s) {
+                Text(page.title).font(Design.title)
+                if page == .display { Text("已显示 \(model.shownCount) 个工具").font(Design.caption).foregroundStyle(muted) }
+                Spacer()
+                Button("完成"){ options=nil }.buttonStyle(ControlButton(primary:true))
+            }.padding(Design.l)
+            ScrollView {
+                VStack(alignment:.leading,spacing:Design.l) {
+                    optionBody(page)
+                }
+                .padding(.horizontal,Design.l).padding(.bottom,Design.l)
+            }
+            .id(page.title)
+        }
+        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        .background(surface)
+        .font(Design.body).monospacedDigit().foregroundStyle(textColor)
+        .buttonStyle(InteractivePillButtonStyle())
+        .accessibilityElement(children:.contain)
+        .accessibilityAddTraits(.isModal)
+    }
+
+    @ViewBuilder private func optionBody(_ page:PanelOptions) -> some View {
+        switch page {
+        case .display: DisplayOptions(model:model)
+        case .targets:
+            OptionGroup(title:memoryMode ? "长期记忆":"会话") {
+                ForEach(memoryMode ? ["shared","claude","hermes"] : ["shared"] + migrationTargets,id:\.self) { id in
+                    Button { importTarget=id; options=nil } label:{
+                        OptionLine(title:memoryMode || id=="shared" ? model.name(id):migrationLabel(id),
+                            agent:id,selected:importTarget==id)
+                    }
+                }
+            }
+        case .destination:
+            OptionGroup(title:"接收位置") {
+                if self.page == .send {
+                    Button {chosenProject="";projectChosenByUser=true;options=nil} label:{
+                        OptionLine(title:"仅复制 · 无需项目",icon:"doc.on.doc",selected:chosenProject.isEmpty)
+                    }
+                }
+                ForEach(routeProjects) { project in
+                    Button {chosenProject=project.path;projectChosenByUser=true;options=nil} label:{
+                        OptionLine(title:project.name,icon:"folder",selected:chosenProject==project.path)
+                    }
+                }
+            }
+        case .details, .replace: serviceOptions(page)
+        case .groups:
+            OptionGroup(title:"在额度环中显示") {
+                ForEach(model.antigravity?.buckets ?? []) { group in
+                    Button { model.bucket=group.id;options=nil } label:{
+                        OptionLine(title:group.name,agent:"antigravity",selected:model.selectedBucket?.id==group.id)
+                    }
+                }
+            }
+        case .projects:
+            OptionGroup(title:"项目笔记") {
+                ForEach([""] + Set(allNotes.compactMap(\.project)).filter{!$0.isEmpty}.sorted(),id:\.self) { name in
+                    Button { noteFilter=name;options=nil } label:{
+                        OptionLine(title:name.isEmpty ? "全部项目":name,icon:"folder",selected:noteFilter==name)
+                    }
+                }
+            }
+        case .deliveries:
+            OptionGroup(title:"迁移结果") {
+                ForEach(model.migrated.indices,id:\.self) { i in
+                    Button { model.selectedDelivery=i; options=nil } label:{
+                        OptionLine(title:model.migrated[i].title,icon:"bubble.left",selected:model.selectedDelivery==i)
+                    }
+                }
+            }
+        case .recipients: recipientOptions
+        }
+    }
+
+    func optionButton(_ title:String,_ destination:PanelOptions)->some View {
+        Button {searching=false;options=destination} label:{
+            HStack(spacing:Design.s) {
+                Text(title).lineLimit(1)
+                Image(systemName:"chevron.right").font(Design.caption)
+            }.foregroundStyle(mint).padding(.horizontal,Design.m).frame(height:32)
+            .background(mint.opacity(Design.hover),in:Capsule(style:.continuous))
+        }.help(title)
+    }
+
+    private func serviceOptions(_ page:PanelOptions)->some View {
+        let ids=PanelModel.providers
+        let current:String? = { if case .replace(let id)=page {return id};return nil }()
+        return VStack(alignment:.leading,spacing:Design.m) {
+            OptionGroup(title:current.map{"当前 · "+model.name($0)} ?? "") {
+                ForEach(ids,id:\.self) { id in
+                    Button {
+                        options=nil
+                        if let current {
+                            if let i=model.visibleProviders.firstIndex(of:current) {model.selectProvider(id,at:i)}
+                        }
+                        else {
+                            if id=="antigravity" {model.checkAntigravity()}
+                            model.provider=id;model.showsQuotaDetail=true
+                        }
+                    } label:{
+                        OptionLine(title:model.name(id),agent:id,detail:model.readingLabel(id),selected:current.map{$0==id})
+                    }
+                }
+            }
+            if let current {
+                Button {model.setShown(current,false);options=nil} label:{
+                    Label("隐藏 "+model.name(current),systemImage:"eye.slash")
+                }.foregroundStyle(muted)
+            }
+        }
+    }
+
+    private var recipientOptions:some View {
+        VStack(alignment:.leading,spacing:Design.m) {
+            if !recentRecipients.isEmpty {
+                OptionGroup(title:"直接接收 · 无需项目") {
+                    ForEach(recentRecipients) { row in
+                        Button {recipient=row; model.pairState=""; options=nil} label:{
+                            OptionLine(title:row.title,agent:row.client,
+                                detail:model.name(row.client)+" · "+String((row.session_id ?? "").suffix(6)),
+                                selected:recipient?.id==row.id)
+                        }
+                    }
+                }
+            }
+            Button("重新扫描最近会话"){model.refresh()}.disabled(model.loading).foregroundStyle(mint)
+            OptionGroup(title:"按项目接收 · 选择文件夹后连接") {
+                ForEach(["codex","claude","antigravity","hermes","opencode"],id:\.self) { client in
+                    Button { options=nil;receiveProject(client) } label:{
+                        OptionLine(title:model.name(client),agent:client,detail:"选择项目…")
                     }
                 }
             }

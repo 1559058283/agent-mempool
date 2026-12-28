@@ -111,16 +111,38 @@ checkMotion()
 
 test('HUD meter ignores repeated and malformed responses and preserves balance history',darwin,t=>{
   checkSwift(t,'import Observation\n'+section('private struct ChildProgress:', '    var tint: Color')+'}\n'+
+    fs.readFileSync(new URL('../macos/PanelStream.swift',import.meta.url),'utf8')+
     section('private struct FlowState:', 'private struct Transfer:')+`
 func checkReadings() {
-    var decoder = MeterDecoder()
+    var stream = PanelStream<Meter>()
+    func decodeMeter(_ bytes:Data)->Meter? {
+        var result:Meter?
+        stream.consume(bytes + Data([10])) { if case .meter(let value) = $0 {result=value} }
+        return result
+    }
+    let wire = Data("7\\nlibrary\\t知识\\n7\\nnull\\nbad\\n9\\n10".utf8)
+    for offset in 0...wire.count {
+        var test = PanelStream<Int>()
+        var log: [String] = []
+        func append(_ e:PanelStream<Int>.Event) {
+            switch e {
+            case .library(let d): log.append(String(decoding:d,as:UTF8.self))
+            case .meter(let n): log.append(n.map(String.init) ?? "-")
+            }
+        }
+        test.consume(wire.prefix(offset),receive:append)
+        test.consume(wire.dropFirst(offset),receive:append)
+        assert(log == ["7","知识","-","-","-","9"])
+        test.consume(Data([10]),receive:append)
+        assert(log.last == "10")
+    }
     let first = Data(#"{"today_usage":{},"active_progress":{"clients":[],"dream":false}}"#.utf8)
     let changed = Data(#"{"today_usage":{},"active_progress":{"clients":[],"dream":true}}"#.utf8)
-    assert(decoder.changedReading(first)?.active_progress.dream == false)
-    assert(decoder.changedReading(first) == nil)
-    assert(decoder.changedReading(Data("null".utf8)) == nil)
-    assert(decoder.changedReading(changed)?.active_progress.dream == true)
-    assert(decoder.changedReading(first)?.active_progress.dream == false)
+    assert(decodeMeter(first)?.active_progress.dream == false)
+    assert(decodeMeter(first) == nil)
+    assert(decodeMeter(Data("null".utf8)) == nil)
+    assert(decodeMeter(changed)?.active_progress.dream == true)
+    assert(decodeMeter(first)?.active_progress.dream == false)
 
     let observed = Date(timeIntervalSince1970:1_800_000_000)
     let agy = AntigravityQuota(observed_at:observed.timeIntervalSince1970*1000,buckets:[
@@ -140,7 +162,7 @@ func checkReadings() {
     let live = LiveReadings()
     let changedWallet = DispatchSemaphore(value:0)
     _ = withObservationTracking { live.wallet.latest } onChange: { changedWallet.signal() }
-    live.meter = decoder.changedReading(changed)
+    live.meter = decodeMeter(changed)
     assert(changedWallet.wait(timeout:.now()) == .timedOut)
     live.wallet = reading
     assert(changedWallet.wait(timeout:.now()) == .success)

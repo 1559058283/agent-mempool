@@ -39,3 +39,5 @@
 !/release.txt
 !/macos/DesignTokens.swift
 !/macos/CapsuleKit.swift
+!/macos/Options.swift
+!/macos/PanelStream.swift

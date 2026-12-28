@@ -5,7 +5,7 @@ out="$root/macos/.build"
 mkdir -p "$out"
 # Use the toolchain module cache across release directories.
 build_menubar() {
-  /usr/bin/swiftc "$@" -parse-as-library -O "$root/macos/DesignTokens.swift" "$root/macos/CapsuleKit.swift" "$root/macos/MempoolPopover.swift" -o "$out/MempoolPopover"
+  /usr/bin/swiftc "$@" -parse-as-library -O "$root/macos/DesignTokens.swift" "$root/macos/CapsuleKit.swift" "$root/macos/Options.swift" "$root/macos/PanelStream.swift" "$root/macos/MempoolPopover.swift" -o "$out/MempoolPopover"
 }
 # Some standalone macOS 27 Command Line Tools lack the SwiftUI @State macro.
 # Respect explicit SDK choices and leave full Xcode builds alone.

@@ -6,12 +6,18 @@ out=${1:-macos/.build/preview}
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -f "$work/review.swift" "$work/test"; rmdir "$work"' EXIT
-sed -e 's/func refreshColleagues() {/func refreshColleagues() { if CommandLine.arguments.count > 0 { return }/' -e 's@private func loadOptions() {@private func loadOptions() { if CommandLine.arguments.count > 0 { status="已连接";return }@' -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
+sed -e 's/func checkAntigravity(force: Bool = false) {/func checkAntigravity(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshColleagues() {/func refreshColleagues() { if CommandLine.arguments.count > 0 { return }/' -e 's@private func loadOptions() {@private func loadOptions() { if CommandLine.arguments.count > 0 { status="已连接";return }@' -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
 cat >> "$work/review.swift" <<'SWIFT'
 
 private extension PanelView {
+    static func optionSample(_ model:PanelModel,_ page:PanelOptions)->PanelView {
+        var view=PanelView(model:model,isPinned:true,collapse:{},pin:{})
+        view._options=State(initialValue:page)
+        return view
+    }
     static func peerSample(_ model: PanelModel, page:Int) -> PanelView {
         model.peerPage=page
+        model.directPeerID=page==0 ? model.colleagues.first?.id:nil
         return PanelView(model:model,isPinned:true,collapse:{},pin:{})
     }
     static func librarySample(_ model: PanelModel, page:Int) -> PanelView {
@@ -41,6 +47,7 @@ private extension PanelView {
   defer { pref.removePersistentDomain(forName:suite) }
   pref.set(["codex","claude","antigravity"],forKey:"quotaProviders")
   let m=PanelModel(preferences:pref)
+  precondition(m.peerPage==2 && m.directPeerID==nil)
   let now=Date().timeIntervalSince1970*1000
   let meter="""
   {"compact":{"tasks":[{"client":"codex","title":"整理多端会话，核对引用与权限","at":\(now),"start":\(now-60000),"output":1720,"percent":68,"model":"Codex"}],"history":[{"client":"claude","title":"生成本周产品更新摘要","at":\(now-30000),"start":\(now-99000),"output":1289,"model":"Sonnet"}]},"today_usage":{"codex":{"output":18240,"sessions":5,"total_tokens":67300,"cache_hit_rate":0.76}},"active_progress":{"clients":["codex"],"dream":false},"codex_quota":{"observed_at":\(now),"windows":[{"minutes":10080,"remaining":83,"resets_at":\(now/1000+165000)}]},"claude_quota":{"observed_at":\(now),"windows":[{"minutes":300,"remaining":46,"resets_at":\(now/1000+6400)}]}}
@@ -76,21 +83,38 @@ private extension PanelView {
   }
   for mode in ["dark","light"] {
    m.theme=mode
-   m.peerPage=0
+   m.peerPage=2
    m.readings.meter=try JSONDecoder().decode(Meter.self,from:Data(meter.utf8))
+   m.tab = .usage
+   let original=m.visibleProviders
+   m.setShown("deepseek",true)
+   precondition(m.isShown("deepseek") && pref.stringArray(forKey:"quotaProviders")==m.visibleProviders)
+   m.setShown("deepseek",false)
+   precondition(!m.isShown("deepseek") && m.visibleProviders==original)
+   let count=m.shownCount
+   m.showDailySummary.toggle()
+   precondition(m.shownCount==count && PanelModel(preferences:pref).showDailySummary==m.showDailySummary)
+   m.showDailySummary.toggle()
+   for (choice,title) in [(PanelOptions.display,"管理显示"),(.replace("codex"),"切换额度"),(.targets,"导入目标"),(.recipients,"接收会话")] {
+    try capture(PanelView.optionSample(m,choice),title,expandedHUDSize)
+   }
    for tab in HUDTab.visible {
     m.tab=tab
     try capture(PanelView(model:m,isPinned:true,collapse:{},pin:{}),tab.rawValue,expandedHUDSize)
    }
    m.tab = .favorites
    m.linkTopics=[links[0].clickKey:"新同事入门",links[1].clickKey:"新同事入门"]
-   try capture(PanelView.librarySample(m,page:1),"分类",expandedHUDSize)
-   try capture(PanelView.librarySample(m,page:2),"专题",expandedHUDSize)
+   try capture(PanelView.librarySample(m,page:0),"分类",expandedHUDSize)
+   try capture(PanelView.librarySample(m,page:1),"专题",expandedHUDSize)
    try capture(MempoolSettings(model:m,clock:DreamClock(),page:1,navigate:{_ in}),"外观",NSSize(width:740,height:584))
    m.tab = .collaboration
    m.colleagues=try JSONDecoder().decode([Colleague].self,from:Data(#"[{"id":"demo","label":"设计组","side":"guest","until":0,"canAsk":true,"canSend":true,"notes":[],"expired":false}]"#.utf8))
    try capture(PanelView.peerSample(m,page:0),"查询",expandedHUDSize)
    try capture(PanelView.peerSample(m,page:1),"传文件",expandedHUDSize)
+   m.pendingFile=URL(fileURLWithPath:"/Demo/产品原型.pdf")
+   try capture(PanelView.peerSample(m,page:1),"选择同事",expandedHUDSize)
+   precondition(!m.sendingFile && m.pendingFile != nil)
+   m.pendingFile=nil
    try capture(PanelView.peerSample(m,page:2),"管理",expandedHUDSize)
    m.colleagues=[]
    try capture(VStack(alignment:.leading,spacing:10){
@@ -114,11 +138,11 @@ sdk=(-Onone)
 if [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ] && [[ "$(xcrun --show-sdk-version)" = 27.* ]]; then
   sdk=(-Onone -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk -target "$(uname -m)-apple-macosx15.0")
 fi
-/usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift "$work/review.swift" -o "$work/test"
+/usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 查询 传文件 管理 图标 用量 常用 记忆 协作 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
+  for tab in 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done
-echo "32 native previews in $out"
+echo "42 native previews in $out"

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-if [ "$#" = 0 ]; then sh "$0" macos/CapsuleKit.swift; fi
+if [ "$#" = 0 ]; then sh "$0" macos/CapsuleKit.swift; sh "$0" macos/Options.swift; sh "$0" macos/PanelStream.swift; fi
 node --input-type=module - "$@" <<'JS'
 import {readFileSync} from 'node:fs'
 const file=process.argv[2] || 'macos/MempoolPopover.swift'
