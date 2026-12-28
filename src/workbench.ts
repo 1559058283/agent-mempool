@@ -32,5 +32,6 @@ export async function desk(action='status'){
     from:name(m.from),to:name(m.to),time:m.time,text:redactLocal(m.text).slice(0,220),
     state:box.messages.some((r:any)=>r.reply_to===m.id)?'已回复':m.received?'已接收':'待接收'
   }))
-  return {enabled:true,agents,sessions,messages,truncated}
+  const teams=(await import('./team.js')).teamActivity()
+  return {enabled:true,agents,sessions:[...teams,...sessions].sort((a,b)=>b.time-a.time),messages,truncated}
 }

@@ -19,6 +19,18 @@ Mac 和 Windows 预览版都在顶部提供「工作台」。Mac 也可从「设
 3. 交接需要开启协作插件，两端使用同一用户的新版 Mempool MCP，开启后重启 MCP 客户端。分别告诉两个会话「用 agent_sessions 登记为设计」「用 agent_sessions 登记为开发」。让设计会话「确认唯一的开发会话后，用 agent_send 发一句测试消息」，在开发会话说「用 agent_inbox 查看并确认」。发件方用 agent_sent 查看回执。宿主需提供唯一会话标识，收件方须主动查收，消息不会自动触发命令。
 4. 关闭工作台后停止扫描和使用本机消息工具。关闭不会清除历史；登记和消息分别在后续使用时按 24 小时、7 天清理。此功能独立于同事授权。社区版不包含特定团队的工单、测试部署或审批流程。
 
+### 在会话里指定分工（0.7.0）
+
+打开工作台和协作插件，重启已配置本机 Mempool MCP 的客户端。需要宿主提供唯一会话 ID。可以直接说：
+
+> 这次用 AGY 看方案，确认后从最新 origin/master 建个人分支，让 Codex 开发，Claude Code 做 CR，AGY 最后复核。问题退回开发。只做本地验证，不提交或发布。
+
+- 宿主按语义调用 `agent_team`。使用 `choose` 选分工，`status` 查看，`start` 绑定仓库绝对路径、标题及新分支。可分别指定 design / develop / review / verify，值为 agy、codex 或 claude。开发和审查必须分开。配置仅属于本会话，`reset` 清除分工及该任务记录，保留工作树。
+- 由宿主逐步执行 next。当前助手可直接承担自己的步骤。其他步骤在获得授权后按返回的 cwd 和 argv 调用本机 CLI，通过标准输入传入已核对的脱敏资料。AGY 通过 ACP 做只读方案和复核，需 Gemini 模型。若选 AGY 写代码，须在 AGY 宿主执行。Windows 自动调用需要 PATH 中的原生 exe。工具缺失时停止，不换人。
+- 方案经用户确认后才执行 team-branch。抓取远端 master 并用指定提交创建独立工作树，不改原目录，不推远端。没有 master 或分支重名时停止。开发后审查和复核须提供完整改动及测试结果。每步核对后用 record 登记 task、step、by 和 evidence，审查或复核需返工时传 revise=true。
+- 任务记录来自宿主填报，不是审批证明。工作台刷新后可查看近七天每个会话的最新任务。模型运行可能消耗额度并向所选模型提交材料，不要提供未获授权的源码、凭据或个人信息。查看状态不会启动模型。不会自动建单、合并或上线。
+
+
 ## 链接、同事与外观
 
 - **链接** 默认打开分类，组内按置顶和访问频率排序。分类根据标题与站点自动整理。点链接右边的「…」设置专题，同名专题自动归组。专题和置顶仅保存在本机。
@@ -64,11 +76,11 @@ macOS 可把单个文件或含 SKILL.md 的目录拖到胶囊，在 Finder 右�
 
 记录保存在本机记忆目录的 `search-history.json`，不参与共享或上报。问题、标题和摘录分别限 300、160、180 字符，常见凭据会脱敏，仍请勿在检索词中填写隐私。用 `mem search-history` 可本地查看，关闭 MCP 后删除此文件可清空。更新不会还原旧问题。
 
-## 安装与更新 · v0.6.9
+## 安装与更新 · v0.7.0
 
 已安装的用户在「设置 → 软件更新」点击「检查更新」，再点「立即更新并重启」。长期协作双方都建议更新，原有绑定和授权会保留。
 
-Mac 首次安装请下载 [Mempool-0.6.9.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.6.9/Mempool-0.6.9.zip) 并解压。
+Mac 首次安装请下载 [Mempool-0.7.0.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.7.0/Mempool-0.7.0.zip) 并解压。
 
 适用 macOS 15+，需要 Node.js 20+、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。打开终端进入解压后的 Mempool 目录。
 
@@ -293,4 +305,4 @@ npm run menubar:build
 
 ## Windows 内测
 
-[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.6.9/Mempool-Windows-Preview-0.6.9.zip) · [启动说明](windows/README.md)。Windows 使用原生 WPF，提供用量、链接、记忆、同事和工作台。解压到新文件夹，双击 windows/Start.cmd，先退出旧版。需要 Node.js 20+。
+[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.7.0/Mempool-Windows-Preview-0.7.0.zip) · [启动说明](windows/README.md)。Windows 使用原生 WPF，提供用量、链接、记忆、同事和工作台。解压到新文件夹，双击 windows/Start.cmd，先退出旧版。需要 Node.js 20+。
