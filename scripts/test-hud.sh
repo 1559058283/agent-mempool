@@ -36,3 +36,21 @@ print("Concurrent peer streams OK")
 SWIFT
 } > "$temp/hud.swift"
 swift "$temp/hud.swift"
+
+# The mask must have a visible intermediate frame on the way back to the strip.
+{
+  echo 'import AppKit'
+  sed -n '/^private struct HUDMorph {/,/^}/p' macos/MempoolPopover.swift
+  cat <<'SWIFT'
+let bounds=CGRect(x:0,y:0,width:1440,height:900)
+let panel=CGRect(x:490,y:320,width:460,height:580)
+for strip in [CGRect(x:596,y:866,width:248,height:34),CGRect(x:490,y:520,width:32,height:161)] {
+    let frames=HUDMorph(from:panel,to:strip,within:bounds).frames
+    precondition(frames.first==panel && frames.last==strip)
+    precondition(frames.count>20 && frames[10].height>strip.height+80)
+    precondition(zip(frames,frames.dropFirst()).allSatisfy{$0.height>=$1.height && $0.width>=$1.width})
+}
+print("HUD close interpolation OK")
+SWIFT
+} > "$temp/close.swift"
+swift "$temp/close.swift"

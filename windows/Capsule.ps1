@@ -80,7 +80,7 @@ $hideReceipt=New-Object Windows.Threading.DispatcherTimer
 $hideReceipt.Interval=[TimeSpan]::FromSeconds(6)
 $hideReceipt.Add_Tick({$Receipt.Visibility='Collapsed';$hideReceipt.Stop()})
 $Receipt.Add_Click({
- if($Receipt.Tag){Invoke-Item -LiteralPath (Join-Path $HOME 'Downloads\Mempool')}
+ if($Receipt.Tag){$dir=Join-Path $HOME 'Downloads\Mempool';if(Test-Path -LiteralPath $dir){Invoke-Item -LiteralPath $dir}}
  $Receipt.Visibility='Collapsed';$hideReceipt.Stop()
 })
 function fileNotice($text,$received=$false){
@@ -197,8 +197,21 @@ function Show-Meter {
  $box=Add-Card $Body
  foreach($name in 'Codex','Claude','Antigravity'){
   if(!$options[$name]){continue}
-  Add-Label $box $name 'Ink' 15
-  Add-Label $box $lines[$name] 'Mint'
+  $row=Add-Row $box
+  Add-Label $row $(if($name -eq 'Claude'){'Claude Code'}else{$name}) 'Ink' 14
+  Add-Label $row $lines[$name] 'Mint' 12
+  if($lines[$name] -match '(\d+)%'){
+   $track=[Windows.Controls.Border]::new()
+   $track.Margin='6,0,6,8';$track.Height=5;$track.CornerRadius=3
+   $track.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Hover')
+   $fill=[Windows.Controls.Border]::new()
+   $fill.HorizontalAlignment='Left';$fill.CornerRadius=3
+   $fill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Mint')
+   $track.Tag=[Math]::Min(100,[int]$Matches[1]);$track.Child=$fill
+   $track.Add_SizeChanged({$this.Child.Width=$this.ActualWidth*$this.Tag/100})
+   $track.ToolTip='首个额度窗口剩余 '+$track.Tag+'%'
+   [void]$box.Children.Add($track)
+  }
  }
  if($options.Total){
   $box=Add-Card $Body
@@ -361,7 +374,20 @@ function Show-Roster {
   Add-Action $people $r.label {
    if($sub -eq '传文件'){Send-Staged $this.Tag}else{Show-Query $this.Tag}
   } $r $false "$suffix   ·   $hint"
-  $people.Children[$people.Children.Count-1].IsEnabled=if($files){$r.canSend -and $staged -and !$sending}else{[bool]$r.canAsk}
+  $person=$people.Children[$people.Children.Count-1]
+  $avatar=[Windows.Controls.Border]::new()
+  $avatar.Width=36;$avatar.Height=36;$avatar.CornerRadius=18;$avatar.Margin='4,0,8,0'
+  $avatar.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Wash')
+  $initial=[Windows.Controls.TextBlock]::new()
+  $initial.Text=[Globalization.StringInfo]::GetNextTextElement([string]$r.label)
+  $initial.FontSize=16;$initial.HorizontalAlignment='Center';$initial.VerticalAlignment='Center'
+  $initial.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,'Mint')
+  $avatar.Child=$initial
+  $tile=[Windows.Controls.DockPanel]::new()
+  $desc=$person.Content;$person.Content=$null
+  [void]$tile.Children.Add($avatar);[void]$tile.Children.Add($desc)
+  $person.Content=$tile
+  $person.IsEnabled=if($files){$r.canSend -and $staged -and !$sending}else{[bool]$r.canAsk}
  }
 }
 function Set-Staged($path){
@@ -587,8 +613,11 @@ if($Check){
  Invoke-Click $Nav.Children[2]
  Invoke-Click $results.Children[0]
  if($lastAction -ne 'detail'){throw 'Note selection'}
- $cache.list=@(@{label='Lin';id='one';canAsk=$true;canSend=$true},@{label='Lin';id='two';canAsk=$false;canSend=$true})
+ $cache.list=@(@{label='Lin';id='one';canAsk=$true;canSend=$true;outgoing=@(@{at=123456;query='查询共享笔记';outcome='已收到回复';engine='basic'})},@{label='Lin';id='two';canAsk=$false;canSend=$true})
  Invoke-Click $Nav.Children[3]
+ Invoke-Click $Body.Children[1]
+ if($sub -ne '记录' -or $Body.Children.Count -lt 5){throw 'Direction receipts'}
+ Show-Page '同事'
  Invoke-Click $people.Children[1]
  render @{kind='ask';data=@{id='two';answer='wrong peer'}}
  if($answer.Text){throw 'Peer isolation'}

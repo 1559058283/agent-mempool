@@ -6,7 +6,7 @@ out=${1:-macos/.build/preview}
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -f "$work/review.swift" "$work/test"; rmdir "$work"' EXIT
-sed -e 's/func checkAntigravity(force: Bool = false) {/func checkAntigravity(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshColleagues() {/func refreshColleagues() { if CommandLine.arguments.count > 0 { return }/' -e 's@private func loadOptions() {@private func loadOptions() { if CommandLine.arguments.count > 0 { status="已连接";return }@' -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
+sed -e 's/private func read(_ action:String){/private func read(_ action:String){ if CommandLine.arguments.count > 0 {report=DeskReport(enabled:true,agents:[.init(client:"codex",name:"Codex",connected:true)],sessions:[.init(client:"codex",session:"支付超时重试",summary:"重试已加上，正在验证重复请求。",time:Date().timeIntervalSince1970*1000,errors:0,handoffs:1,items:[])],messages:[]);return}/' -e 's/func checkAntigravity(force: Bool = false) {/func checkAntigravity(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshColleagues() {/func refreshColleagues() { if CommandLine.arguments.count > 0 { return }/' -e 's@private func loadOptions() {@private func loadOptions() { if CommandLine.arguments.count > 0 { status="已连接";return }@' -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
 cat >> "$work/review.swift" <<'SWIFT'
 
 private extension PanelView {
@@ -141,8 +141,8 @@ fi
 /usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
+  for tab in 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done
-echo "42 native previews in $out"
+echo "44 native previews in $out"
