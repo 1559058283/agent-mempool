@@ -5,6 +5,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {parseDocument} from 'yaml'
 import {sessionContent,sessionSources} from './session-sources.js'
+import {panelResolver} from './panel-cache.js'
+import type {SessionSource} from './session-sources.js'
 import {archivePaths,archiveVersion} from './session-archive.js'
 import {discoverAgents} from './discover-agents.js'
 import {importHistory,indexedTitles,savedMemories} from './import-library.js'
@@ -21,7 +23,35 @@ type PanelSession={
   repo:string|null,cwd:string|null,root:string|null,file:string,size_mb:number,mtime:string,
   state?:string,preview?:string,archived?:boolean,archive_path?:string
 }
-export async function panelData(filter?:string,all=false,showIgnored=false,library=false) {
+function readPreview(source:SessionSource) {
+  const meta=sessionContent(source,true)
+  if(!meta) return
+  const index=meta.turns.findIndex(turn=>turn.role==='user')
+  const first=meta.turns[index]
+  return {id:meta.id,cwd:meta.cwd,hasTurns:meta.turns.length>0,
+    assistant:meta.turns.some(turn=>turn.role==='assistant'),
+    length:first?.text.trim().length??0,
+    text:first?redactLocal(first.text).replace(/\s+/g,' ').slice(0,200):undefined}
+}
+
+// Keep only sanitized display metadata, never the source turns or authorization state.
+export function panelPreviews(read=readPreview) {
+  const cache=new Map<string,{stamp:string,value:ReturnType<typeof readPreview>}>()
+  return (source:SessionSource)=>{
+    if(!source.file.endsWith('.jsonl')) return read(source)
+    const stat=fs.lstatSync(source.file)
+    if(!stat.isFile()||stat.nlink!==1) return
+    const stamp=[source.client,source.generic,source.cwd,stat.ino,stat.size,stat.ctimeMs,stat.mtimeMs].join(':')
+    const entry=cache.get(source.file)
+    if(entry?.stamp===stamp) return entry.value
+    const value=read(source)
+    if(cache.size>=2048) cache.clear()
+    if(value) cache.set(source.file,{stamp,value})
+    return value
+  }
+}
+
+export async function panelData(filter?:string,all=false,showIgnored=false,library=false,resolveRepo=library?panelResolver():workingRepo,preview=readPreview) {
   const settings=localSettings()
   const whitelist=settings.repo_whitelist
   if(whitelist!==undefined && (!Array.isArray(whitelist)||whitelist.some(x=>typeof x!=='string'))) throw Error('repo_whitelist 须为字符串列表')
@@ -45,20 +75,19 @@ export async function panelData(filter?:string,all=false,showIgnored=false,libra
     try {hidden=ignored.has(sessionKey(file))} catch {continue}
     if(hidden && !showIgnored) continue
     let meta
-    try {meta=sessionContent(candidate,true)} catch {continue}
+    try {meta=preview(candidate)} catch {continue}
     if(!meta) continue
-    const first=meta.turns.find(t=>t.role==='user')
-    if(!first && !meta.turns.length && (library || !candidate.title)) continue
+    if(!meta.hasTurns && (library || !candidate.title)) continue
     const cwd=typeof meta.cwd==='string' && path.isAbsolute(meta.cwd) ? meta.cwd : null
     if(!all && !cwd) continue
-    if(cwd && !byCwd.has(cwd)) byCwd.set(cwd,workingRepo(cwd))
+    if(cwd && !byCwd.has(cwd)) byCwd.set(cwd,resolveRepo(cwd))
     const r=cwd?byCwd.get(cwd):undefined
     if(selected && r?.root!==selected.root) continue
     const archived=all && archiveVersion(candidate,r)
-    if(!hidden && !archived && meta.turns.length) newCounts.set(client,(newCounts.get(client) ?? 0)+1)
+    if(!hidden && !archived && meta.hasTurns) newCounts.set(client,(newCounts.get(client) ?? 0)+1)
     if(!library && all && (observed.get(client) ?? 0)>=30) continue
     if(!library && !candidate.generic && !hidden && whitelist?.length && (!r || !whitelist.includes(r.name) && !whitelist.includes(r.root) ||
-        !meta.turns.some(turn=>turn.role==='assistant') && (first?.text.trim().length ?? 0)<24)) continue
+        !meta.assistant && meta.length<24)) continue
     if(r && !hidden) found.set(r.root,r)
     const group=library?client+':'+(hidden?'ignored':archived?'saved':'new'):client
     if(library && (observed.get(group) ?? 0)>=100) continue
@@ -72,11 +101,11 @@ export async function panelData(filter?:string,all=false,showIgnored=false,libra
     }
     observed.set(group,(observed.get(group) ?? 0)+1)
     const indexed=meta.id?titles.get(meta.id):undefined
-    const row={client,title:clean(indexed || candidate.title || first?.text || path.basename(file)).replace(/\s+/g,' ').slice(0,100),
+    const row={client,title:clean(indexed || candidate.title || meta.text || path.basename(file)).replace(/\s+/g,' ').slice(0,100),
       ignored:hidden,session_id:meta.id ?? null,
-      can_pack:!hidden && Boolean(r && cwd && first && meta.turns.some(turn=>turn.role==='assistant') && ['codex','claude'].includes(client)),
+      can_pack:!hidden && Boolean(r && cwd && meta.text!==undefined && meta.assistant && ['codex','claude'].includes(client)),
       repo:r?.name ?? null,cwd,root:r?.root ?? null,file,size_mb:Math.round(size/1048576*100)/100,mtime:new Date(mtime).toISOString()}
-    sessions.push(all?{...row,state,preview:clean(first?.text ?? '').replace(/\s+/g,' ').slice(0,200),archived,...(library&&archived?{archive_path:path.relative(home,archivePaths(candidate,r).output)}:{})}:row)
+    sessions.push(all?{...row,state,preview:meta.text ?? '',archived,...(library&&archived?{archive_path:path.relative(home,archivePaths(candidate,r).output)}:{})}:row)
     if(!all && sessions.length===30) break
   }
   let destinations:Repo[]=[]
@@ -87,7 +116,7 @@ export async function panelData(filter?:string,all=false,showIgnored=false,libra
     const localRepos=(preferred.length?preferred.map(item=>path.resolve(workspace,item)):
       files(workspace).filter(entry=>entry.isDirectory()).map(entry=>path.join(workspace,entry.name)))
       .flatMap(dir=>{
-        const r=workingRepo(dir)
+        const r=resolveRepo(dir)
         return r && r.root===dir?[r]:[]
       })
     const matched=[...found.values()].filter(r=>!preferred.length||preferred.includes(r.name)||preferred.includes(r.root))
@@ -170,4 +199,14 @@ export async function cardStatus(relative:string|undefined,status:string|undefin
     scheduleXerj('projects')
     return JSON.stringify({path:relative,status})
   })
+}
+
+export async function panelJSON(data:Awaited<ReturnType<typeof panelData>>) {
+    let xerj_online=false
+    if(process.env.MEMPOOL_XERJ_SYNC==='1') try {
+      const probe=await fetch('http://127.0.0.1:9200/_facts',{signal:AbortSignal.timeout(500),redirect:'error'})
+      xerj_online=probe.ok
+      await probe.body?.cancel()
+    } catch { /* optional local service */ }
+    return JSON.stringify({...data,xerj_online})
 }

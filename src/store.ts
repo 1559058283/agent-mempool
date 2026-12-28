@@ -1,4 +1,4 @@
-import * as fs from 'node:fs'
+import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import {createHash, randomUUID} from 'node:crypto'
@@ -48,6 +48,14 @@ export function redactLocal(text:string) {
 }
 export function git(...args: string[]) {
   return execFileSync('git',['--no-optional-locks',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trimEnd()
+}
+export function checkoutMarker(real:string){
+  for(let dir=real;;dir=path.dirname(dir)){
+    const git=path.join(dir,'.git')
+    const info=fs.lstatSync(git,{throwIfNoEntry:false})
+    if(info)return {dir,git,info}
+    if(path.dirname(dir)===dir)return
+  }
 }
 export function repo() {
   const root = git('rev-parse','--show-toplevel')

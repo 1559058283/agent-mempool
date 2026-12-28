@@ -108,8 +108,11 @@ precondition(m.success && !m.colleagues[0].sharesEverything && m.holdingShare)
 m.resumeHover()
 precondition(!m.holdingShare)
 `)
-  execFileSync('/usr/bin/swift',[check,process.execPath,fileURLToPath(new URL('../dist/cli.js',import.meta.url))],
-    {env:{PATH:process.env.PATH,HOME:dir,MEMPOOL_HOME:dir,CLANG_MODULE_CACHE_PATH:path.resolve('macos/.build/module-cache')},timeout:60000})
+  // Use the compiler's normal SDK cache. Only the test process needs a sandbox home.
+  const bin=path.join(dir,'check')
+  execFileSync('/usr/bin/swiftc',[check,'-o',bin],{timeout:60000})
+  execFileSync(bin,[process.execPath,fileURLToPath(new URL('../dist/cli.js',import.meta.url))],
+    {env:{PATH:process.env.PATH,HOME:dir,MEMPOOL_HOME:dir},timeout:60000})
   const row=JSON.parse(fs.readFileSync(file))
   assert.equal(row.allNotes,false)
   assert.equal(row.peerZev,false)

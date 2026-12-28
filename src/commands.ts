@@ -126,13 +126,7 @@ async function run() {
   if(cmd==='panel-data') {
     const data=await (await import('./panel.js')).panelData(values.repo,values['all-agents'],values['show-ignored'],values.library)
     if(!values['all-agents']) return JSON.stringify(data)
-    let xerj_online=false
-    if(process.env.MEMPOOL_XERJ_SYNC==='1') try {
-      const probe=await fetch('http://127.0.0.1:9200/_facts',{signal:AbortSignal.timeout(500),redirect:'error'})
-      xerj_online=probe.ok
-      await probe.body?.cancel()
-    } catch { /* optional local service */ }
-    return JSON.stringify({...data,xerj_online})
+    return (await import('./panel.js')).panelJSON(data)
   }
   if(cmd==='archive-session') return (await import('./session-archive.js')).archiveSession(session,values.client)
   if(cmd==='control') return (await import('./control.js')).setControl(values.set ?? [])

@@ -6,13 +6,17 @@ out=${1:-macos/.build/preview}
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -f "$work/review.swift" "$work/test"; rmdir "$work"' EXIT
-sed -e 's@private func loadOptions() {@private func loadOptions() { if CommandLine.arguments.count > 0 { status="已连接";return }@' -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
+sed -e 's/func refreshColleagues() {/func refreshColleagues() { if CommandLine.arguments.count > 0 { return }/' -e 's@private func loadOptions() {@private func loadOptions() { if CommandLine.arguments.count > 0 { status="已连接";return }@' -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
 cat >> "$work/review.swift" <<'SWIFT'
 
 private extension PanelView {
     static func peerSample(_ model: PanelModel, page:Int) -> PanelView {
+        model.peerPage=page
+        return PanelView(model:model,isPinned:true,collapse:{},pin:{})
+    }
+    static func librarySample(_ model: PanelModel, page:Int) -> PanelView {
         var view=PanelView(model:model,isPinned:true,collapse:{},pin:{})
-        view._peerPage=State(initialValue:page)
+        view._linkTab=State(initialValue:page)
         return view
     }
     static func handoffSample(_ model: PanelModel, confirm: Bool) -> PanelView {
@@ -42,17 +46,27 @@ private extension PanelView {
   {"compact":{"tasks":[{"client":"codex","title":"整理多端会话，核对引用与权限","at":\(now),"start":\(now-60000),"output":1720,"percent":68,"model":"Codex"}],"history":[{"client":"claude","title":"生成本周产品更新摘要","at":\(now-30000),"start":\(now-99000),"output":1289,"model":"Sonnet"}]},"today_usage":{"codex":{"output":18240,"sessions":5,"total_tokens":67300,"cache_hit_rate":0.76}},"active_progress":{"clients":["codex"],"dream":false},"codex_quota":{"observed_at":\(now),"windows":[{"minutes":10080,"remaining":83,"resets_at":\(now/1000+165000)}]},"claude_quota":{"observed_at":\(now),"windows":[{"minutes":300,"remaining":46,"resets_at":\(now/1000+6400)}]}}
   """
   let panel=String(meter.dropLast()) + """
-  ,"control":{"auto_inject":false,"auto_pack_on_exit":false,"mcp_lazy_pack":false},"sessions":[],"repos":[],"apps":[{"client":"codex","name":"Codex","category":"desktop","count":14,"active":1,"section":"available","connected":true},{"client":"claude","name":"Claude Code","category":"cli","count":7,"active":0,"section":"available","connected":false}],"bookmarks":[{"title":"开发者文档","url":"https://example.org/docs"},{"title":"项目周报","url":"https://example.org/week"}],"destinations":[],"saved":[],"history":[],"pending":[],"xerj_online":false}
+  ,"control":{"auto_inject":false,"auto_pack_on_exit":false,"mcp_lazy_pack":false},"sessions":[],"repos":[],"apps":[{"client":"codex","name":"Codex","category":"desktop","count":14,"active":1,"section":"available","connected":true},{"client":"claude","name":"Claude Code","category":"cli","count":7,"active":0,"section":"available","connected":false}],"bookmarks":[{"title":"开发者文档","url":"https://example.org/docs"},{"title":"项目周报","url":"https://example.org/week"},{"title":"测试后台","url":"https://test.example.org"},{"title":"告警平台","url":"https://status.example.org"},{"title":"数据库查询","url":"https://db.example.org"},{"title":"代码发布","url":"https://git.example.org"},{"title":"AI 助手","url":"https://chat.example.org"}],"destinations":[],"saved":[],"history":[],"pending":[],"xerj_online":false}
   """
   m.data=try JSONDecoder().decode(PanelData.self,from:Data(panel.utf8))
   let links = m.data!.bookmarks
   m.toggleBookmark(links[1])
   precondition(m.sortedBookmarks(links).first?.id == links[1].id)
   precondition(pref.stringArray(forKey:"pinnedLinkHashes") == [links[1].clickKey])
+  precondition(m.finishStyle == .mist)
+  m.finishStyle = .clear
+  precondition(pref.integer(forKey:"panelFinish")==PanelFinish.clear.rawValue)
+  m.finishStyle = .mist
+  m.prepareLink(links[0])
+  guard let staged=m.pendingFile else {fatalError("missing link")}
+  let content=try String(contentsOf:staged,encoding:.utf8)
+  precondition(content==links[0].url && m.peerPage==1 && !m.sendingFile)
+  m.pendingFile=nil
+  precondition(!FileManager.default.fileExists(atPath:staged.path))
   func capture<V:View>(_ view:V,_ name:String,_ size:NSSize) throws{
     let w=NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:.borderless,backing:.buffered,defer:false)
     w.isOpaque=false;w.backgroundColor = .clear
-    let host=NSHostingView(rootView:view.frame(width:size.width,height:size.height).environment(\.colorScheme,m.scheme!))
+    let host=NSHostingView(rootView:view.background(surface).frame(width:size.width,height:size.height).environment(\.colorScheme,m.scheme!))
     w.contentView=host; w.setContentSize(size)
     host.layoutSubtreeIfNeeded()
     RunLoop.current.run(until:Date().addingTimeInterval(0.08))
@@ -62,11 +76,17 @@ private extension PanelView {
   }
   for mode in ["dark","light"] {
    m.theme=mode
+   m.peerPage=0
    m.readings.meter=try JSONDecoder().decode(Meter.self,from:Data(meter.utf8))
    for tab in HUDTab.visible {
     m.tab=tab
     try capture(PanelView(model:m,isPinned:true,collapse:{},pin:{}),tab.rawValue,expandedHUDSize)
    }
+   m.tab = .favorites
+   m.linkTopics=[links[0].clickKey:"新同事入门",links[1].clickKey:"新同事入门"]
+   try capture(PanelView.librarySample(m,page:1),"分类",expandedHUDSize)
+   try capture(PanelView.librarySample(m,page:2),"专题",expandedHUDSize)
+   try capture(MempoolSettings(model:m,clock:DreamClock(),page:1,navigate:{_ in}),"外观",NSSize(width:740,height:584))
    m.tab = .collaboration
    m.colleagues=try JSONDecoder().decode([Colleague].self,from:Data(#"[{"id":"demo","label":"设计组","side":"guest","until":0,"canAsk":true,"canSend":true,"notes":[],"expired":false}]"#.utf8))
    try capture(PanelView.peerSample(m,page:0),"查询",expandedHUDSize)
@@ -94,11 +114,11 @@ sdk=(-Onone)
 if [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ] && [[ "$(xcrun --show-sdk-version)" = 27.* ]]; then
   sdk=(-Onone -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk -target "$(uname -m)-apple-macosx15.0")
 fi
-/usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift "$work/review.swift" -o "$work/test"
+/usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 查询 传文件 管理 图标 用量 常用 记忆 协作 选择交接 预览交接 empty compact 开始使用; do
+  for tab in 查询 传文件 管理 图标 用量 常用 记忆 协作 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done
-echo "26 native previews in $out"
+echo "32 native previews in $out"

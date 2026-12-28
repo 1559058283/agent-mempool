@@ -136,6 +136,15 @@ private struct Imported: Decodable, Identifiable {
 private struct Bookmark: Decodable, Identifiable {
     let title, url: String
     var id: String { url }
+    var webURL: URL? {
+        guard let link = URL(string:url), ["https","http"].contains(link.scheme?.lowercased() ?? ""),
+              let host = link.host, !host.isEmpty, link.user == nil, link.password == nil else { return nil }
+        return link
+    }
+    var destination: String {
+        guard let link = webURL, let host = link.host else { return "链接地址无效" }
+        return host + (link.port.map { ":" + String($0) } ?? "") + (link.path == "/" ? "" : link.path)
+    }
     var clickKey: String { SHA256.hash(data: Data(url.utf8)).map { String(format: "%02x", $0) }.joined() }
 }
 private struct DreamDraft: Decodable, Identifiable {
@@ -1008,6 +1017,7 @@ private struct MempoolSettings: View {
                 ThemeTile(key:"light",title:"浅色",model:model)
                 ThemeTile(key:"dark",title:"深色",model:model)
             }
+            group { GlassOptions(finish:$model.finishStyle) }
             group {
                 setting("任务完成时在胶囊提醒",$model.showFinishes)
                 HStack {
@@ -1282,6 +1292,15 @@ private struct FileDrop:View {
     }
     private func send(_ url:URL,to row:Colleague) {
         guard model.pendingFile == url,!model.sendingFile,model.colleagues.contains(where:{$0.id==row.id && !$0.expired && $0.canSend==true}) else {return}
+        if model.colleagues.filter({$0.label==row.label}).count>1 || url.hasDirectoryPath {
+            let dialog=NSAlert()
+            dialog.messageText="核对收件人"
+            dialog.informativeText=row.label+" · "+String(row.id.suffix(6))+"\n"+url.lastPathComponent
+            dialog.addButton(withTitle:"确认发送")
+            dialog.addButton(withTitle:"取消")
+            guard dialog.runModal() == .alertFirstButtonReturn,model.pendingFile==url,!model.sendingFile,
+                  model.colleagues.contains(where:{$0.id==row.id && !$0.expired && $0.canSend==true}) else {return}
+        }
         model.sendingFile=true;model.fileState="正在发送给 "+row.label+"…"
         Mem.run(["colleague","send-file",row.id],input:url.path) { response in
             model.sendingFile=false
@@ -1321,6 +1340,7 @@ private struct FileDrop:View {
                             VStack(spacing:Design.xs) {
                                 PeerFace(name:row.label,avatar:row.avatar)
                                 Text(row.label).lineLimit(2)
+                                Text(String(row.id.suffix(6))).font(Design.caption).foregroundStyle(muted)
                                 if let alias=row.alias,alias != row.label {Text(alias).font(Design.caption).foregroundStyle(.secondary).lineLimit(1)}
                             }.frame(maxWidth:.infinity).padding(Design.s).contentShape(Rectangle())
                         }.buttonStyle(InteractivePillButtonStyle()).disabled(model.sendingFile).help("发送给 "+row.label)
@@ -1579,7 +1599,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.6" }
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.7" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     private func showRelease(_ tag:String, cached:Bool=false) {
         let newer=String(tag.dropFirst()).compare(version,options:.numeric) == .orderedDescending
@@ -1771,8 +1791,34 @@ private final class PanelModel: ObservableObject {
     var pairing: Bool { linkWorker != nil }
     @Published var peerError = false
     @Published var colleagues:[Colleague] = []
-    @Published var peerPage=0
-    @Published var pendingFile:URL?
+    @Published var peerPage=0 {didSet{if peerPage>=2 {directPeerID=nil}}}
+    @Published var linkTopics:[String:String]=[:] {
+        didSet {preferences.set(linkTopics,forKey:"linkTopics")}
+    }
+    @Published var finishStyle=PanelFinish.mist {
+        didSet {preferences.set(finishStyle.rawValue,forKey:"panelFinish")}
+    }
+    @Published var directPeerID:String?
+    private var linkFile:URL?
+    @Published var pendingFile:URL? {
+        didSet {
+            if let oldValue,oldValue != pendingFile,oldValue==linkFile {
+                try? FileManager.default.removeItem(at:oldValue)
+                linkFile=nil
+            }
+        }
+    }
+    func prepareLink(_ link:Bookmark) {
+        guard pendingFile==nil,!pairing,!sendingFile else {notice("请先完成当前传输或连接",success:false);return}
+        guard let url=link.webURL,LinkGroup.canShare(url) else {notice("无法分享此链接",success:false);return}
+        let file=FileManager.default.temporaryDirectory.appendingPathComponent("Link-"+UUID().uuidString+".txt")
+        do {
+            try Data(url.absoluteString.utf8).write(to:file,options:.withoutOverwriting)
+            linkFile=file
+            directPeerID=nil
+            stageFile(file)
+        } catch {notice("链接文件准备失败",success:false)}
+    }
     func stageFile(_ url:URL){
         guard !sendingFile,url.isFileURL else{return}
         pendingFile=url;fileState="";peerPage=1;tab = .collaboration
@@ -2181,6 +2227,8 @@ private final class PanelModel: ObservableObject {
     }
     init(preferences: UserDefaults = UserDefaults(suiteName: "org.mempool.community.hud")!) {
         self.preferences = preferences
+        linkTopics=preferences.dictionary(forKey:"linkTopics") as? [String:String] ?? [:]
+        finishStyle=PanelFinish(rawValue:preferences.object(forKey:"panelFinish") as? Int ?? 1) ?? .mist
         showDailySummary = preferences.object(forKey:"showDailySummary") as? Bool ?? true
         bucket = preferences.string(forKey:"antigravityBucket") ?? "gemini"
         dockTop = preferences.bool(forKey:"dockTop")
@@ -2387,6 +2435,7 @@ private final class PanelModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + (success ? 3 : 6), execute: hide)
     }
 
+    private var libraryPending=false
     private var meterWorker: Process?
     private var requests: FileHandle?
     func refreshMeter(force: Bool = false) {
@@ -2421,6 +2470,18 @@ private final class PanelModel: ObservableObject {
                     if chunk.isEmpty { break }
                     buffer.append(chunk)
                     while let end = buffer.firstIndex(of:10) {
+                        if buffer[..<end].starts(with:"library\t".utf8) {
+                            let reply=Data(buffer[..<end].dropFirst(8))
+                            buffer.removeSubrange(...end)
+                            let result=Result {try JSONDecoder().decode(PanelData.self,from:reply)}
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self,self.meterWorker === process,self.libraryPending else {return}
+                                self.libraryPending=false
+                                if case .failure = result {self.loadLibraryOnce()}
+                                else {self.receiveLibrary(result)}
+                            }
+                            continue
+                        }
                         let value = decoder.changedReading(buffer[..<end])
                         buffer.removeSubrange(...end)
                         DispatchQueue.main.async { [weak self] in
@@ -2431,7 +2492,11 @@ private final class PanelModel: ObservableObject {
                     }
                 }
                 DispatchQueue.main.async { [weak self] in
-                    if self?.meterWorker === process { self?.checking = false; self?.meterWorker = nil }
+                    if let self,self.meterWorker === process {
+                        self.checking=false
+                        self.meterWorker=nil
+                        if self.libraryPending {self.libraryPending=false;self.loadLibraryOnce()}
+                    }
                 }
             }
         }
@@ -2448,25 +2513,35 @@ private final class PanelModel: ObservableObject {
                 if let apps = try? result.get() { self?.detected = apps }
             }
         }
-        Mem.load(["panel-data", "--all-agents", "--show-ignored", "--library"], as: PanelData.self) { [weak self] result in
-            guard let self else { return }
-            self.loading = false
+        if meterWorker?.isRunning == true, let requests {
             do {
-                let decoded = try result.get()
-                self.data = decoded
-                // A slow library scan can finish after a newer live flow update.
-                if self.meter == nil {
-                    self.applyMeter(Meter(compact:decoded.compact, routes:decoded.routes,
-                                       antigravity_quota:decoded.antigravity_quota, claude_quota:decoded.claude_quota,
-                                       codex_quota:decoded.codex_quota, today_usage:decoded.today_usage,
-                                       active_progress:decoded.active_progress))
-                }
-                if !self.busy { self.controls = decoded.control }
-            } catch {
-                if self.data == nil { self.notice("暂时无法查看记忆，点左下角刷新。", success: false) }
-            }
-            if self.refreshAgain { self.refreshAgain = false; self.refresh() }
+                try requests.write(contentsOf: Data("library\n".utf8))
+                libraryPending = true
+                return
+            } catch {}
         }
+        loadLibraryOnce()
+    }
+    private func loadLibraryOnce() {
+        Mem.load(["panel-data","--all-agents","--show-ignored","--library"],as:PanelData.self) { [weak self] in self?.receiveLibrary($0) }
+    }
+    private func receiveLibrary(_ result:Result<PanelData,Error>) {
+        self.loading = false
+        do {
+            let decoded = try result.get()
+            self.data = decoded
+            // A slow library scan can finish after a newer live flow update.
+            if self.meter == nil {
+                self.applyMeter(Meter(compact:decoded.compact, routes:decoded.routes,
+                                   antigravity_quota:decoded.antigravity_quota, claude_quota:decoded.claude_quota,
+                                   codex_quota:decoded.codex_quota, today_usage:decoded.today_usage,
+                                   active_progress:decoded.active_progress))
+            }
+            if !self.busy { self.controls = decoded.control }
+        } catch {
+            if self.data == nil { self.notice("暂时无法查看记忆，点击顶部刷新。", success: false) }
+        }
+        if self.refreshAgain { self.refreshAgain = false; self.refresh() }
     }
 
     func update(_ args: [String], message: String, completion: (() -> Void)? = nil) {
@@ -2633,15 +2708,16 @@ private struct ThemeTile:View {
 }
 
 struct BlackGlass: NSViewRepresentable {
+    var material:NSVisualEffectView.Material = .hudWindow
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.material = .hudWindow
+        view.material = material
         view.blendingMode = .behindWindow
         view.state = .active
         view.appearance = nil
         return view
     }
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {if view.material != material {view.material=material}}
 }
 
 private extension View {
@@ -2656,12 +2732,7 @@ private extension View {
             .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
     }
 
-    func islandCard() -> some View {
-        let shape = RoundedRectangle(cornerRadius:Design.lg,style:.continuous)
-        return background(ink, in: shape)
-            .clipShape(shape)
-            .overlay { shape.strokeBorder(rule, lineWidth: Design.hair).allowsHitTesting(false) }
-    }
+    func islandCard() -> some View { modifier(SheetCard()) }
 
     func glass<S: InsettableShape>(_ shape: S) -> some View {
         modifier(ShellGlass(shape:shape))
@@ -3090,6 +3161,8 @@ private struct PanelView: View {
     @State private var trialQuestion = ""
     @State private var trialResult = ""
     @State private var page = Page.home
+    @State private var addingPeer=false
+    @State private var selectedContact:String?
     @State private var suggestions: [Bookmark] = []
     @State private var scanningLinks = false
     @State private var reviewingLinks = false
@@ -3160,6 +3233,7 @@ private struct PanelView: View {
     }
     private var chosenDestination: Project? { routeProjects.first { $0.path == chosenProject } }
     private var holdsOpen: Bool {
+        if model.tab == .favorites && (topicLink != nil || shareLink != nil) {return true}
         if model.tab == .collaboration && (peer != nil || !incomingCode.isEmpty) { return true }
         guard model.tab == .memory else { return model.busy }
         switch page {
@@ -3170,11 +3244,15 @@ private struct PanelView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar
-            Rectangle().fill(rule).frame(width: Design.hair)
             VStack(spacing: 0) {
-                header
-                hairline
+                navigationBar
+                if (model.tab == .memory && page != .home) || (model.tab == .collaboration && peer != nil) {
+                    HStack {
+                        icon("chevron.left","返回",action:back)
+                        Text(model.tab == .memory ? pageTitle:"共享范围").font(Design.title)
+                        Spacer()
+                    }.padding(.horizontal,Design.m).frame(height:36)
+                }
                 Group {
                     switch model.tab {
                     case .memory: memoryView.onReceive(model.$settingsDestination.compactMap { $0 }) { destination in
@@ -3193,6 +3271,7 @@ private struct PanelView: View {
             }
         }
         .buttonStyle(InteractivePillButtonStyle())
+        .environment(\.sheetCards,model.tab != .usage)
         .animation(reducePages ? nil:Design.transition,value:model.tab)
         .frame(width: expandedHUDSize.width, height: expandedHUDSize.height)
         .font(Design.body).monospacedDigit().foregroundStyle(textColor)
@@ -3208,6 +3287,7 @@ private struct PanelView: View {
                     .allowsHitTesting(false)
             }
         }
+        .onChange(of:model.tab){_,tab in if tab != .collaboration {model.directPeerID=nil}}
         .onChange(of: searching) { _, focused in model.editing = focused }
         .onChange(of: holdsOpen) { _, hold in model.confirming = hold }
         .onDisappear { model.confirming = false; model.editing = false }
@@ -3231,8 +3311,8 @@ private struct PanelView: View {
         }
     }
 
-    private var sidebar: some View {
-        VStack(spacing: Design.xs) {
+    private var navigationBar: some View {
+        HStack(spacing: Design.xs) {
             ForEach(HUDTab.visible, id: \.self) { tab in
                 let selected = model.tab == tab
                 Button {
@@ -3240,17 +3320,13 @@ private struct PanelView: View {
                     if model.tab != tab { query = "" }
                     model.tab = tab
                 } label: {
-                    VStack(spacing: Design.xs) {
-                        (selected ? mint : (hoverTab == tab ? textColor : muted))
-                            .frame(width:Design.icon,height:Design.icon)
-                            .mask(Image(systemName:tab.symbol).font(Design.symbol))
-                        Text(tab.rawValue).font(Design.caption).foregroundStyle(selected ? mint : muted)
-                    }.frame(width: 38, height: 48).contentShape(Rectangle())
-
-                    .background(selected ? mint.opacity(Design.hover) : .clear, in: RoundedRectangle(cornerRadius:Design.md,style:.continuous))
-                    .overlay(alignment:.leading) {
-                        if selected {Capsule(style:.continuous).fill(mint).frame(width:3,height:18).offset(x:-4)}
-                    }
+                    HStack(spacing:Design.xs){
+                        Image(systemName:tab.symbol).font(Design.symbol)
+                        Text(tab.rawValue).font(selected ? Design.emphasis:Design.body)
+                    }.frame(width:66,height:32).contentShape(Rectangle())
+                    .foregroundStyle(selected ? mint : hoverTab == tab ? textColor:muted)
+                    .background(selected ? mint.opacity(Design.track):Color.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                    .overlay(alignment:.bottom){if selected {Capsule().fill(mint).frame(width:Design.icon,height:2)}}
                     .overlay(alignment:.topTrailing) {
                         if (tab == .collaboration && model.peers.contains(where: { $0.pending && $0.expiry > Date() })) || (tab == .memory && (!(model.data?.dreams ?? []).isEmpty || !(model.data?.pending ?? []).isEmpty)) {
                             Circle().fill(amber).frame(width:5,height:5).padding(Design.xs)
@@ -3270,7 +3346,11 @@ private struct PanelView: View {
                 }
             }
             icon("gearshape", "设置") { model.openSettings?() }
-        }.padding(.vertical, Design.s).frame(width: 48).background(Design.raised)
+            icon(isPinnedOpen ? "pin.fill" : "pin", isPinnedOpen ? "取消固定" : "固定展开") {
+                if isPinned { isPinnedOpen.toggle(); model.pinned = isPinnedOpen } else { pin() }
+            }
+        }.padding(.horizontal,Design.m).frame(height:52)
+        .background(WindowGrip().allowsHitTesting(isPinned && !model.dockTop))
     }
 
     private var memoryView: some View {
@@ -3779,22 +3859,6 @@ private struct PanelView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: Design.s) {
-            if (model.tab == .memory && page != .home) || (model.tab == .collaboration && peer != nil) {
-                icon("chevron.left", "返回", action: back)
-            }
-            Text(model.tab == .collaboration ? (peer == nil ? "知识协作" : "共享范围") : model.tab == .memory ? pageTitle : model.tab == .usage ? "用量与额度" : model.tab == .favorites ? "常用链接" : "工作流")
-                .font(Design.title)
-                .frame(maxWidth:.infinity, alignment:.leading)
-                .overlay { WindowGrip().allowsHitTesting(isPinned && !model.dockTop) }
-            icon(isPinnedOpen ? "pin.fill" : "pin", isPinnedOpen ? "取消固定" : "固定展开") {
-                if isPinned { isPinnedOpen.toggle(); model.pinned = isPinnedOpen } else { pin() }
-            }
-
-        }.padding(.horizontal, Design.l).frame(height: 50)
-    }
-
     private func icon(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(Design.symbol)
@@ -3815,6 +3879,9 @@ private struct PanelView: View {
     private func back() {
         if searching && model.tab != .usage && !query.isEmpty { query = ""; return }
         if searching { searching = false; return }
+        if model.tab == .favorites && linkFolder != nil && !reviewingLinks {linkFolder=nil;return}
+        if model.tab == .collaboration && peer == nil && model.directPeerID != nil {model.peerPage=2;return}
+        if model.tab == .collaboration && model.peerPage==2 && selectedContact != nil {selectedContact=nil;return}
         if model.tab == .collaboration && (peer != nil || !incomingCode.isEmpty) {
             if confirmClose { confirmClose = false }
             else if !review.isEmpty { review = []; trialQuestion = ""; trialResult = "" }
@@ -4266,7 +4333,7 @@ private struct PanelView: View {
     private var searchField: some View {
         HStack(spacing: Design.s) {
             Image(systemName: "magnifyingglass").foregroundStyle(muted)
-            TextField(model.tab == .favorites ? "搜索名称或网址" : page == .send ? "搜索会话、笔记或项目" : "搜索项目笔记", text: $query).textFieldStyle(.plain).focused($searching)
+            TextField(model.tab == .favorites ? "搜索名称、用途或环境" : page == .send ? "搜索会话、笔记或项目" : "搜索项目笔记", text: $query).textFieldStyle(.plain).focused($searching)
             if !query.isEmpty { icon("xmark.circle.fill","清空搜索") { query = ""; searching = true } }
         }.padding(.horizontal, Design.m).frame(height: 36)
          .background(Design.raised, in: Capsule(style:.continuous))
@@ -4310,77 +4377,157 @@ private struct PanelView: View {
         }
     }
 
-    private var linksView: some View {
-        scroll {
-            searchField
-            HStack {
-              if !reviewingLinks { Text(query.isEmpty ? "置顶优先 · 其余按使用频率" : "搜索结果").font(Design.caption).foregroundStyle(muted); Spacer() }
-              Button(reviewingLinks ? "← 返回常用链接" : scanningLinks ? "正在整理…" : "从会话查找链接") {
-                if reviewingLinks { reviewingLinks = false; return }
-                scanningLinks = true
-                Mem.run(["bookmark-suggest"]) { result in
-                    scanningLinks = false
-                    do {
-                        suggestions = try JSONDecoder().decode([Bookmark].self, from: result.get())
-                        reviewingLinks = !suggestions.isEmpty
-                        if reviewingLinks { query = "" }
-                        if suggestions.isEmpty { model.notice("没有新的候选链接") }
-                    } catch { model.notice("读取会话链接失败", success: false) }
-                }
-            }.disabled(scanningLinks).foregroundStyle(mint).font(Design.body)
-            }
-            let entries = model.sortedBookmarks((model.data?.bookmarks ?? []).filter(matchesLink))
-            if !reviewingLinks && entries.isEmpty { empty(model.loading ? "正在读取链接…" : query.isEmpty ? "还没有收藏，试试从会话查找链接" : "没有找到相关链接") }
-            else if !reviewingLinks {
-                card {
-                    ForEach(entries) { link in
-                        HStack {
-                            Button { model.openBookmark(link) } label: {
-                                HStack(spacing:Design.s) {
-                                    Image(systemName:"arrow.up.forward").foregroundStyle(mint)
-                                        .frame(width:24,height:24).background(mint.opacity(Design.hover),in:Circle())
-                                    VStack(alignment: .leading, spacing: Design.xs) {
-                                        Text(link.title).fontWeight(.medium).lineLimit(2)
-                                        if let host = URL(string: link.url)?.host {
-                                            Text(host).font(Design.caption).foregroundStyle(muted).lineLimit(1)
-                                        }
-                                    }
-                                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(InteractivePillButtonStyle()).help("在默认浏览器打开 · " + (URL(string: link.url)?.host ?? link.title))
-                            let pinned = model.pinnedLinks.contains(link.clickKey)
-                            icon(pinned ? "pin.fill" : "pin", pinned ? "取消置顶" : "置顶") { model.toggleBookmark(link) }
-                            icon("doc.on.doc", "复制链接") { model.copy(link.url) }
-                        }.rowPadding()
-                        if link.id != entries.last?.id { hairline.padding(.leading, Design.xl) }
-                    }
-                }
-            }
-            let pending = suggestions.filter(matchesLink)
-            if reviewingLinks && pending.isEmpty { empty("没有找到相关候选链接") }
-            if reviewingLinks && !pending.isEmpty {
-                section("会话中发现 · "+String(pending.count))
-                LazyVStack(alignment: .leading) {
-                    ForEach(pending) { link in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(link.title).lineLimit(1)
-                                Text(link.url).font(Design.caption).foregroundStyle(muted).lineLimit(1)
-                            }.help(link.url)
-                            Spacer()
-                            Button("收录") {
-                                model.update(["bookmark-add",link.title,link.url], message: "已加入常用链接") {
-                                    suggestions.removeAll { $0.id == link.id }
-                                    if suggestions.isEmpty { reviewingLinks = false }
-                                }
-                            }.disabled(model.busy)
-                        }.rowPadding()
-                    }
-                }
-            }
+    private func discoverLinks() {
+        if reviewingLinks { reviewingLinks = false; query = ""; return }
+        guard !scanningLinks else { return }
+        scanningLinks = true
+        Mem.run(["bookmark-suggest"]) { result in
+            scanningLinks = false
+            do {
+                suggestions = try JSONDecoder().decode([Bookmark].self, from: result.get())
+                reviewingLinks = !suggestions.isEmpty
+                if reviewingLinks { query = "" }
+                else { model.notice("没有新的候选链接") }
+            } catch { model.notice("读取会话链接失败", success: false) }
         }
     }
-    private func matchesLink(_ link: Bookmark) -> Bool {
-        query.isEmpty || (link.title + " " + link.url).localizedCaseInsensitiveContains(query)
+
+    @State private var linkTab=0
+    @State private var linkFolder:String?
+    @State private var topicLink:Bookmark?
+    @State private var topicName=""
+    @State private var shareLink:Bookmark?
+
+    private func linkRow(_ link:Bookmark)->some View {
+        let pinned=model.pinnedLinks.contains(link.clickKey)
+        let host=link.webURL?.host ?? "无效链接"
+        let group=LinkGroup.classify(link.title,host)
+        let env=LinkGroup.environment(link.title,host)
+        return HStack(spacing:Design.s) {
+            Button {model.openBookmark(link)} label:{
+                HStack(spacing:Design.m){
+                    Image(systemName:group.symbol).font(Design.symbol).foregroundStyle(mint)
+                        .frame(width:32,height:32).background(mint.opacity(Design.hover),in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                    VStack(alignment:.leading,spacing:Design.xs){
+                        HStack(spacing:Design.xs){
+                            Text(verbatim:link.title).font(Design.emphasis).lineLimit(1).truncationMode(.middle)
+                            if pinned { Image(systemName:"pin.fill").foregroundStyle(mint).font(Design.caption).accessibilityLabel("已置顶") }
+                        }
+                        Text(verbatim:(env.isEmpty ? "":env+" · ")+link.destination).font(Design.caption).foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
+                    }
+                }.frame(maxWidth:.infinity,minHeight:52,alignment:.leading).contentShape(Rectangle())
+            }.help(link.destination)
+            if reviewingLinks {
+                Button("收录"){
+                    model.update(["bookmark-add",link.title,link.url],message:"已加入常用链接") {
+                        suggestions.removeAll{$0.id==link.id}
+                        if suggestions.isEmpty {reviewingLinks=false;query=""}
+                    }
+                }.foregroundStyle(mint).disabled(model.busy)
+            } else {
+                if HUDTab.visible.contains(.collaboration) {
+                    icon("square.and.arrow.up","分享给同事"){
+                        guard let url=link.webURL,LinkGroup.canShare(url) else {model.notice("链接可能包含凭据，无法分享",success:false);return}
+                        shareLink=link
+                    }
+                }
+                Menu {
+                    Button("复制链接"){model.copy(link.url)}
+                    Button(pinned ? "取消置顶":"置顶"){model.toggleBookmark(link)}
+                    Button("设置专题…"){topicName=model.linkTopics[link.clickKey] ?? "";topicLink=link}
+                    if model.linkTopics[link.clickKey] != nil {Button("移出专题"){model.linkTopics[link.clickKey]=nil}}
+                } label:{Image(systemName:"ellipsis").font(Design.symbol).frame(width:28,height:28)}
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("更多链接操作")
+            }
+        }.padding(.horizontal,Design.s).disabled(link.webURL==nil)
+    }
+
+    private func linkFolderTile(_ name:String,_ symbol:String,_ links:[Bookmark])->some View {
+        Button{linkFolder=name}label:{
+            VStack(alignment:.leading,spacing:Design.s){
+                HStack {
+                    Image(systemName:symbol).font(Design.symbol).foregroundStyle(mint)
+                        .frame(width:32,height:32).background(mint.opacity(Design.hover),in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                    Spacer()
+                    Image(systemName:"chevron.right").font(Design.caption).foregroundStyle(muted)
+                }
+                HStack(spacing:Design.xs){
+                    Text(verbatim:name).font(Design.emphasis).lineLimit(1)
+                    Spacer(minLength:0)
+                    Text("\(links.count) 项").font(Design.caption).foregroundStyle(muted).fixedSize()
+                }
+                Text(verbatim:links.prefix(2).map(\.title).joined(separator:" · ")).font(Design.caption).foregroundStyle(muted).lineLimit(1)
+            }.padding(Design.m).frame(maxWidth:.infinity,alignment:.leading).islandCard().contentShape(Rectangle())
+        }.buttonStyle(InteractivePillButtonStyle())
+    }
+
+    private var linksView:some View {
+        let saved=model.sortedBookmarks(model.data?.bookmarks ?? [])
+        let term=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        let browse=term.isEmpty && !reviewingLinks
+        let folder=browse ? linkFolder:nil
+        let entries=(reviewingLinks ? suggestions:saved).filter { link in
+            let host=link.webURL?.host ?? ""
+            let group=LinkGroup.classify(link.title,host).rawValue
+            let topic=model.linkTopics[link.clickKey]
+            if let folder {return (linkTab==1 ? group:topic)==folder}
+            if term.isEmpty {return true}
+            let words=[link.title,link.url,group,topic ?? "",LinkGroup.environment(link.title,host)].joined(separator:" ")
+            return term.split(whereSeparator:\.isWhitespace).allSatisfy{words.localizedCaseInsensitiveContains(String($0))}
+        }
+        return VStack(spacing:Design.m){
+            searchField
+            if browse {
+                StripChoices(labels:["常用","分类","专题"],selection:Binding(get:{linkTab},set:{linkTab=$0;linkFolder=nil}))
+            }
+            HStack(spacing:Design.s){
+                if let folder {
+                    Button{linkFolder=nil}label:{Label(folder,systemImage:"chevron.left").font(Design.emphasis).lineLimit(1)}
+                } else {
+                    Text(reviewingLinks ? "待收录 · \(entries.count)" : !browse ? "搜索结果 · \(entries.count)" : ["常用链接 · \(entries.count)","全部分类","我的专题"][linkTab]).font(Design.emphasis)
+                }
+                Spacer(minLength:0)
+                Button(action:discoverLinks){
+                    Label(reviewingLinks ? "返回常用":scanningLinks ? "查找中…":"从会话收录",systemImage:reviewingLinks ? "chevron.left":"text.magnifyingglass")
+                        .font(Design.body).foregroundStyle(mint).frame(minHeight:28)
+                }.disabled(scanningLinks).fixedSize()
+            }
+            ScrollView {
+                if entries.isEmpty {
+                    Text(model.loading ? "正在读取链接…" : !term.isEmpty ? "没有匹配的链接" : folder != nil ? "专题已空，点击标题返回" : "从会话收录第一个链接").foregroundStyle(muted).padding(Design.xl)
+                } else if browse && folder==nil && linkTab != 0 {
+                    let buckets=Dictionary(grouping:entries){ link in
+                        linkTab==1 ? LinkGroup.classify(link.title,link.webURL?.host ?? "").rawValue:model.linkTopics[link.clickKey] ?? ""
+                    }
+                    let names=linkTab==1 ? LinkGroup.allCases.map(\.rawValue):buckets.keys.filter{!$0.isEmpty}.sorted()
+                    if names.isEmpty {
+                        VStack(spacing:Design.m){
+                            Image(systemName:"books.vertical").font(Design.numeric).foregroundStyle(mint)
+                            Text("把相关链接放在一起").font(Design.emphasis)
+                            Text("在常用链接的「…」中设置专题，同名专题自动归组。").font(Design.body).foregroundStyle(muted)
+                            Button("选择常用链接"){linkTab=0}.foregroundStyle(mint)
+                        }.padding(Design.l).frame(maxWidth:.infinity).islandCard()
+                    }
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:Design.m),count:2),spacing:Design.m){
+                        ForEach(names,id:\.self){name in
+                            if let items=buckets[name]{linkFolderTile(name,linkTab==1 ? LinkGroup(rawValue:name)?.symbol ?? "link":"books.vertical",items)}
+                        }
+                    }
+                } else {
+                    LazyVStack(spacing:0){ForEach(entries){link in linkRow(link)}}.islandCard()
+                }
+            }.id((folder ?? "")+String(linkTab)+String(reviewingLinks))
+        }.padding(.horizontal,Design.l).padding(.vertical,Design.m)
+        .alert("设置专题",isPresented:Binding(get:{topicLink != nil},set:{if !$0 {topicLink=nil}}),presenting:topicLink){link in
+            TextField("专题名称",text:$topicName)
+            Button("取消",role:.cancel){}
+            Button("保存"){model.linkTopics[link.clickKey]=String(topicName.trimmingCharacters(in:.whitespacesAndNewlines).prefix(40))}
+                .disabled(topicName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+        } message:{_ in Text("仅保存在本机，输入已有名称即可加入专题。")}
+        .alert("确认分享的完整网址",isPresented:Binding(get:{shareLink != nil},set:{if !$0 {shareLink=nil}}),presenting:shareLink){link in
+            Button("取消",role:.cancel){}
+            Button("选择收件人"){model.prepareLink(link)}
+        } message:{link in Text(verbatim:"将作为文本文件发送，请确认链接不包含私密信息。\n\n"+link.url)}
     }
 
     private var historyView: some View {
@@ -5176,7 +5323,10 @@ private struct IslandView: View {
         }
         .animation(reduced ? nil : Design.transition, value: model.finish?.start)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { BlackGlass().overlay(Design.film).allowsHitTesting(false) }
+        .background {
+            if model.expanded && model.tab != .usage {PanelGlass(finish:model.finishStyle).allowsHitTesting(false)}
+            else {BlackGlass().overlay(Design.film).allowsHitTesting(false)}
+        }
         .overlay(alignment: .top) { Design.light.frame(height: Design.hair).allowsHitTesting(false) }
         .preferredColorScheme(model.scheme).tint(mint)
     }
@@ -5252,7 +5402,7 @@ private final class HUDTrackingView: NSView {
 
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor(surface).cgColor
+            layer?.backgroundColor = NSColor.clear.cgColor
             border.strokeColor = NSColor(isHovered ? hudContrast.opacity(Design.hoverBorder) : rule).cgColor
         }
     }
@@ -6069,6 +6219,15 @@ private extension PanelView {
             let names = [c.allNotes==true ? "项目温池":nil,flags.contains("personal") ? "个人温池":nil,flags.contains("hot") ? "热池":nil,flags.contains("cold") ? "冷池":nil].compactMap{$0}
             let scope=names + (c.allNotes==true ? []:c.notes)
             if !c.expired {
+                DisclosureGroup("共享与查询权限") {
+                    VStack(alignment:.leading,spacing:Design.m){
+                if c.canAsk==true {
+                    Toggle("允许对方留存我的脱敏检索问题",isOn:Binding(get:{c.auditQuestion==true},set:{model.auditConsent(c,$0)})).toggleStyle(ShareSwitchStyle()).allowsHitTesting(!model.savingShare.contains(c.id))
+                    Button {model.backendLookup(c)} label: {
+                        Label(c.backendDefault == true ? "自动查这位同事的笔记 · 已开启" : "自动查这位同事的笔记 · 开启",systemImage:c.backendDefault == true ? "checkmark.circle.fill" : "circle")
+                    }.foregroundStyle(mint)
+                }
+                if c.canAsk==true {Text("在 AI 里说「看看"+c.label+"分享了什么」").foregroundStyle(muted).textSelection(.enabled)}
                 Toggle("向对方开放全部知识库",isOn:Binding(
                     get:{ c.sharesEverything },
                     set:{ model.setFullShare(c,enabled:$0) }
@@ -6098,6 +6257,9 @@ private extension PanelView {
                     Button("自定义范围"){model.editSharing(c)}.foregroundStyle(mint)
                         .disabled(model.savingShare.contains(c.id))
                 }
+
+                    }.padding(.vertical,Design.s)
+                }
             }
             DisclosureGroup("查询记录 · 最近 "+String(c.history?.count ?? 0)+" 条") {
                 VStack(alignment:.leading,spacing:Design.s) {
@@ -6121,50 +6283,99 @@ private extension PanelView {
             }
         }
     }
-    func colleagueRow(_ c:Colleague)->some View {
-        let ask=c.canAsk ?? (c.side=="guest")
-        let giving=c.allNotes==true || !c.notes.isEmpty || !(c.layers ?? []).isEmpty
-        let serving=model.serving.contains(c.id)
-        let state=c.expired ? "已过期" : giving ? (serving ? (ask ? "双向协作":"分享中"):(model.connectionIssue[c.id] == nil ? "连接中…" : "暂时离线")) : (ask ? "可发起提问":"已绑定")
-        return card {
-            VStack(alignment:.leading,spacing:Design.s){
-                HStack {
-                    PeerFace(name:c.label,avatar:c.avatar)
-                    VStack(alignment:.leading,spacing:Design.xs){
-                        Text(c.label).fontWeight(.semibold)
-                        if let alias=c.alias,alias != c.label {Text(alias).font(Design.caption).foregroundStyle(muted)}
-                    }
-                    Spacer()
-                    if model.savingShare.contains(c.id) {
-                        ProgressView().controlSize(.small)
-                        Text("保存中…").foregroundStyle(muted)
-                    } else {
-                        Text(state).foregroundStyle(muted)
-                    }
+    private func peerScope(_ c:Colleague)->String {
+        if c.expired {return "已过期"}
+        if c.sharesEverything {return "全部知识库 · 含后续新增"}
+        return c.allNotes==true || !c.notes.isEmpty || !(c.layers ?? []).isEmpty ? "部分知识库":"未开放"
+    }
+    private func contactHeader(_ c:Colleague,detail:Bool)->some View {
+        let issue=model.connectionIssue[c.id] != nil
+        let state=c.expired ? "已过期":issue ? "连接中断":model.serving.contains(c.id) && c.canSend==true ? "已连接":"已绑定"
+        return HStack(spacing:Design.m){
+            PeerFace(name:c.label,avatar:c.avatar)
+                .overlay(alignment:.bottomTrailing){
+                    Circle().fill(c.expired || issue ? amber:state=="已连接" ? mint:muted)
+                        .frame(width:Design.s,height:Design.s)
                 }
-                if giving && !c.expired, let reason = model.connectionIssue[c.id] {
+            VStack(alignment:.leading,spacing:Design.xs){
+                Text(verbatim:c.label).font(Design.title).lineLimit(1)
+                Text(state+" · "+(c.alias ?? String(c.id.suffix(6)))).font(Design.caption).foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength:0)
+            if model.savingShare.contains(c.id){ProgressView().controlSize(.small)}
+            else if detail {
+                Menu {
+                    Text(bindingExpiry(c))
+                    Button("重新连接"){model.retryPeer(c.id)}.disabled(c.expired)
+                    Button("解除绑定",role:.destructive){model.removeColleague(c)}
+                }label:{Image(systemName:"ellipsis.circle").font(Design.symbol).frame(width:28,height:28)}
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("连接操作")
+            } else {Image(systemName:"chevron.right").foregroundStyle(muted)}
+        }
+    }
+    private func contactActions(_ c:Colleague)->some View {
+        HStack(spacing:Design.s){
+            ForEach(0..<2,id:\.self){page in
+                Button{
+                    model.directPeerID=c.id
+                    model.peerPage=page
+                }label:{
+                    Label(page==0 ? "查知识":"传文件",systemImage:page==0 ? "magnifyingglass":"paperplane")
+                        .font(Design.emphasis).foregroundStyle(page==0 ? mint:textColor)
+                        .frame(maxWidth:.infinity,minHeight:36)
+                        .background(page==0 ? mint.opacity(Design.track):Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                }.disabled(page==0 ? c.canAsk != true:c.canSend != true || model.sendingFile)
+            }
+        }
+    }
+    private func colleagueRow(_ c:Colleague)->some View {
+        VStack(alignment:.leading,spacing:Design.m){
+            contactHeader(c,detail:true)
+            if !c.expired {
+                if let reason=model.connectionIssue[c.id] {
                     HStack {
-                        Text(reason + " · 自动重试中").font(Design.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                        Text(reason+" · 自动重试中").font(Design.caption).foregroundStyle(amber).fixedSize(horizontal:false,vertical:true)
                         Spacer()
-                        Button("立即重连") { model.retryPeer(c.id) }.foregroundStyle(mint)
+                        Button("立即重连"){model.retryPeer(c.id)}.foregroundStyle(mint).fixedSize()
                     }
                 }
-                Text("双方独立授权"+" · "+bindingExpiry(c)).foregroundStyle(muted)
-                if ask && !c.expired {
-                    Toggle("允许对方留存我的脱敏检索问题",isOn:Binding(get:{c.auditQuestion==true},set:{model.auditConsent(c,$0)})).toggleStyle(ShareSwitchStyle()).allowsHitTesting(!model.savingShare.contains(c.id))
-                    Button {model.backendLookup(c)} label: {
-                        Label(c.backendDefault == true ? "自动查这位同事的笔记 · 已开启" : "自动查这位同事的笔记 · 开启",systemImage:c.backendDefault == true ? "checkmark.circle.fill" : "circle")
-                    }.foregroundStyle(mint)
+                contactActions(c)
+                card {
+                    HStack(spacing:Design.s){
+                        VStack(alignment:.leading,spacing:Design.xs){
+                            Text("对方可查询的范围").font(Design.emphasis)
+                            Text(peerScope(c)).font(Design.caption).foregroundStyle(muted)
+                        }
+                        Spacer(minLength:0)
+                        Button("调整范围"){model.editSharing(c)}.foregroundStyle(mint).fixedSize()
+                    }.padding(Design.l)
+                    hairline
+                    HStack{
+                        Text("我可查询的范围").font(Design.emphasis)
+                        Spacer()
+                        Text(c.canAsk==true ? "对方已授权":"暂不可查").foregroundStyle(muted)
+                    }.padding(Design.l)
                 }
-                sharingDetails(c)
-                HStack {
-                    if ask && !c.expired {
-                        Text("在 AI 里说「看看"+c.label+"分享了什么」").foregroundStyle(mint).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                    }
-                    Spacer()
-                    Button("解除绑定"){model.removeColleague(c)}.foregroundStyle(amber)
+            }
+            card {sharingDetails(c).padding(Design.l)}
+        }.disabled(model.savingShare.contains(c.id))
+    }
+    @ViewBuilder private var contactDirectory:some View {
+        if let current=model.colleagues.first(where:{$0.id==selectedContact || model.colleagues.count==1}){
+            if model.colleagues.count>1 {
+                Button{selectedContact=nil}label:{Label("全部同事",systemImage:"chevron.left")}.foregroundStyle(mint)
+            }
+            colleagueRow(current).id(current.id)
+        } else {
+            ForEach(model.colleagues){c in
+                Button{selectedContact=c.id}label:{
+                    VStack(alignment:.leading,spacing:Design.s){
+                        contactHeader(c,detail:false)
+                        Text("对方可查 · "+peerScope(c)+"   我可查 · "+(!c.expired && c.canAsk==true ? "已授权":"暂不可查"))
+                            .font(Design.caption).foregroundStyle(muted).lineLimit(2)
+                    }.padding(Design.m).islandCard().contentShape(Rectangle())
                 }
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.m)
+            }
         }
     }
     func recipientTitle(_ row:Session) -> String {
@@ -6316,17 +6527,18 @@ private extension PanelView {
                 }
             } else {
                 scroll {
-                    let active=model.colleagues.filter{!$0.expired}
+                    let active=model.colleagues.filter{!$0.expired && (model.directPeerID==nil || $0.id==model.directPeerID)}
                     let available=active.filter{$0.canAsk==true}
                     let receivers=active.filter{$0.canSend==true}
                     if !model.pairing {
-                        Picker("协作",selection:$model.peerPage){
-                            Text("查知识").tag(0);Text("传文件").tag(1);Text("管理连接").tag(2)
-                        }.pickerStyle(.segmented).labelsHidden()
+                        StripChoices(labels:["查知识","传文件","同事"],selection:Binding(get:{model.peerPage},set:{model.directPeerID=nil;model.peerPage=$0}))
+                        if model.directPeerID != nil {
+                            Button{model.directPeerID=nil;model.peerPage=2}label:{Label(active.first?.label ?? "连接已失效，返回同事",systemImage:"chevron.left")}.foregroundStyle(mint)
+                        }
                     }
                     if !model.pairing && model.peerPage != 2 {
                         if model.peerPage == 0 && !available.isEmpty {
-                            card { RemoteLookup(peers:available,focus:$searching) }
+                            card { RemoteLookup(peers:available,focus:$searching).id(model.directPeerID) }
                         } else if model.peerPage == 1 {
                             card { FileDrop(model:model,peers:receivers) }
                         } else if active.isEmpty {
@@ -6356,13 +6568,22 @@ private extension PanelView {
                             }
                         }
                     } else {
-                    if !model.pairing {card {PeerIdentity(model:model)}}
-                    if !model.pairing || model.nearbyActive { nearbyCard }
-                    if !model.nearbyActive { directPairCard }
-                    section("长期协作","每位同事单独授权。分享方会记录查询时间、脱敏关键词和命中标题。")
-                    if !model.pairing {Button("共享全部项目笔记…"){startBinding(ids:[],persistent:true,all:true)}.foregroundStyle(mint)}
-
-                    ForEach(model.colleagues) { c in colleagueRow(c) }
+                    if !model.pairing {
+                        HStack{
+                            Text("我的同事 · \(model.colleagues.count)").font(Design.title)
+                            Spacer()
+                            if !model.colleagues.isEmpty {Button(addingPeer ? "收起":"添加同事"){addingPeer.toggle()}.foregroundStyle(mint)}
+                        }
+                    }
+                    if model.pairing || addingPeer || model.colleagues.isEmpty {
+                        Text("只连接可信同事。绑定后自动接收文件，知识库由双方各自授权。").foregroundStyle(muted).font(Design.caption)
+                        if !model.pairing || model.nearbyActive {nearbyCard}
+                        if !model.nearbyActive {directPairCard}
+                        if !model.pairing {Button("共享全部项目笔记…"){startBinding(ids:[],persistent:true,all:true)}.foregroundStyle(mint)}
+                    }
+                    if !model.pairing {contactDirectory}
+                    DisclosureGroup("我的头像与昵称"){card {PeerIdentity(model:model)}}
+                    DisclosureGroup("更多协作方式"){
                     card {
                         VStack(alignment:.leading,spacing:Design.s) {
                             Label("从剪贴板导入笔记",systemImage:"doc.on.clipboard").foregroundStyle(mint)
@@ -6377,6 +6598,7 @@ private extension PanelView {
                                     .buttonStyle(InteractivePillButtonStyle(prominent:true))
                             }
                         }.padding(Design.l)
+                    }
                     }
                     if model.peerError {
                         Button("暂时无法读取申请，点击重试") { model.refreshPeers() }

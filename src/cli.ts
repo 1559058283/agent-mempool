@@ -10,7 +10,19 @@ if(command==='skill-shelf'){
 } else if(command==='panel-activity'&&action==='--stdio') {
   const {createInterface}=await import('node:readline')
   const {usage}=await import('./usage.js')
+  let library:Promise<()=>Promise<string>>|undefined
+  const load=async()=>{
+    const {panelResolver}=await import('./panel-cache.js')
+    const {panelPreviews,panelData,panelJSON}=await import('./panel.js')
+    const resolve=panelResolver(),read=panelPreviews()
+    return async()=>panelJSON(await panelData(undefined,true,true,true,resolve,read))
+  }
   for await(const request of createInterface({input:process.stdin})) {
+    if(request==='library'){
+      try {console.log('library\t'+await (await (library??=load()))())}
+      catch {library=undefined;console.log('library\tnull')}
+      continue
+    }
     if(request!=='refresh') continue
     try {console.log(JSON.stringify(await usage()))} catch {console.log('null')}
   }
