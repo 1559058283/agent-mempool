@@ -1,0 +1,36 @@
+import fs from 'node:fs'
+import {local,locked,replace,redactLocal} from './store.js'
+import {discoverAgents} from './discover-agents.js'
+const flag=()=>local('workbench.enabled')
+export function enabled(){return fs.existsSync(flag())&&fs.readFileSync(flag(),'utf8')==='on'}
+export async function desk(action='status'){
+  if(action==='on'||action==='off')await locked(flag(),()=>replace(flag(),action))
+  if(!enabled())return {enabled:false,agents:[],sessions:[],messages:[]}
+  if(action!=='scan')return {enabled:true,agents:[],sessions:[],messages:[]}
+  const {timeline}=await import('./timeline.js')
+  const {items,truncated}=timeline('-',0,Date.now(),true)
+  const groups=new Map<number,typeof items>()
+  const children=new Set(items.flatMap(i=>i.branch?.map(x=>x.id)??[]))
+  for(const item of items){
+    if(children.has(item.id)||item.origin===undefined)continue
+    const key=item.origin
+    const group=groups.get(key)??[]
+    group.push(item)
+    groups.set(key,group)
+  }
+  const sessions=[...groups.values()].map(rows=>{
+    const {client,session,time}=rows[0]
+    const chat=rows.find(r=>r.kind==='chat')
+    return {client,session,time,summary:chat?.detail||rows[0].title,errors:rows.filter(r=>r.status==='error').length,
+      handoffs:rows.filter(r=>r.handoff).length,items:rows}
+  })
+  const agents=(await discoverAgents(sessions.map(s=>s.client))).map(({client,name,connected})=>({client,name,connected}))
+  const file=local('agent-messages.json')
+  const box=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{sessions:[],messages:[]}
+  const name=(id:string)=>redactLocal(box.sessions.find((s:any)=>s.address===id)?.label??'未登记会话')
+  const messages=box.messages.filter((m:any)=>Date.now()-m.time<604800000).slice(-40).reverse().map((m:any)=>({
+    from:name(m.from),to:name(m.to),time:m.time,text:redactLocal(m.text).slice(0,220),
+    state:box.messages.some((r:any)=>r.reply_to===m.id)?'已回复':m.received?'已接收':'待接收'
+  }))
+  return {enabled:true,agents,sessions,messages,truncated}
+}

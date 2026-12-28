@@ -106,6 +106,7 @@ export async function serve(mode?:string,loopback=false) {
   if(mode==='--meter') plugins=[(await import('./external-meter.js')).meter(process.argv[4])]
   if(!plugins) throw Error('未知 MCP 模式')
   if(!mode&&process.env.MEMPOOL_COLLAB!=='0') plugins=[...plugins,(await import('./colleagues.js')).peerTools(loopback)]
+  if(!mode && process.env.MEMPOOL_COLLAB!=='0' && (await import('./workbench.js')).enabled()) plugins=[...plugins,(await import('./agent-messages.js')).messages]
   const {tools:available,handlers}=registry(plugins)
   const versions=['2025-11-25','2025-06-18','2025-03-26','2024-11-05']
   const write=(id:unknown,payload:object)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,...payload})+'\n')
@@ -135,7 +136,7 @@ export async function serve(mode?:string,loopback=false) {
         const spec=available.find(t=>t.name===params?.name)
         if(!spec) throw Error('未知工具')
         validate(spec.inputSchema,params.arguments)
-        const run=()=>handlers.get(spec.name)!(spec.name,params.arguments)
+        const run=()=>handlers.get(spec.name)!(spec.name,params.arguments,params._meta)
         const result=spec.name==='memory_search'?await trackSearch(params.arguments,client||callingAgent(),run):await run()
         write(id,{result:{content:[{type:'text',text:typeof result==='string'?result:JSON.stringify(result)}]}})
       } catch(e) {

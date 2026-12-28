@@ -782,6 +782,141 @@ private struct DisplayOptions: View {
     }
 }
 
+private struct DeskReport:Decodable {
+    struct Agent:Decodable {let client,name:String;let connected:Bool}
+    struct Action:Decodable,Identifiable {
+        let id,title,detail,kind:String
+        let status,handoff:String?
+        let time:Double
+        let branch:[Action]?
+    }
+    struct Session:Decodable {
+        let client,session,summary:String
+        let time:Double
+        let errors,handoffs:Int
+        let items:[Action]
+    }
+    struct Message:Decodable {let from,to,text,state:String;let time:Double}
+    let enabled:Bool
+    let agents:[Agent]
+    let sessions:[Session]
+    let messages:[Message]
+}
+
+private struct DeskView:View {
+    var settings=false
+    @State private var report:DeskReport?
+    @State private var busy=false
+    @State private var failed=false
+    @State private var session:DeskReport.Session?
+    @State private var detail=false
+    @State private var limit=20
+    private func read(_ action:String){
+        guard !busy else {return}
+        busy=true;failed=false
+        Mem.load(["desk",action],as:DeskReport.self){ result in
+            busy=false
+            guard case .success(let value)=result else {failed=true;return}
+            report=value
+            if !value.enabled {session=nil}
+            if action=="on" && !settings {read("scan")}
+        }
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:Design.m){
+            HStack {
+                Label("本机工作台",systemImage:"rectangle.3.group").font(Design.title)
+                Spacer()
+                if busy {ProgressView().controlSize(.small)}
+                if let report {
+                    Toggle("启用工作台",isOn:Binding(get:{report.enabled},set:{read($0 ? "on":"off")}))
+                        .toggleStyle(.switch).labelsHidden().tint(mint).disabled(busy)
+                }
+            }
+            if failed {Button("未能读取，重试"){read(settings ? "status":"scan")}.foregroundStyle(amber)}
+            if settings || report?.enabled != true {
+                Text("在这台电脑上查看近期会话、执行记录和 AI 交接。不会自动发消息或向同事共享。")
+                    .font(Design.body).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                if settings {Text("开启后，从顶部工作台进入。已连接 MCP 的 AI 需重启会话加载协作工具。").font(Design.caption).foregroundStyle(muted)}
+            } else if let session {
+                Button {self.session=nil} label:{Label(session.session,systemImage:"chevron.left").lineLimit(1)}.foregroundStyle(mint)
+                Toggle("展开命令与文件明细",isOn:$detail).toggleStyle(.checkbox)
+                let rows=session.items.filter{detail || $0.kind=="chat" || $0.handoff != nil || $0.status=="error" || $0.status=="running"}
+                if rows.isEmpty {Text("本段只有执行明细，可在上方展开。").foregroundStyle(muted)}
+                ForEach(rows.prefix(limit)){ item in
+                    event(item)
+                    if let branch=item.branch {
+                        ForEach(branch){child in event(child).padding(.leading,Design.xl)}
+                    }
+                }
+                if rows.count>limit {Button("查看更多"){limit+=20}.foregroundStyle(mint)}
+            } else if let report {
+                overview(report)
+            }
+        }.font(Design.body).frame(maxWidth:.infinity,alignment:.leading)
+        .onAppear{read(settings ? "status":"scan")}
+    }
+    private func event(_ item:DeskReport.Action)->some View {
+        HStack(alignment:.top,spacing:Design.s){
+            VStack(spacing:Design.xs){
+                Image(systemName:item.handoff != nil ? "arrow.triangle.branch":item.kind=="chat" ? "text.bubble":item.kind=="file" ? "doc":"terminal").frame(width:20)
+                Rectangle().fill(rule).frame(width:1)
+            }.foregroundStyle(item.status=="error" ? amber:mint)
+            VStack(alignment:.leading,spacing:Design.xs){
+                HStack {
+                    Text(verbatim:item.title).font(Design.emphasis)
+                    if item.status=="error"{Text("失败").foregroundStyle(amber)}
+                    Spacer()
+                    Text(Date(timeIntervalSince1970:item.time/1000),style:.time).font(Design.caption)
+                }
+                Text(verbatim:item.detail).foregroundStyle(muted).textSelection(.enabled)
+            }
+        }.fixedSize(horizontal:false,vertical:true)
+    }
+    @ViewBuilder private func overview(_ data:DeskReport)->some View {
+        DisclosureGroup("本机 AI · \(data.agents.count)") {
+            ForEach(data.agents,id:\.client){ a in
+                HStack {ProviderMark(id:a.client,size:Design.icon);Text(a.name);Spacer();Text(a.connected ? "已配置 MCP":"已识别").foregroundStyle(muted)}
+            }
+        }
+        DisclosureGroup("会话交接 · \(data.messages.count)") {
+            Text("在两个支持本机 MCP 的会话中分别说「用 agent_sessions 登记我」，再指定对方发送。接收方用 agent_inbox 查看。").foregroundStyle(muted)
+            ForEach(data.messages.indices,id:\.self){ i in
+                let m=data.messages[i]
+                VStack(alignment:.leading,spacing:Design.xs){
+                    Text(m.from+" → "+m.to+" · "+m.state).font(Design.emphasis)
+                    Text(verbatim:m.text).lineLimit(3)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }
+        HStack {
+            Text("最近 7 天 · 近期会话").font(Design.emphasis)
+            Spacer()
+            Button("重新扫描"){read("scan")}.foregroundStyle(mint).disabled(busy)
+        }
+        if data.sessions.isEmpty {Text("没有可读取的 Codex、Claude Code 或 Antigravity 近期记录。").foregroundStyle(muted)}
+        ForEach(data.sessions.indices,id:\.self){i in
+            let row=data.sessions[i]
+            Button {session=row;detail=false;limit=20} label:{
+                HStack(alignment:.top,spacing:Design.m){
+                    ProviderMark(id:row.client,size:Design.appBadge,colorLogo:true)
+                    VStack(alignment:.leading,spacing:Design.s){
+                        Text(verbatim:row.session).font(Design.emphasis).lineLimit(1)
+                        Text(verbatim:row.summary).lineLimit(2).foregroundStyle(muted)
+                        HStack {
+                            Text(row.client.capitalized)
+                            if row.handoffs>0 {Text("交接 \(row.handoffs)").foregroundStyle(mint)}
+                            if row.errors>0 {Text("失败 \(row.errors)").foregroundStyle(amber)}
+                            Spacer()
+                            Text(Date(timeIntervalSince1970:row.time/1000),style:.relative)
+                        }.font(Design.caption).foregroundStyle(muted)
+                    }
+                }.multilineTextAlignment(.leading).padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+            }.buttonStyle(.plain)
+        }
+    }
+}
+
 private struct MempoolSettings: View {
     @ObservedObject var model: PanelModel
     @ObservedObject var clock: DreamClock
@@ -941,6 +1076,7 @@ private struct MempoolSettings: View {
             VStack(alignment:.leading,spacing:Design.m) {
                 group {PersonalLibrary(model:model)}
                 hint("本地记忆开箱可用。共享和团队工具都可以跳过，稍后在这里调整。")
+                DeskView(settings:true)
                 skillPicker
                 group {
                     step("tray.and.arrow.down","先试一条会话","在记忆页预览后再导入。搜索无需额外安装，自动整理可稍后设置。")
@@ -962,6 +1098,7 @@ private struct MempoolSettings: View {
     var pluginGuide: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:Design.m) {
+                DeskView(settings:true)
                 skillPicker
                 step("internaldrive","内置 · 无需另装","会话导入、项目笔记和 BM25 本地搜索可直接使用，无需模型密钥或搜索服务。")
                 let env = ProcessInfo.processInfo.environment
@@ -1162,12 +1299,13 @@ private enum Mem {
 private let expandedHUDSize = NSSize(width: 460, height: 580)
 private enum HUDTab: String, CaseIterable {
     static var visible: [HUDTab] { allCases.filter { $0 != .collaboration || ProcessInfo.processInfo.environment["MEMPOOL_COLLAB"] != "0" } }
-    case usage = "用量", favorites = "链接", memory = "记忆", collaboration = "同事"
+    case usage = "用量", favorites = "链接", memory = "记忆", collaboration = "同事", desk = "工作台"
     var symbol: String {
         switch self {
         case .favorites: return "bookmark"
         case .memory: return "brain.head.profile"
         case .collaboration: return "person.2"
+        case .desk: return "rectangle.3.group"
         case .usage: return "gauge.with.dots.needle.33percent"
         }
     }
@@ -1405,6 +1543,7 @@ private struct FileDrop:View {
 }
 
 private struct RemoteLookup: View {
+    var didQuery:()->Void
     let peers: [Colleague]
     let focus: FocusState<Bool>.Binding
     @State private var engine = "basic"
@@ -1488,6 +1627,7 @@ private struct RemoteLookup: View {
         focus.wrappedValue = false
         Mem.run(["colleague","ask",id,"--engine",engine],input:query) { response in
             pending = false
+            didQuery()
             guard selected == id else { return }
             switch response {
             case .success(let data): result = String(decoding:data,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
@@ -1586,6 +1726,7 @@ private struct Colleague:Decodable,Identifiable {
     var enabledEngines:[String] { engines ?? localEngines }
     let canSend:Bool?
     let history:[PeerQuery]?
+    let outgoing:[PeerQuery]?
     let id,label,side:String
     let until:Double
     var notes:[String]
@@ -3326,6 +3467,7 @@ private struct PanelView: View {
                         DispatchQueue.main.async { model.settingsDestination = nil }
                     }
                     case .collaboration: collaborationView
+                    case .desk: scroll { DeskView().id(deskRevision) }
                     case .usage: usageView.onAppear { model.checkMuse() }
                     case .favorites: linksView
                     }
@@ -3380,6 +3522,7 @@ private struct PanelView: View {
         }
     }
 
+    @State private var deskRevision=0
     private var navigationBar: some View {
         HStack(spacing: Design.xs) {
             ForEach(HUDTab.visible, id: \.self) { tab in
@@ -3392,7 +3535,7 @@ private struct PanelView: View {
                     HStack(spacing:Design.xs){
                         Image(systemName:tab.symbol).font(Design.symbol)
                         Text(tab.rawValue).font(selected ? Design.emphasis:Design.body)
-                    }.frame(width:66,height:32).contentShape(Rectangle())
+                    }.frame(width:tab == .desk ? 68:56,height:32).contentShape(Rectangle())
                     .foregroundStyle(selected ? mint : hoverTab == tab ? textColor:muted)
                     .background(selected ? mint.opacity(Design.track):Color.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
                     .overlay(alignment:.bottom){if selected {Capsule().fill(mint).frame(width:Design.icon,height:2)}}
@@ -3410,7 +3553,7 @@ private struct PanelView: View {
                 if model.tab == .usage {
                     model.refreshMeter(force:true)
                     model.checkMuse(force: true)
-                } else {
+                } else if model.tab == .desk {deskRevision+=1} else {
                     model.refresh()
                 }
             }
@@ -4789,7 +4932,7 @@ private struct HUDMorph {
         let rate = 120.0
         func progress(_ time: Double, growing: Bool, horizontal: Bool) -> CGFloat {
             // Damped response from rest. Closing is critically damped.
-            let period = growing ? (horizontal ? 0.36 : 0.34) : (horizontal ? 0.23 : 0.22)
+            let period = growing ? (horizontal ? 0.36 : 0.34) : (horizontal ? 0.34 : 0.32)
             let t = time * 2 * Double.pi / period
             if !growing { return 1 - (1 + t) * exp(-t) }
             let damping = horizontal ? 0.83 : 0.85
@@ -5430,7 +5573,7 @@ private final class HUDTrackingView: NSView {
 
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.clear.cgColor
+            layer?.backgroundColor = destination == nil ? NSColor.clear.cgColor : NSColor(islandBase).cgColor
             border.strokeColor = NSColor(isHovered ? hudContrast.opacity(Design.hoverBorder) : rule).cgColor
         }
     }
@@ -5481,13 +5624,16 @@ private final class HUDTrackingView: NSView {
         destination = target
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        // Keep the shell opaque while SwiftUI switches to its compact layout.
+        updateColors()
         outline.removeAnimation(forKey: "shape")
         border.removeAnimation(forKey: "shape")
         contentMask.removeAnimation(forKey: "arrival")
         place(panel, in: motion?.envelope ?? target, target: target, edge: edge)
         guard let motion else {
-            CATransaction.commit()
             destination = nil
+            updateColors()
+            CATransaction.commit()
             completion()
             return
         }
@@ -5514,6 +5660,9 @@ private final class HUDTrackingView: NSView {
             self.place(panel, in: target, target: target, edge: edge)
             CATransaction.commit()
             self.destination = nil
+            CATransaction.begin();CATransaction.setDisableActions(true)
+            self.updateColors()
+            CATransaction.commit()
             completion()
         }
         outline.add(shape, forKey: "shape")
@@ -5731,7 +5880,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     switch self.model.tab {
                     case .collaboration: self.model.refreshPeers()
                     case .favorites, .memory: self.model.refresh()
-                    case .usage: break
+                    case .usage, .desk: break
                     }
                 }
             }
@@ -5870,7 +6019,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         var frame = placement.frame(in:bounds,barSize:capsuleSize,panel:targetSize)
         frame.origin = CGPoint(x:frame.minX.rounded(),y:frame.minY.rounded())
         let animateShape = animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            && from != frame && bounds.contains(from) && from.intersects(frame)
+            && from != frame && bounds.insetBy(dx:-1,dy:-1).contains(from) && from.intersects(frame)
         let motion = animateShape ? HUDMorph(from: from, to: frame, within: bounds) : nil
         if model.expanded != expanded { model.expanded = expanded }
         if !expanded { model.resumeHover(); model.pinned = false; panel.makeFirstResponder(nil); panel.resignKey() }
@@ -6290,7 +6439,19 @@ private extension PanelView {
                     }.padding(.vertical,Design.s)
                 }
             }
-            DisclosureGroup("查询记录 · 最近 "+String(c.history?.count ?? 0)+" 条") {
+            DisclosureGroup("我查对方 · "+String(c.outgoing?.count ?? 0)+" 条") {
+                VStack(alignment:.leading,spacing:Design.s) {
+                    Button("刷新记录"){model.refreshColleagues()}.foregroundStyle(mint)
+                    ForEach(c.outgoing ?? []) { item in
+                        VStack(alignment:.leading,spacing:Design.xs) {
+                            Text(item.query+" · "+(item.outcome ?? "")).font(Design.emphasis)
+                            Text(Date(timeIntervalSince1970:item.at/1000).formatted(date:.abbreviated,time:.shortened)+" · "+(item.engine ?? "")+" · "+String(item.ms ?? 0)+" ms").foregroundStyle(muted)
+                        }
+                    }
+                    Text("仅记录时间、方式与回执，不保存对方笔记。").foregroundStyle(muted)
+                }.font(Design.caption).frame(maxWidth:.infinity,alignment:.leading)
+            }
+            DisclosureGroup("对方查我 · 最近 "+String(c.history?.count ?? 0)+" 条") {
                 VStack(alignment:.leading,spacing:Design.s) {
                     if let stats=c.metrics,stats.queries>0 {Text(stats.caption).font(Design.emphasis)}
                     Button("刷新记录"){model.refreshColleagues()}.foregroundStyle(mint)
@@ -6564,7 +6725,7 @@ private extension PanelView {
                     }
                     if !model.pairing && (model.peerPage == 1 || model.directPeerID != nil) {
                         if model.peerPage == 0 && !available.isEmpty {
-                            card { RemoteLookup(peers:available,focus:$searching).id(model.directPeerID) }
+                            card { RemoteLookup(didQuery:{model.refreshColleagues()},peers:available,focus:$searching).id(model.directPeerID) }
                         } else if model.peerPage == 1 {
                             card { FileDrop(model:model,peers:receivers) }
                         } else if active.isEmpty {

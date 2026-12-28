@@ -22,7 +22,11 @@ function listen({id}){
   child.on('exit',()=>{listeners.delete(id)})
 }
 async function handle({op,id,text,engine}) {
-  if(['links','suggest','add','notes','detail','save','scan','archive'].includes(op)){
+  if(op==='desk'){
+    const {desk}=await import('../dist/workbench.js')
+    if(text==='on')await desk('on')
+    emit(op,await desk(text==='off'?'off':'scan'))
+  } else if(['links','suggest','add','notes','detail','save','scan','archive'].includes(op)){
     const {library}=await import('./library.mjs')
     emit(op,await library(op,id,text))
   } else if(op==='update'){
@@ -42,7 +46,8 @@ async function handle({op,id,text,engine}) {
   else if(op==='list'){
     const rows=JSON.parse(await colleague('list','')).filter(r=>!r.expired)
     rows.forEach(listen)
-    emit(op,rows.map(({id,label,canAsk,canSend})=>({id,label,canAsk,canSend})))
+    emit(op,rows.map(({id,label,canAsk,canSend,outgoing,history})=>({id,label,canAsk,canSend,outgoing,
+      history:history?.map(({at,query,engine,outcome})=>({at,query,engine,outcome}))})))
   }
   else if(op==='send')emit(op,await sendFile(id,text))
   else if(op==='engines'){

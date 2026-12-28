@@ -40,3 +40,31 @@ test('Windows reports automatic receipt without exposing file paths or asking fo
  assert.deepEqual(events.filter(e=>e.kind==='received'),[{kind:'received',data:true}])
  assert.doesNotMatch(result,/private-fixture|offer|cancelled/)
 })
+test('Windows categories use only HTTP(S) without embedded credentials',async()=>{
+ const {linkRows}=await import('../windows/library.mjs')
+ const rows=linkRows(['https://grafana.example.org','https://docs.example.org','file:///tmp/x','https://u:p@example.org','bad'].map(url=>({url,title:'demo'})))
+ assert.deepEqual(rows.map(r=>r.group),['日志与监控','需求与文档'])
+ assert.equal(rows[0].key.length,64)
+})
+test('Windows workbench is opt-in, keeps command arguments private and clears view when switched off',t=>{
+ const tmp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'desk-test-')))
+ t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+ const env={...process.env,HOME:tmp,USERPROFILE:tmp,MEMPOOL_HOME:tmp,MEMPOOL_DISCOVERY_HOME:tmp,CODEX_HOME:path.join(tmp,'.codex')}
+ const dir=path.join(env.CODEX_HOME,'sessions')
+ fs.mkdirSync(dir,{recursive:true})
+ const timestamp=new Date().toISOString()
+ const payload=[{type:'message',role:'user',content:[{type:'input_text',text:'Describe the build'}]},{type:'function_call',name:'exec_command',call_id:'t',arguments:JSON.stringify({cmd:'npm test --private-canary'})}]
+ fs.writeFileSync(path.join(dir,'desk.jsonl'),JSON.stringify({type:'session_meta',timestamp,payload:{cwd:tmp}})+'\n'+payload.map(payload=>JSON.stringify({type:'response_item',timestamp,payload})).join('\n')+'\n')
+ const call=msg=>JSON.parse(execFileSync(process.execPath,['windows/bridge.mjs'],{input:JSON.stringify(msg)+'\n',env,encoding:'utf8',timeout:15000})).data
+ assert.equal(call({op:'desk'}).enabled,false)
+ const active=call({op:'desk',text:'on'})
+ assert.equal(active.enabled,true)
+ assert.equal(active.sessions.length,1)
+ assert.equal(active.sessions[0].client,'codex')
+ assert.doesNotMatch(JSON.stringify(active),/private-canary|watchFiles/)
+ assert.deepEqual(call({op:'desk',text:'off'}).sessions,[])
+ assert.equal(call({op:'save',text:'My note'}),true)
+ const [note]=call({op:'notes'})
+ assert.equal(call({op:'detail',id:note.id}).body,'My note')
+ assert.equal(call({op:'save',text:'My note'}),'save')
+})

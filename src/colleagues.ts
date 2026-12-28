@@ -106,7 +106,7 @@ function roster(compact=false){
       const person=identity(id)
       return [{id,label:person.name||label,alias:label,until,canAsk:mayAsk(id),expired:until!==0 && until<=Date.now(),
         ...(compact?{}:{avatar:person.avatar,side,layers,peerZev,engines,canSend:mayAsk(id,true),allNotes:allNotes===true,backendDefault:id===defaultPeer(),
-        ...reviewedHistory(id),auditQuestion:auditQuestion===true,notes:cards.map(c=>valid(c)?c.title:'已失效，需重新授权')})}]
+        ...reviewedHistory(id),outgoing:outgoing(id),auditQuestion:auditQuestion===true,notes:cards.map(c=>valid(c)?c.title:'已失效，需重新授权')})}]
     }catch{return []}
   })
 }
@@ -319,7 +319,37 @@ export async function servePeer(id:string,loopback=false,files=false){
   })
 }
 type Search={auditQuestion?:boolean,op:'search',engine:string,question:string}
+// Outbound receipts stay local. Never cache answers, note titles or pairing details.
+function outgoing(id:string):Audit[] {
+  try {
+    const f=local('peer-outgoing',id+'.json')
+    const rows=fs.lstatSync(f,{throwIfNoEntry:false})?.isFile()?JSON.parse(fs.readFileSync(f,'utf8')):[]
+    return Array.isArray(rows)?rows.slice(0,100):[]
+  }catch{return []}
+}
 async function queryPeer(id:string,input:string|null|{returnPort:number,filesOnly?:boolean,pull?:boolean}|Search|{op:'engines'}|Offer,loopback=false,data?:Buffer,listen?:(s:tls.TLSSocket)=>Promise<void>){
+  if(input!==null && typeof input!=='string' && !('op' in input && input.op==='search'))
+    return exchange(id,input,loopback,data,listen)
+  const binding=get(id), start=Date.now()
+  const engine=input===null?'catalog':typeof input==='string'?'basic':input.engine
+  const query=input===null?'浏览目录':'查询共享笔记'
+  let outcome='未完成'
+  try{
+    const result=await exchange(id,input,loopback)
+    outcome=input===null?'目录已返回':result.endsWith('请稍后重试')||result.endsWith('请稍后再试')?'请稍后重试':'已收到回复'
+    return result
+  }finally{
+    try{
+      const f=local('peer-outgoing',id+'.json')
+      await locked(f,()=>{
+        if(get(id).secret!==binding.secret)return
+        const receipt={id:randomUUID(),at:start,query,engine,ms:Date.now()-start,outcome,hits:[]}
+        replace(f,JSON.stringify([receipt,...outgoing(id).slice(0,99)]))
+      })
+    }catch{ /* A revoked binding or failed audit must not change delivery. */ }
+  }
+}
+async function exchange(id:string,input:string|null|{returnPort:number,filesOnly?:boolean,pull?:boolean}|Search|{op:'engines'}|Offer,loopback=false,data?:Buffer,listen?:(s:tls.TLSSocket)=>Promise<void>){
   const q=input===null?{op:'catalog'}:typeof input==='object'?input:question(input),row=endpoint(id,!!data)
   if(!(privateIP(row.host)||loopback&&row.host==='127.0.0.1'))throw denied()
   const relay=data&&row.side==='host'?JSON.parse(fs.readFileSync(backFile(id),'utf8')).relay:undefined
@@ -495,6 +525,7 @@ export async function colleague(action:string,value:string,ids:string[]=[],engin
         fs.rmSync(backFile(value),{force:true})
         fs.rmSync(local('peer-profiles',value+'.json'),{force:true})
         fs.rmSync(local('peer-audit',value+'.json'),{force:true})
+        fs.rmSync(local('peer-outgoing',value+'.json'),{force:true})
         fs.rmSync(local('peer-eval',value),{recursive:true,force:true})
         return 'REMOVED'
       }

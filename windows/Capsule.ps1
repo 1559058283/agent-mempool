@@ -30,6 +30,19 @@ $w.Left=$area.Right-$w.Width-20
 $w.Top=$area.Top+20
 $Panel.Height=[Math]::Min(508.0,$area.Height-110)
 function Set-Open($open){
+ if(!$Check -and [Windows.SystemParameters]::ClientAreaAnimation){
+  $Panel.BeginAnimation([Windows.UIElement]::OpacityProperty,$null)
+  $Panel.BeginAnimation([Windows.FrameworkElement]::HeightProperty,$null)
+  if(!$open -and $Panel.Visibility -eq 'Visible'){
+   $fade=[Windows.Media.Animation.DoubleAnimation]::new(1,0,[TimeSpan]::FromMilliseconds(150))
+   $shrink=[Windows.Media.Animation.DoubleAnimation]::new($Panel.Height,0,[TimeSpan]::FromMilliseconds(240))
+   $shrink.EasingFunction=[Windows.Media.Animation.CubicEase]::new()
+   $shrink.Add_Completed({$Panel.Visibility='Collapsed';Set-Open $false})
+   $Panel.BeginAnimation([Windows.UIElement]::OpacityProperty,$fade)
+   $Panel.BeginAnimation([Windows.FrameworkElement]::HeightProperty,$shrink)
+   return
+  }
+ }
  $right=$w.Left+$w.Width
  $Panel.Visibility=if($open){'Visible'}else{'Collapsed'}
  $Fold.Content=if($open){'⌃'}else{'⌄'}
@@ -321,6 +334,7 @@ function Show-People {
    if(Test-Path -LiteralPath $dir){Invoke-Item -LiteralPath $dir}else{fileNotice '还没有收到文件'}
   }
  }else{
+  Add-Action $Body '查询记录 · 双向' {$script:sub='记录';Show-Receipts;send 'list'}
   Add-Action $Body '＋  用连接码添加同事' {
    $Body.Children.Clear()
    Add-Action $Body '‹  返回同事' {Show-Page '同事'}
@@ -387,19 +401,102 @@ function Show-Query($peer){
  [void]$Body.Children.Add($answer)
  send 'engines' '' $peerID
 }
+function Show-Desk {
+ $Body.Children.Clear()
+ $d=$cache.desk
+ if(!$d){Add-Label $Body '正在读取工作台…';return}
+ $row=Add-Row $Body
+ Add-Label $row '本机工作台' 'Ink' 15
+ $toggle=[Windows.Controls.CheckBox]::new()
+ $toggle.Content='启用';$toggle.IsChecked=$d.enabled
+ $toggle.Add_Click({$this.IsEnabled=$false;send 'desk' $(if($this.IsChecked){'on'}else{'off'})})
+ [void]$row.Children.Add($toggle)
+ if(!$d.enabled){
+  Add-Label $Body '在本机查看最近会话、执行记录和 AI 交接。不会自动发送消息或共享笔记。' 'Muted'
+  return
+ }
+ $row=Add-Row $Body 3
+ foreach($key in '时间线','会话交接','本机 AI'){Add-Action $row $key {$script:sub=$this.Tag;Show-Desk} $key ($key -eq $sub)}
+ switch($sub){
+  '本机 AI' {
+   Add-Action $Body '重新扫描' {send 'desk' 'scan'} $null $true
+   foreach($a in $d.agents){
+    $box=Add-Card $Body
+    Add-Label $box $a.name 'Ink' 15
+    Add-Label $box $(if($a.connected){'已配置 MCP'}else{'已识别'}) 'Mint'
+   }
+   if(!$d.agents.Count){Add-Label $Body '未识别到已支持的 AI。'}
+  }
+  '会话交接' {
+   Add-Label $Body '重启已配置 MCP 的会话，分别用 agent_sessions 登记，再指定对方发送。接收方用 agent_inbox 查看。' 'Muted'
+   foreach($m in $d.messages){
+    $box=Add-Card $Body
+    Add-Label $box "$($m.from) → $($m.to)  ·  $($m.state)" 'Mint'
+    Add-Label $box $m.text
+   }
+  }
+  default {
+   Add-Label $Body '最近 7 天 · 点击会话查看执行记录' 'Muted' 12
+   if(!$d.sessions.Count){Add-Label $Body '没有可读取的 Codex、Claude Code 或 Antigravity 近期记录。'}
+   foreach($s in $d.sessions){
+    $summary=$s.summary
+    if($summary.Length -gt 72){$summary=$summary.Substring(0,72)+'…'}
+    $note=if($s.errors){" · $($s.errors) 次失败"}else{''}
+    if($s.handoffs){$note+=" · $($s.handoffs) 次交接"}
+    Add-Action $Body "$($s.client)  ·  $($s.session)$note" {Show-Trace $this.Tag $false} $s $false $summary
+   }
+  }
+ }
+}
+function Show-Trace($session,$verbose,$limit=20){
+ $Body.Children.Clear();$Scroller.ScrollToTop()
+ Add-Action $Body '‹  会话列表' {Show-Desk}
+ Add-Label $Body $session.session 'Ink' 15
+ Add-Action $Body $(if($verbose){'收起执行明细'}else{'展开命令与文件明细'}) {
+  Show-Trace $this.Tag.record (!$this.Tag.details)
+ } @{record=$session;details=$verbose} $true
+ $rows=@($session.items|Where-Object{$verbose -or $_.kind -eq 'chat' -or $_.handoff -or $_.status -in 'error','running'})
+ foreach($item in ($rows|Select-Object -First $limit)){
+  $box=Add-Card $Body
+  $stamp=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$item.time).LocalDateTime.ToString('HH:mm')
+  $state=switch($item.status){error{' · 失败'} running{' · 进行中'} ok{' · 成功'} default{''}}
+  Add-Label $box "$stamp   $($item.title)$state" 'Mint'
+  Add-Label $box $item.detail
+  foreach($child in $item.branch){Add-Label $box "↳ $($child.client) · $($child.title)   $($child.detail)" 'Muted'}
+ }
+ if(!$rows.Count){Add-Label $Body '本段只有执行明细，可在上方展开。'}
+ if($rows.Count -gt $limit){Add-Action $Body '查看更多' {Show-Trace $this.Tag.record $this.Tag.details $this.Tag.limit} @{record=$session;details=$verbose;limit=($limit+20)}}
+}
+function Show-Receipts {
+ $Body.Children.Clear();Add-Action $Body '‹  返回同事' {Show-Page '同事'}
+ foreach($peer in $cache.list){
+  Add-Label $Body $peer.label 'Ink' 15
+  foreach($direction in 'outgoing','history'){
+   $label=if($direction -eq 'outgoing'){'我查对方'}else{'对方查我'}
+   Add-Label $Body "$label · $($peer.$direction.Count) 条" 'Mint'
+   foreach($item in $peer.$direction){
+    $stamp=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$item.at).LocalDateTime.ToString('MM-dd HH:mm')
+    Add-Label $Body "$stamp  $($item.query)   $($item.outcome)   $($item.engine)"
+   }
+  }
+ }
+}
+
 function Show-Page($name,$mode=''){
  $script:page=$name;$script:sub=$mode;$script:section='';$script:noteID='';$script:peerID=''
  $Nav.Children.Clear();$Body.Children.Clear();$Scroller.ScrollToTop()
- foreach($tab in '用量','链接','记忆','同事'){Add-Action $Nav $tab {Show-Page $this.Tag} $tab ($page -eq $tab)}
+ foreach($tab in '用量','链接','记忆','同事','工作台'){Add-Action $Nav $tab {Show-Page $this.Tag} $tab ($page -eq $tab)}
  switch($name){
   用量 {if($mode){Show-Settings}else{Show-Meter}}
   同事 {Show-People}
+  工作台 {$script:sub='时间线';Show-Desk;send 'desk' 'scan'}
   default {Show-Library}
  }
 }
 function render($msg){
  $v=$msg.data
  switch($msg.kind){
+  desk {$cache.desk=$v;if($page -eq '工作台'){Show-Desk}}
   history {showHistory $v}
   {$_ -in 'quota','meter'} {$cache[$msg.kind]=$v;Show-Meter}
   {$_ -in 'links','notes','scan','suggest'} {
@@ -416,7 +513,7 @@ function render($msg){
   save {$script:draft='';fileNotice '已保存到个人知识库';if($sub -eq '写笔记'){Show-Page '记忆'}}
   archive {fileNotice '已归档到本机'}
   add {fileNotice '已收录链接';if($page -eq '链接'){Show-Page '链接'}}
-  list {$cache.list=$v;if($page -eq '同事' -and $sub -ne '查询'){Show-Roster}}
+  list {$cache.list=$v;if($sub -eq '记录'){Show-Receipts}elseif($page -eq '同事' -and $sub -ne '查询'){Show-Roster}}
   verify {$Status.Text="请双方核对 $v"}
   connect {fileNotice '连接成功';Show-Page '同事'}
   engines {if($peerID -eq $v.id){$engine.ItemsSource=@('basic')+@($v.names|Where-Object {$_ -and $_ -ne 'basic'});$engine.SelectedIndex=0}}
@@ -428,13 +525,14 @@ function render($msg){
    else{fileNotice '未确认送达，请先核对收件情况'}
    if($sub -eq '传文件'){Show-Page '同事' '传文件'}
   }
-  ask {$script:askBusy=$false;if($peerID -eq $v.id){$answer.Text=$v.answer}}
+  ask {send 'list';$script:askBusy=$false;if($peerID -eq $v.id){$answer.Text=$v.answer}}
   update {$Status.Text=if([version]$v -gt [version]$version){"可更新至 $v · 打开发布页"}else{"已是最新版 $version"}}
   error {
    switch($v){
+    desk {if($page -eq '工作台'){$Body.Children.Clear();Add-Action $Body '未能读取工作台 · 重试' {send 'desk' 'scan'}}}
     receive {fileNotice '文件接收未完成'}
     send {$script:sending=$false;fileNotice '未确认送达，请检查连接';if($sub -eq '传文件'){Show-Roster}}
-    ask {$script:askBusy=$false;fileNotice '查询失败，请检查授权与连接';if($peerID){$answer.Text='查询未完成'}}
+    ask {send 'list';$script:askBusy=$false;fileNotice '查询失败，请检查授权与连接';if($peerID){$answer.Text='查询未完成'}}
     engines {fileNotice '无法读取引擎，可尝试关键词'}
     connect {fileNotice '连接失败，请检查连接码及网络'}
     update {$Status.Text='检查失败，可直接打开发布页'}
@@ -459,7 +557,7 @@ $w.Add_PreviewDrop({param($sender,$e)
  }
 })
 $ExitButton.Add_Click({$w.Close()})
-$Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list';if($page -in '链接','记忆' -and $sub -ne '写笔记'){send $sourceKey}})
+$Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list';if($page -eq '工作台'){send 'desk' 'scan'};if($page -in '链接','记忆' -and $sub -ne '写笔记'){send $sourceKey}})
 Show-Page '用量'
 if($Check){
  function Capture-Panel($name){
@@ -498,6 +596,13 @@ if($Check){
  if($lastAction -eq 'send' -or !$people.Children[2].IsEnabled){throw 'Stage before send'}
  $options.Dark=$true;Set-Theme
  Capture-Panel 'files'
+ Invoke-Click $Nav.Children[4]
+ render @{kind='desk';data=@{enabled=$true;sessions=@(@{session='Review';client='Codex';summary='核对测试结果';handoffs=1;items=@(@{time=123456;kind='chat';title='进度更新';detail='检查完成'})})}}
+ Capture-Panel 'desk'
+ Invoke-Click $Body.Children[3]
+ if($Body.Children.Count -lt 4){throw 'Timeline'}
+ render @{kind='desk';data=@{enabled=$false}}
+ if($Body.Children.Count -ne 2){throw 'Disabled desk'}
  Set-Open $false
  if($Panel.Visibility -ne 'Collapsed'){throw 'Collapse'}
  $w.Close()

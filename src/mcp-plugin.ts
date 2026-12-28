@@ -5,7 +5,7 @@ export function tool(name:string,description:string,properties:Record<string,obj
 
 export type Plugin={
   tools:ReturnType<typeof tool>[]
-  invoke:(name:string,args:any)=>Promise<unknown>
+  invoke:(name:string,args:any,meta?:Record<string,unknown>)=>Promise<unknown>
 }
 
 export function registry(plugins:Plugin[]) {

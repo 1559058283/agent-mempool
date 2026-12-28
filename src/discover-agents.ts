@@ -116,12 +116,12 @@ export async function discoverAgents(logClients:string[]=[],projects:string[]=[]
   const rules=registry(), base=userHome(), isolated=Boolean(process.env.MEMPOOL_DISCOVERY_HOME)
   const appDirs=[path.join(base,'Applications'),...(isolated?[]:['/Applications'])]
   const binDirs=[...new Set([path.join(base,'.local/bin'),path.join(base,'.npm-global/bin'),...(isolated?[]:
-    [...(process.env.PATH??'').split(':').filter(path.isAbsolute),'/opt/homebrew/bin','/usr/local/bin'])])]
+    [...(process.env.PATH??'').split(path.delimiter).filter(path.isAbsolute),'/opt/homebrew/bin','/usr/local/bin'])])]
   const ids=async(test:(r:Fingerprint)=>Promise<boolean>)=>new Set((await Promise.all(rules.map(async r=>(await test(r))?r.id:''))).filter(Boolean))
   const any=async<T>(items:T[],pred:(x:T)=>Promise<boolean>)=>(await Promise.all(items.map(pred))).some(Boolean)
   const [apps,bins,dirs,mcp]=await Promise.all([
     Promise.all(appDirs.map(async dir=>(await fs.promises.readdir(dir,{withFileTypes:true}).catch(()=>[])).filter(e=>e.isDirectory()).map(e=>e.name))).then(names=>new Set(names.flat())),
-    ids(r=>any(r.binaries.flatMap(n=>binDirs.map(d=>path.join(d,n))),async f=>{
+    ids(r=>any(r.binaries.flatMap(n=>binDirs.flatMap(d=>(process.platform==='win32'?['.exe','.cmd','.bat','']:['']).map(ext=>path.join(d,n+ext)))),async f=>{
       if(f.split('/').some(forbidden)) return false
       try {await fs.promises.access(f,fs.constants.X_OK);return (await fs.promises.stat(f)).isFile()} catch {return false}
     })),

@@ -33,6 +33,8 @@ mem checkpoint --done "已验证" --open "待确认" --next "下一步"
 mem boot [--query <关键词>] | mem search <关键词> [--engine <名称>] [--strict] [--cold] [--json] | mem search-engines [--check] [--json] | mem status`
 async function run() {
   const [cmd,...args] = process.argv.slice(2)
+  if(cmd==='desk')return JSON.stringify(await (await import('./workbench.js')).desk(args[0]))
+  if(cmd==='timeline')return JSON.stringify((await import('./timeline.js')).timeline(args[0],Number(args[1]??0),Date.now(),['--watch','--branches'].includes(args[2]),args[2]==='--branches'))
   if(cmd==='search-history')return JSON.stringify(await (await import('./search-history.js')).searchHistory(args[0],args[0]?fs.readFileSync(0,'utf8'):undefined))
   if (!cmd || cmd==='--help') return help
   const {values,positionals} = parseArgs({args,allowPositionals:true,options:{

@@ -57,11 +57,25 @@ function genericSources(client:string,relative:string,memory:boolean):SessionSou
   }
   return visit(pattern,0)
 }
-export function sessionSources(all=false):SessionSource[] {
+export function localTranscripts(includeAntigravity=true,includeAgyCLI=false):SessionSource[] {
   const list=[
     ...[...logs(path.join(codexHome(),'sessions'))].flatMap(file=>source('codex',file)),
     ...[...logs(path.join(claudeHome(),'projects'))].flatMap(file=>source('claude',file))
   ]
+  const homes=new Set(includeAntigravity?[agHome()]:[])
+  if(includeAgyCLI)homes.add(agentHome('ANTIGRAVITY_CLI_HOME','.gemini','antigravity-cli'))
+  for(const home of homes){
+    const brain=path.join(home,'brain')
+    for(const entry of directory(brain)) if(entry.isDirectory()&&!entry.name.startsWith('.')) {
+      const file=path.join(brain,entry.name,'.system_generated','logs','transcript.jsonl')
+      if(['.system_generated','logs'].some((_,i)=>fs.lstatSync(path.join(brain,entry.name,...['.system_generated','logs'].slice(0,i+1)),{throwIfNoEntry:false})?.isSymbolicLink())) continue
+      list.push(...source('antigravity',file))
+    }
+  }
+  return list
+}
+export function sessionSources(all=false):SessionSource[] {
+  const list=localTranscripts(all)
   if(all) {
     list.push(...cursorSources())
     for(const rule of registry()) {
@@ -75,12 +89,6 @@ export function sessionSources(all=false):SessionSource[] {
       for(const entry of directory(dir)) if(entry.isFile()&&/^[\p{L}\p{N}][\p{L}\p{N}. _-]*\.md$/u.test(entry.name)) {
         list.push(...source(app.name,path.join(dir,entry.name)).map(row=>({...row,exported:true,title:path.basename(entry.name,'.md')})))
       }
-    }
-    const brain=path.join(agHome(),'brain')
-    for(const entry of directory(brain)) if(entry.isDirectory()&&!entry.name.startsWith('.')) {
-      const file=path.join(brain,entry.name,'.system_generated','logs','transcript.jsonl')
-      if(['.system_generated','logs'].some((_,i)=>fs.lstatSync(path.join(brain,entry.name,...['.system_generated','logs'].slice(0,i+1)),{throwIfNoEntry:false})?.isSymbolicLink())) continue
-      list.push(...source('antigravity',file))
     }
     list.push(...[...compressed(path.join(dsHome(),'sessions'))].flatMap(file=>source('vanish',file)))
     const db=path.join(ocHome(),'opencode.db')
@@ -107,7 +115,7 @@ function textOf(content:unknown) {
   return content.filter(item=>['text','input_text','output_text'].includes(item?.type)&&typeof item.text==='string')
     .map(item=>item.text).join('\n')
 }
-function turn(role:unknown,content:unknown,time?:unknown):Turn[] {
+export function turn(role:unknown,content:unknown,time?:unknown):Turn[] {
   if(role!=='user' && role!=='assistant') return []
   const text=cleanLines(textOf(content),true).join('\n').replace(/^\n+|\n+$/g,'')
   if(!text ||

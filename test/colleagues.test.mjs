@@ -118,6 +118,10 @@ test('长期配对、独立授权、反向拒绝、重启、改卡失效、撤�
   assert.equal(audit().metrics.recall3,1)
   mem('alice',['colleague','audit-off',alice.id])
   ask('alice',alice.id,'zzzzzzmissing')
+  const mine=list('alice').find(r=>r.id===alice.id).outgoing
+  assert.equal(mine[0].outcome,'已收到回复')
+  assert(mine.some(r=>r.engine==='catalog'))
+  assert.doesNotMatch(JSON.stringify(mine),/Orchid|DeltaRouter|HiddenCanary|zzzzzzmissing/)
   const miss=audit().history[0]
   assert.equal(miss.original,undefined)
   assert.equal(miss.outcome,'miss')
