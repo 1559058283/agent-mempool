@@ -437,18 +437,92 @@ function Show-Query($peer){
  [void]$Body.Children.Add($answer)
  send 'engines' '' $peerID
 }
-function Show-Desk {
+$taskFilter='当前'
+$taskBusy=$false
+function Invoke-LocalTask($action='list',$item=$null,$title=''){
+ if($script:taskBusy){return}
+ if($action -eq 'trash'){
+  $script:choosing=$true
+  try{
+   if([Windows.MessageBox]::Show($w,"将「$($item.title)」移到回收站？可恢复，保留原会话和文件。",'移到回收站','OKCancel','Question') -ne 'OK'){return}
+  }finally{$script:choosing=$false}
+ }
+ if($action -eq 'restore'){$script:taskFilter=if($item.state -eq 'done'){'已完成'}else{'当前'}}
+ if($action -in 'todo','add'){$script:taskFilter='当前'}
+ $script:taskBusy=$true
+ send 'tasks' (@{action=$action;id=$item.id;revision=$item.revision;title=$title}|ConvertTo-Json -Compress)
+}
+function Edit-LocalTask($item=$null){
  $Body.Children.Clear()
+ $script:taskField=Add-Field $Body '个人任务 · 只保存在本机，不会自动执行' 120
+ $taskField.Text=[string]$item.title
+ $row=Add-Row $Body
+ Add-Action $row '取消' {Show-Inbox}
+ Add-Action $row '保存' {
+  if(!$taskField.Text.Trim()){fileNotice '请输入任务名称';return}
+  $act=if($this.Tag){'rename'}else{'add'}
+  Invoke-LocalTask $act $this.Tag $taskField.Text
+ } $item $true
+ [void]$taskField.Focus()
+}
+function Show-Inbox {
+ $Body.Children.Clear()
+ $row=Add-Row $Body
+ Add-Action $row '新建任务' {Edit-LocalTask} $null $true
+ Add-Action $row '会话与协作' {$script:sub='时间线';Show-Desk;send 'desk' 'scan'}
+ if(!$cache.tasks){Add-Label $Body '正在读取本机任务…';return}
+ $row=Add-Row $Body 3
+ $groups=@{'当前'=@();'已完成'=@();'回收站'=@()}
+ foreach($t in $cache.tasks.items){
+  $key=if($t.trashed){'回收站'}elseif($t.state -eq 'done'){'已完成'}else{'当前'}
+  $groups[$key]+=$t
+ }
+ foreach($key in '当前','已完成','回收站'){
+  Add-Action $row "$key  $($groups[$key].Count)" {$script:taskFilter=$this.Tag;Show-Inbox} $key ($key -eq $taskFilter)
+ }
+ if($cache.tasks.skipped){Add-Label $Body '部分流程未能读取，请刷新核对。' 'Muted'}
+ if(!$groups[$taskFilter].Count){Add-Label $Body $(if($taskFilter -eq '当前'){'新建第一条待办，无需项目或账号。'}else{'这里还没有任务。'}) 'Muted'}
+ $last=''
+ foreach($t in $groups[$taskFilter]){
+  if($taskFilter -eq '当前' -and $last -ne $t.state){
+   $last=$t.state
+   Add-Label $Body (@{'attention'='需要你处理';'active'='进行中';'todo'='待办'}[$last]) 'Ink' 13
+  }
+  $card=Add-Card $Body
+  if($t.trashed){
+   Add-Label $card $t.title
+   Add-Action $card '恢复' {Invoke-LocalTask 'restore' $this.Tag} $t $true
+   continue
+  }
+  if($t.source -eq 'local'){
+   Add-Label $card $t.title
+   $actionRow=Add-Row $card 4
+   if($t.state -eq 'todo'){Add-Action $actionRow '进行中' {Invoke-LocalTask 'active' $this.Tag} $t}
+   if($t.state -ne 'todo'){Add-Action $actionRow '移回待办' {Invoke-LocalTask 'todo' $this.Tag} $t}
+   if($t.state -ne 'done'){Add-Action $actionRow '完成' {Invoke-LocalTask 'done' $this.Tag} $t $true}
+   Add-Action $actionRow '改名' {Edit-LocalTask $this.Tag} $t
+   Add-Action $actionRow '移除' {Invoke-LocalTask 'trash' $this.Tag} $t
+  }else{
+   Add-Action $card $t.title {send 'tasktrace' '' $this.Tag} $t.id $false "$($t.label) · $($t.detail)"
+   if($t.state -eq 'done'){Add-Action $card '移到回收站' {Invoke-LocalTask 'trash' $this.Tag} $t}
+  }
+ }
+}
+function Show-Desk {
+ if($sub -eq '任务'){Show-Inbox;return}
+ $Body.Children.Clear()
+ Add-Action $Body '‹  任务看板' {$script:sub='任务';Show-Inbox;Invoke-LocalTask}
  $d=$cache.desk
  if(!$d){Add-Label $Body '正在读取工作台…';return}
  $row=Add-Row $Body
- Add-Label $row '本机工作台' 'Ink' 15
+ Add-Label $row '本机会话与协作' 'Ink' 15
  $toggle=[Windows.Controls.CheckBox]::new()
  $toggle.Content='启用';$toggle.IsChecked=$d.enabled
  $toggle.Add_Click({$this.IsEnabled=$false;send 'desk' $(if($this.IsChecked){'on'}else{'off'})})
  [void]$row.Children.Add($toggle)
  if(!$d.enabled){
-  Add-Label $Body '在本机查看最近会话、执行记录和 AI 交接。不会自动发送消息或共享笔记。' 'Muted'
+  Add-Label $Body '开启后可查看会话、协作任务和交接。个人待办无需开启。' 'Muted'
+  Add-Label $Body '使用自己的 AI 账号。团队工单、发布、日志与查库工具由团队单独配置。' 'Muted'
   return
  }
  $row=Add-Row $Body 3
@@ -486,7 +560,7 @@ function Show-Desk {
 }
 function Show-Trace($session,$verbose,$limit=20){
  $Body.Children.Clear();$Scroller.ScrollToTop()
- Add-Action $Body '‹  会话列表' {Show-Desk}
+ Add-Action $Body $(if($sub -eq '任务'){'‹  任务看板'}else{'‹  会话列表'}) {Show-Desk}
  Add-Label $Body $session.session 'Ink' 15
  Add-Action $Body $(if($verbose){'收起执行明细'}else{'展开命令与文件明细'}) {
   Show-Trace $this.Tag.record (!$this.Tag.details)
@@ -533,14 +607,16 @@ function Show-Page($name,$mode=''){
  switch($name){
   用量 {if($mode){Show-Settings}else{Show-Meter}}
   同事 {Show-People}
-  工作台 {$script:sub='时间线';Show-Desk;send 'desk' 'scan'}
+  工作台 {$script:sub='任务';Show-Inbox;Invoke-LocalTask}
   default {Show-Library}
  }
 }
 function render($msg){
  $v=$msg.data
  switch($msg.kind){
-  desk {$cache.desk=$v;if($page -eq '工作台'){Show-Desk}}
+  tasks {$script:taskBusy=$false;$cache.tasks=$v;if($page -eq '工作台' -and $sub -eq '任务'){Show-Inbox}}
+  tasktrace {if($page -eq '工作台' -and $sub -eq '任务'){Show-Trace $v $false}}
+  desk {$cache.desk=$v;if($page -eq '工作台' -and $sub -ne '任务'){Show-Desk}}
   history {showHistory $v}
   {$_ -in 'quota','meter'} {$cache[$msg.kind]=$v;Show-Meter}
   {$_ -in 'links','notes','scan','suggest'} {
@@ -576,7 +652,9 @@ function render($msg){
   update {$Status.Text=if([version]$v -gt [version]$version){"可更新至 $v · 打开发布页"}else{"已是最新版 $version"}}
   error {
    switch($v){
-    desk {if($page -eq '工作台'){$Body.Children.Clear();Add-Action $Body '未能读取工作台 · 重试' {send 'desk' 'scan'}}}
+    tasks {$script:taskBusy=$false;fileNotice '未确认操作结果，请刷新任务后再试'}
+    tasktrace {fileNotice '任务无法读取，请刷新看板'}
+    desk {if($page -eq '工作台' -and $sub -ne '任务'){$Body.Children.Clear();Add-Action $Body '未能读取工作台 · 重试' {send 'desk' 'scan'}}}
     receive {fileNotice '文件接收未完成'}
     send {$script:sending=$false;fileNotice '未确认送达，请检查连接';if($sub -eq '传文件'){Show-Roster}}
     ask {send 'list';$script:askBusy=$false;fileNotice '查询失败，请检查授权与连接';if($peerID){$answer.Text='查询未完成'}}
@@ -604,7 +682,7 @@ $w.Add_PreviewDrop({param($sender,$e)
  }
 })
 $ExitButton.Add_Click({$w.Close()})
-$Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list';if($page -eq '工作台'){send 'desk' 'scan'};if($page -in '链接','记忆' -and $sub -ne '写笔记'){send $sourceKey}})
+$Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list';if($page -eq '工作台'){if($sub -eq '任务'){Invoke-LocalTask}else{send 'desk' 'scan'}};if($page -in '链接','记忆' -and $sub -ne '写笔记'){send $sourceKey}})
 Show-Page '用量'
 if($Check){
  function Capture-Panel($name){
@@ -647,16 +725,20 @@ if($Check){
  $options.Dark=$true;Set-Theme
  Capture-Panel 'files'
  Invoke-Click $Nav.Children[4]
+ render @{kind='tasks';data=@{items=@(@{id='local';source='local';title='校对文案';state='todo';revision='1'})}}
+ if($Body.Children.Count -lt 4){throw 'Task inbox'}
+ Capture-Panel 'tasks'
+ Invoke-Click $Body.Children[0].Children[1]
  render @{kind='desk';data=@{enabled=$true;sessions=@(@{session='Review';client='Codex';summary='核对测试结果';handoffs=1;items=@(@{time=123456;kind='chat';title='进度更新';detail='检查完成'})})}}
  Capture-Panel 'desk'
- Invoke-Click $Body.Children[3]
+ Invoke-Click $Body.Children[4]
  if($Body.Children.Count -lt 4){throw 'Timeline'}
  $fork=@{peak=2;overlap=350;spans=@(@{agent='claude';start=0;end=500},@{agent='codex';start=150;end=600})}
  Show-Trace @{session='Review';items=@(@{time=123456;kind='tool';handoff='codex';title='并行审查';detail='测试记录';parallel=$fork})} $false
  if($Body.Children[3].Child.Children.Count -lt 5){throw 'Parallel timeline'}
  Capture-Panel 'parallel'
  render @{kind='desk';data=@{enabled=$false}}
- if($Body.Children.Count -ne 2){throw 'Disabled desk'}
+ if($Body.Children.Count -ne 4){throw 'Disabled desk'}
  Set-Open $false
  if($Panel.Visibility -ne 'Collapsed'){throw 'Collapse'}
  $w.Close()

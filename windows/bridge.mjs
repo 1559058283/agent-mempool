@@ -29,7 +29,15 @@ function listen({id,label}){
   child.on('exit',()=>{listeners.delete(id)})
 }
 async function handle({op,id,text,engine}) {
-  if(op==='desk'){
+  if(op==='tasks'){
+    const {deskTasks}=await import('../dist/desk-tasks.js')
+    const args=text?JSON.parse(text):{}
+    emit(op,await deskTasks([args.action??'list',args.id,args.revision],args.title??''))
+  }else if(op==='tasktrace'){
+    const result=await (await import('../dist/workbench.js')).desk('task',id)
+    if(!result.sessions.length)throw Error('任务不可用')
+    emit(op,result.sessions[0])
+  }else if(op==='desk'){
     const {desk}=await import('../dist/workbench.js')
     if(text==='on')await desk('on')
     emit(op,await desk(text==='off'?'off':'scan'))

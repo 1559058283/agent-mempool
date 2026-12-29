@@ -69,3 +69,21 @@ test('Windows workbench is opt-in, keeps command arguments private and clears vi
  assert.equal(call({op:'detail',id:note.id}).body,'My note')
  assert.equal(call({op:'save',text:'My note'}),'save')
 })
+test('Windows tasks work offline and reject a stale click before restoring',t=>{
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'win-tasks-'))
+ t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+ const env={...process.env,HOME:tmp,USERPROFILE:tmp,MEMPOOL_HOME:tmp}
+ const run=(action,row={})=>JSON.parse(execFileSync(process.execPath,['windows/bridge.mjs'],{
+  input:JSON.stringify({op:'tasks',text:JSON.stringify({action,id:row.id,revision:row.revision,title:'我的任务'})})+'\n',
+  env,encoding:'utf8',timeout:15000}))
+ assert.deepEqual(run('list').data.items,[])
+ const [added]=run('add').data.items
+ assert.equal(added.title,'我的任务')
+ const [removed]=run('trash',added).data.items
+ assert.ok(removed.trashed)
+ assert.equal(run('done',added).kind,'error')
+ const [restored]=run('restore',removed).data.items
+ assert.equal(restored.state,added.state)
+ assert.equal(restored.id,added.id)
+ assert.ok(!restored.trashed)
+})
