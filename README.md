@@ -29,6 +29,12 @@ Mac 和 Windows 预览版都在顶部提供「工作台」。Mac 也可从「设
 - 由宿主逐步执行 next。当前助手可直接承担自己的步骤。其他步骤在获得授权后按返回的 cwd 和 argv 调用本机 CLI，通过标准输入传入已核对的脱敏资料。AGY 通过 ACP 做只读方案和复核，需 Gemini 模型。若选 AGY 写代码，须在 AGY 宿主执行。Windows 自动调用需要 PATH 中的原生 exe。工具缺失时停止，不换人。
 - 方案经用户确认后才执行 team-branch。抓取远端 master 并用指定提交创建独立工作树，不改原目录，不推远端。没有 master 或分支重名时停止。开发后审查和复核须提供完整改动及测试结果。每步核对后用 record 登记 task、step、by 和 evidence，审查或复核需返工时传 revise=true。
 - 任务记录来自宿主填报，不是审批证明。工作台刷新后可查看近七天每个会话的最新任务。模型运行可能消耗额度并向所选模型提交材料，不要提供未获授权的源码、凭据或个人信息。查看状态不会启动模型。不会自动建单、合并或上线。
+### 在工作台核对并行调用与发布回执
+
+打开一个会话。时间线只把同一会话里有明确起点、终点或运行状态的 Agent 调用合在一起。并行时长按重叠区间计算，三个助手同时运行一秒只计一秒。角色分工和缺少时间的手工登记不会推算成并行。
+
+可选的本机发布适配器只读取回执，适用于已复核的 `agent_team` 任务。把已有流水线状态的 JSON 对象通过标准输入传给 `node dist/cli.js desk receipt <任务ID> <运行号> <流水线ID> <40位提交SHA>`，重新扫描工作台即可查看。输入应包含 `data` 和 `step_status`，格式见 [回执测试](test/receipt.test.mjs)。运行描述应为 `agent-mempool <任务ID> <SHA>`，测试环境必须只有一个应用发布步骤。仅存运行号、流水线、版本、归纳的状态和时间。更新回执时使用相同的命令。这个入口不携带公司凭据或服务地址，不连接部署平台，不会执行验收。接口测试和日志查询由各团队在本机单独接入。
+
 
 
 ## 链接、同事与外观
@@ -76,11 +82,11 @@ macOS 可把单个文件或含 SKILL.md 的目录拖到胶囊，在 Finder 右�
 
 记录保存在本机记忆目录的 `search-history.json`，不参与共享或上报。问题、标题和摘录分别限 300、160、180 字符，常见凭据会脱敏，仍请勿在检索词中填写隐私。用 `mem search-history` 可本地查看，关闭 MCP 后删除此文件可清空。更新不会还原旧问题。
 
-## 安装与更新 · v0.7.1
+## 安装与更新 · v0.7.2
 
 已安装的用户在「设置 → 软件更新」点击「检查更新」，再点「立即更新并重启」。长期协作双方都建议更新，原有绑定和授权会保留。
 
-Mac 首次安装请下载 [Mempool-0.7.1.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.7.1/Mempool-0.7.1.zip) 并解压。
+Mac 首次安装请下载 [Mempool-0.7.2.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.7.2/Mempool-0.7.2.zip) 并解压。
 
 适用 macOS 15+，需要 Node.js 20+、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。打开终端进入解压后的 Mempool 目录。
 
@@ -305,4 +311,4 @@ npm run menubar:build
 
 ## Windows 内测
 
-[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.7.1/Mempool-Windows-Preview-0.7.1.zip) · [启动说明](windows/README.md)。Windows 使用原生 WPF，提供用量、链接、记忆、同事和工作台。解压到新文件夹，双击 windows/Start.cmd，先退出旧版。需要 Node.js 20+。
+[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.7.2/Mempool-Windows-Preview-0.7.2.zip) · [启动说明](windows/README.md)。Windows 使用原生 WPF，提供用量、链接、记忆、同事和工作台。解压到新文件夹，双击 windows/Start.cmd，先退出旧版。需要 Node.js 20+。
