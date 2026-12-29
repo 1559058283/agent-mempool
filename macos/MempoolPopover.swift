@@ -812,7 +812,10 @@ private struct DeskReport:Decodable {
 
 private struct DeskView:View {
     var settings=false
+    var plugins:(()->Void)?
+    @State private var tab=0
     @State private var report:DeskReport?
+    @State private var target:String?
     @State private var busy=false
     @State private var failed=false
     @State private var session:DeskReport.Session?
@@ -821,27 +824,49 @@ private struct DeskView:View {
     private func read(_ action:String){
         guard !busy else {return}
         busy=true;failed=false
-        Mem.load(["desk",action],as:DeskReport.self){ result in
+        Mem.load(["desk",action]+(action=="task" ? [target ?? ""]:[]),as:DeskReport.self){ result in
             busy=false
             guard case .success(let value)=result else {failed=true;return}
             report=value
             if !value.enabled {session=nil}
-            if action=="on" && !settings {read("scan")}
+            if action=="on" && !settings && tab==1 {read("scan")}
+            if action=="task" {
+                session=value.sessions.first
+                detail=false;limit=20
+                if session==nil {failed=true}
+            }
         }
     }
     var body:some View {
         VStack(alignment:.leading,spacing:Design.m){
-            HStack {
-                Label("本机工作台",systemImage:"rectangle.3.group").font(Design.title)
+            if !settings && session==nil {
+                HStack(spacing:Design.m){
+                    Picker("工作台",selection:$tab){
+                        Text("任务").tag(0)
+                        Text("会话与协作").tag(1)
+                    }.labelsHidden().pickerStyle(.segmented).disabled(busy)
+                     .onChange(of:tab){_,_ in target=nil;read(tab==1 ? "scan":"status")}
+                    if let plugins {Button("工具与账号",action:plugins).foregroundStyle(mint)}
+                }
+            }
+            if settings || (tab==1 && session==nil) {
+                HStack {
+                    Label("本机会话与协作",systemImage:"rectangle.3.group").font(Design.title)
                 Spacer()
                 if busy {ProgressView().controlSize(.small)}
                 if let report {
-                    Toggle("启用工作台",isOn:Binding(get:{report.enabled},set:{read($0 ? "on":"off")}))
+                    Toggle("启用本机会话与协作",isOn:Binding(get:{report.enabled},set:{read($0 ? "on":"off")}))
                         .toggleStyle(.switch).labelsHidden().tint(mint).disabled(busy)
                 }
             }
-            if failed {Button("未能读取，重试"){read(settings ? "status":"scan")}.foregroundStyle(amber)}
-            if settings || report?.enabled != true {
+            }
+            if failed {Button("未能读取，请刷新"){target=nil;read(tab==1 ? "scan":"status")}.foregroundStyle(amber)}
+            if !settings && tab==0 && session==nil {
+                TaskInbox(compact:true,open:{id in target=id;read("task")}).disabled(busy)
+                if report?.enabled==false {
+                    Button("需要 AI 协作？查看接入方式"){tab=1}.foregroundStyle(mint)
+                }
+            } else if settings || report?.enabled != true {
                 Text("在这台电脑上查看近期会话、执行记录和 AI 交接。不会自动发消息或向同事共享。")
                     .font(Design.body).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                 if settings {Text("开启后，从顶部工作台进入。已连接 MCP 的 AI 需重启会话加载协作工具。").font(Design.caption).foregroundStyle(muted)}
@@ -862,7 +887,7 @@ private struct DeskView:View {
                 overview(report)
             }
         }.font(Design.body).frame(maxWidth:.infinity,alignment:.leading)
-        .onAppear{read(settings ? "status":"scan")}
+        .onAppear{read(tab==1 && !settings ? "scan":"status")}
     }
     private func parallel(_ group:DeskReport.Action.Overlap)->some View {
         let rows=Array(group.spans.prefix(6))
@@ -1023,6 +1048,7 @@ private struct MempoolSettings: View {
                 Spacer(minLength:0)
             }.padding(Design.xl).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         }.frame(width:740,height:584).background(surface)
+        .onChange(of:model.wantsPlugins,initial:true){_,value in if value {page=6;model.wantsPlugins=false}}
         .preferredColorScheme(model.scheme).foregroundStyle(textColor).tint(accent).toggleStyle(.switch).controlSize(.regular).buttonStyle(ControlButton())
     }
     func group<Content:View>(@ViewBuilder _ content:()->Content)->some View {
@@ -1148,6 +1174,7 @@ private struct MempoolSettings: View {
         ScrollView {
             VStack(alignment:.leading,spacing:Design.m) {
                 DeskView(settings:true)
+                group {ToolAccessGuide(community:true)}
                 skillPicker
                 step("internaldrive","内置 · 无需另装","会话导入、项目笔记和 BM25 本地搜索可直接使用，无需模型密钥或搜索服务。")
                 let env = ProcessInfo.processInfo.environment
@@ -1167,7 +1194,6 @@ private struct MempoolSettings: View {
                     }
                     hint("开启仅代表允许使用。工具安装、登录和服务连通需单独确认。")
                 }
-                step("person.2","团队工具 · 单独安装","社区版不含公司交付流程。工单、MR、流水线、日志和数据库 Skill 由团队经内部渠道分发。")
             }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,Design.xs)
         }
     }
@@ -1276,7 +1302,7 @@ private struct MempoolSettings: View {
     }
 }
 
-private enum Mem {
+enum Mem {
     static func command(_ args:[String]) -> Process {
         let env = ProcessInfo.processInfo.environment
         let process = Process()
@@ -1935,6 +1961,7 @@ private final class PanelModel: ObservableObject {
     var restorePlacement: (() -> Void)?
     var openSettings: (() -> Void)?
     @Published var settingsDestination: Int?
+    @Published var wantsPlugins=false
     let launched = Date()
     @Published var tab = HUDTab.usage
     @Published var peers: [CollaborationPeer] = []
@@ -3534,7 +3561,7 @@ private struct PanelView: View {
                         DispatchQueue.main.async { model.settingsDestination = nil }
                     }
                     case .collaboration: collaborationView
-                    case .desk: scroll { DeskView().id(deskRevision) }
+                    case .desk: scroll { DeskView(plugins:{model.wantsPlugins=true;model.openSettings?()}).id(deskRevision) }
                     case .usage: usageView.onAppear { model.checkMuse() }
                     case .favorites: linksView
                     }

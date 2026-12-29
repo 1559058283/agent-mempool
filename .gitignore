@@ -41,6 +41,7 @@
 !/macos/CapsuleKit.swift
 !/macos/Options.swift
 !/macos/PanelStream.swift
+!/macos/TaskInbox.swift
 !/windows/Capsule.xaml
 !/windows/version.txt
 !/windows/library.mjs
