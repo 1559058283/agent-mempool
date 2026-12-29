@@ -6,6 +6,7 @@ import {bind,checkpoint,create,home,key,local,project,redact,repo,snapshot,workI
 import {choose,searchReport,wakeup} from './recall.js'
 import {stringify} from 'yaml'
 const help = `mem init
+mem desk receipt <task> <run> <pipeline> <sha>  （从标准输入读取发布回执）
 mem new <任务号> "<共享目标>"
 mem bind <任务号> [--attach]   将已有任务关联到另一个项目时使用 --attach
 mem unbind
@@ -33,6 +34,13 @@ mem checkpoint --done "已验证" --open "待确认" --next "下一步"
 mem boot [--query <关键词>] | mem search <关键词> [--engine <名称>] [--strict] [--cold] [--json] | mem search-engines [--check] [--json] | mem status`
 async function run() {
   const [cmd,...args] = process.argv.slice(2)
+  if(cmd==='desk'&&args[0]==='receipt'){
+    if(!(await import('./workbench.js')).enabled()||process.stdin.isTTY)throw Error('请先开启工作台并通过标准输入提供回执')
+    const raw=fs.readFileSync(0,'utf8')
+    let body
+    try{body=JSON.parse(raw)}catch{throw Error('回执格式无效')}
+    return JSON.stringify(await (await import('./team.js')).teamReceipt(args.slice(1),body))
+  }
   if(cmd==='desk')return JSON.stringify(await (await import('./workbench.js')).desk(args[0]))
   if(cmd==='timeline')return JSON.stringify((await import('./timeline.js')).timeline(args[0],Number(args[1]??0),Date.now(),['--watch','--branches'].includes(args[2]),args[2]==='--branches'))
   if(cmd==='search-history')return JSON.stringify(await (await import('./search-history.js')).searchHistory(args[0],args[0]?fs.readFileSync(0,'utf8'):undefined))

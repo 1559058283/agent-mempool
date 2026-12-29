@@ -1,3 +1,4 @@
+import {releaseStep} from './deployment-receipt.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
@@ -19,6 +20,7 @@ export const teamTool=tool('agent_team','用户在聊天指定分工时用 choos
   design:agent,develop:agent,review:agent,verify:agent,title:str,repo:str,branch:str,task:str,step:str,by:str,evidence:str,revise:{type:'boolean'}
 },['action'])
 type Job={created:number,id:string,title:string,repo:string,branch:string,stage:Stage,route:Route,worktree?:string,base?:string,
+  receipt?:{run:string,pipeline:string,sha:string,at:number,checked:number,title:string,state:'failed'|'waiting'|'deployed'},
   log:{stage:Stage,by:string,evidence:string,at:number,revise?:boolean}[]}
 type Session={route?:Route,job?:Job}
 const file=(id:string)=>local('team-routes',id+'.json')
@@ -159,6 +161,28 @@ export async function teamRun(task:string,step:string){
 }
 
 const stageNames={design:'方案评估',branch:'准备开发分支',develop:'开发与测试',review:'独立审查',verify:'方案复核',done:'复核结束'}
+// Local adapter input only. Never retain the pipeline payload or authorize a task.
+export function teamReceipt([task,run,pipeline,sha]:string[],body:unknown){
+  if(!/^[a-f0-9]{32}-[a-f0-9-]{36}$/.test(task)||![run,pipeline].every(s=>/^[1-9]\d*$/.test(s))||!/^[a-f0-9]{40}$/.test(sha))
+    throw Error('请提供任务、运行号、流水线和完整版本')
+  const step=releaseStep(body,{id:task,run,pipeline,sha})
+  if(step.state==='mismatch')throw Error('回执与任务、流水线或版本不一致')
+  const id=task.slice(0,32)
+  return locked(file(id),()=>{
+    const s=read(id),job=s.job
+    if(job?.id!==task||job.stage!=='done')throw Error('需要本机已复核的任务')
+    const prior=job.receipt
+    if(prior&&(prior.pipeline!==pipeline||BigInt(prior.run)>BigInt(run)||prior.run===run&&
+      (prior.sha!==sha||step.state==='waiting'&&prior.state!=='waiting'||prior.state==='failed'&&step.state!=='failed')))throw Error('已忽略冲突或过期回执')
+    const title=step.state==='failed'?'流水线未通过':step.state==='waiting'?'等待测试部署':
+      step.acceptance?'已部署 · 等待人工验收':'测试环境已部署'
+    const checked=Date.now()
+    job.receipt={run,pipeline,sha,checked,at:step.state==='deployed'&&step.at||checked,title,state:step.state}
+    replace(file(id),JSON.stringify(s))
+    return {run,title}
+  })
+}
+
 export function teamActivity(){
   const dir=local('team-routes')
   if(!fs.existsSync(dir))return []
@@ -166,12 +190,14 @@ export function teamActivity(){
     try{
       const job=read(n.slice(0,-5)).job
       if(!job||!job.created)return []
-      const time=job.log.at(-1)?.at??job.created
+      const time=job.receipt?.checked??job.log.at(-1)?.at??job.created
       if(Date.now()-time>7*86400000)return []
       const items=job.log.map((e,i)=>({id:job.id+'-'+i,time:e.at,kind:'chat',title:stageNames[e.stage]+' · '+e.by+(e.revise?' · 退回开发':''),detail:redactLocal(e.evidence)}))
-      const summary=stageNames[job.stage]+' · '+roles.map(r=>job.route[r]).join(' → ')
+      if(job.receipt)items.push({id:job.id+'-receipt',time:job.receipt.at,kind:'chat',title:'测试发布 · '+job.receipt.title,
+        detail:'运行 #'+job.receipt.run+' · '+job.receipt.sha.slice(0,8)+' · 本机回执，不代表业务验收'})
+      const summary=job.receipt?.title??stageNames[job.stage]+' · '+roles.map(r=>job.route[r]).join(' → ')
       items.unshift({id:job.id,time:job.created,kind:'chat',title:'指定分工',detail:roles.map(r=>stageNames[r]+' · '+job.route[r]).join(' → ')})
-      return [{client:'Team',session:redactLocal(job.title).slice(0,100),summary,time,errors:0,handoffs:0,items}]
+      return [{client:'Team',session:redactLocal(job.title).slice(0,100),summary,time,errors:job.receipt?.state==='failed'?1:0,handoffs:0,items}]
     }catch{return []}
   }).sort((a,b)=>b.time-a.time).slice(0,20)
 }
