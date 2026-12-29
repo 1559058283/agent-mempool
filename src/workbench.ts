@@ -4,9 +4,14 @@ import {local,locked,replace,redactLocal} from './store.js'
 import {discoverAgents} from './discover-agents.js'
 const flag=()=>local('workbench.enabled')
 export function enabled(){return fs.existsSync(flag())&&fs.readFileSync(flag(),'utf8')==='on'}
-export async function desk(action='status'){
+export async function desk(action='status',id?:string){
   if(action==='on'||action==='off')await locked(flag(),()=>replace(flag(),action))
   if(!enabled())return {enabled:false,agents:[],sessions:[],messages:[]}
+  if(action==='task'){
+    const job=id&&(await import('./team.js')).teamActivity(true).find(row=>row.taskID===id)
+    if(!job)throw Error('协作任务有变化，请刷新')
+    return {enabled:true,agents:[],sessions:[job],messages:[]}
+  }
   if(action!=='scan')return {enabled:true,agents:[],sessions:[],messages:[]}
   const {timeline}=await import('./timeline.js')
   const {items,truncated}=timeline('-',0,Date.now(),true)

@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import {fileURLToPath} from 'node:url'
 import path from 'node:path'
-import {randomUUID} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
 import {local,locked,redactLocal,replace} from './store.js'
 import {str,tool} from './mcp-plugin.js'
@@ -20,7 +20,7 @@ export const teamTool=tool('agent_team','用户在聊天指定分工时用 choos
   design:agent,develop:agent,review:agent,verify:agent,title:str,repo:str,branch:str,task:str,step:str,by:str,evidence:str,revise:{type:'boolean'}
 },['action'])
 type Job={created:number,id:string,title:string,repo:string,branch:string,stage:Stage,route:Route,worktree?:string,base?:string,
-  receipt?:{run:string,pipeline:string,sha:string,at:number,checked:number,title:string,state:'failed'|'waiting'|'deployed'},
+  receipt?:{acceptance?:boolean,run:string,pipeline:string,sha:string,at:number,checked:number,title:string,state:'failed'|'waiting'|'deployed'},
   log:{stage:Stage,by:string,evidence:string,at:number,revise?:boolean}[]}
 type Session={route?:Route,job?:Job}
 const file=(id:string)=>local('team-routes',id+'.json')
@@ -177,13 +177,13 @@ export function teamReceipt([task,run,pipeline,sha]:string[],body:unknown){
     const title=step.state==='failed'?'流水线未通过':step.state==='waiting'?'等待测试部署':
       step.acceptance?'已部署 · 等待人工验收':'测试环境已部署'
     const checked=Date.now()
-    job.receipt={run,pipeline,sha,checked,at:step.state==='deployed'&&step.at||checked,title,state:step.state}
+    job.receipt={run,pipeline,sha,checked,acceptance:step.state==='deployed'&&step.acceptance,at:step.state==='deployed'&&step.at||checked,title,state:step.state}
     replace(file(id),JSON.stringify(s))
     return {run,title}
   })
 }
 
-export function teamActivity(){
+export function teamActivity(board=false){
   const dir=local('team-routes')
   if(!fs.existsSync(dir))return []
   return fs.readdirSync(dir).filter(n=>/^[a-f0-9]{32}\.json$/.test(n)).flatMap(n=>{
@@ -191,13 +191,18 @@ export function teamActivity(){
       const job=read(n.slice(0,-5)).job
       if(!job||!job.created)return []
       const time=job.receipt?.checked??job.log.at(-1)?.at??job.created
-      if(Date.now()-time>7*86400000)return []
+      if(!board&&Date.now()-time>7*86400000)return []
       const items=job.log.map((e,i)=>({id:job.id+'-'+i,time:e.at,kind:'chat',title:stageNames[e.stage]+' · '+e.by+(e.revise?' · 退回开发':''),detail:redactLocal(e.evidence)}))
       if(job.receipt)items.push({id:job.id+'-receipt',time:job.receipt.at,kind:'chat',title:'测试发布 · '+job.receipt.title,
         detail:'运行 #'+job.receipt.run+' · '+job.receipt.sha.slice(0,8)+' · 本机回执，不代表业务验收'})
       const summary=job.receipt?.title??stageNames[job.stage]+' · '+roles.map(r=>job.route[r]).join(' → ')
       items.unshift({id:job.id,time:job.created,kind:'chat',title:'指定分工',detail:roles.map(r=>stageNames[r]+' · '+job.route[r]).join(' → ')})
-      return [{client:'Team',session:redactLocal(job.title).slice(0,100),summary,time,errors:job.receipt?.state==='failed'?1:0,handoffs:0,items}]
+      const attention=job.receipt?.state==='failed'||job.receipt?.acceptance||job.receipt?.title.includes('人工验收')||job.log.at(-1)?.revise===true
+      const done=job.stage==='done'&&job.receipt?.state!=='waiting'
+      const r=job.receipt
+      // A poll of the same release can change checked/at without changing its outcome.
+      const taskVersion=createHash('sha256').update(JSON.stringify([job.stage,job.log.length,r?.pipeline,r?.run,r?.sha,r?.state,r?.title,!!r?.acceptance])).digest('hex')
+      return [{taskID:job.id,taskVersion,stage:attention?'attention':done?'done':'active',client:'Team',session:redactLocal(job.title).slice(0,100),summary,time,errors:job.receipt?.state==='failed'?1:0,handoffs:0,items}]
     }catch{return []}
-  }).sort((a,b)=>b.time-a.time).slice(0,20)
+  }).sort((a,b)=>b.time-a.time).slice(0,board?undefined:20)
 }
