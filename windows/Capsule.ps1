@@ -494,6 +494,14 @@ function Show-Trace($session,$verbose,$limit=20){
  $rows=@($session.items|Where-Object{$verbose -or $_.kind -eq 'chat' -or $_.handoff -or $_.status -in 'error','running'})
  foreach($item in ($rows|Select-Object -First $limit)){
   $box=Add-Card $Body
+  if($item.parallel){
+   $group=$item.parallel
+   Add-Label $box ("{0} 路并行 · 重叠 {1:N2} 秒" -f $group.peak,($group.overlap/1000)) 'Mint'
+   foreach($span in ($group.spans|Select-Object -First 6)){
+    Add-Label $box ("↳ {0} · {1:N2} 秒" -f $span.agent,(($span.end-$span.start)/1000)) 'Muted'
+   }
+   if($group.spans.Count -gt 6){Add-Label $box '其余调用见时间线' 'Muted'}
+  }
   $stamp=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$item.time).LocalDateTime.ToString('HH:mm')
   $state=switch($item.status){error{' · 失败'} running{' · 进行中'} ok{' · 成功'} default{''}}
   Add-Label $box "$stamp   $($item.title)$state" 'Mint'
@@ -643,6 +651,10 @@ if($Check){
  Capture-Panel 'desk'
  Invoke-Click $Body.Children[3]
  if($Body.Children.Count -lt 4){throw 'Timeline'}
+ $fork=@{peak=2;overlap=350;spans=@(@{agent='claude';start=0;end=500},@{agent='codex';start=150;end=600})}
+ Show-Trace @{session='Review';items=@(@{time=123456;kind='tool';handoff='codex';title='并行审查';detail='测试记录';parallel=$fork})} $false
+ if($Body.Children[3].Child.Children.Count -lt 5){throw 'Parallel timeline'}
+ Capture-Panel 'parallel'
  render @{kind='desk';data=@{enabled=$false}}
  if($Body.Children.Count -ne 2){throw 'Disabled desk'}
  Set-Open $false

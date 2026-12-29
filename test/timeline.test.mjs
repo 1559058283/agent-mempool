@@ -204,3 +204,21 @@ test('Claude CLI JSON receipt scopes a branch to the matching transcript, not an
   assert.equal(page.items[0].branch[1].status,'ok')
   assert.doesNotMatch(JSON.stringify(page),/PRIVATE|aaaaaaa-/)
 })
+
+test('workbench shows only proven concurrent calls in the same session, no commands or args',t=>{
+  const {root,save}=sandbox(t)
+  const env={PATH:process.env.PATH,HOME:root,USERPROFILE:root,MEMPOOL_HOME:root}
+  const run=(action)=>JSON.parse(execFileSync(process.execPath,['dist/cli.js','desk',action],{env,encoding:'utf8'}))
+  const command=(end,bin)=>native(end,{type:'CommandExecution',command:[bin+' -p PRIVATE'],exit_code:0})
+  save('.codex/sessions/a.jsonl',[meta,command(-1100,'agy'),command(-1000,'claude')])
+  save('.codex/sessions/b.jsonl',[meta,command(-1000,'agy')])
+  assert.equal(run('scan').enabled,false)
+  run('on')
+  const out=run('scan')
+  const groups=out.sessions.flatMap(row=>row.items.flatMap(item=>item.parallel?[item.parallel]:[]))
+  assert.equal(groups.length,1)
+  assert.equal(groups[0].peak,2)
+  assert.equal(groups[0].overlap,220)
+  assert.deepEqual(groups[0].spans.map(s=>s.agent),['antigravity','claude'])
+  assert.doesNotMatch(JSON.stringify(groups),/PRIVATE/)
+})

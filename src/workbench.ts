@@ -1,3 +1,4 @@
+import {markParallel,type Parallel} from './parallel.js'
 import fs from 'node:fs'
 import {local,locked,replace,redactLocal} from './store.js'
 import {discoverAgents} from './discover-agents.js'
@@ -20,9 +21,12 @@ export async function desk(action='status'){
   }
   const sessions=[...groups.values()].map(rows=>{
     const {client,session,time}=rows[0]
+    const agents=rows.map(r=>({agent:r.handoff,label:r.title,started:r.time,
+      at:r.duration==null?undefined:r.time+r.duration,live:r.status==='running'&&r.duration==null,parallel:undefined as Parallel|undefined}))
+    markParallel(agents)
     const chat=rows.find(r=>r.kind==='chat')
     return {client,session,time,summary:chat?.detail||rows[0].title,errors:rows.filter(r=>r.status==='error').length,
-      handoffs:rows.filter(r=>r.handoff).length,items:rows}
+      handoffs:rows.filter(r=>r.handoff).length,items:rows.map((r,i)=>agents[i].parallel?{...r,parallel:agents[i].parallel}:r)}
   })
   const agents=(await discoverAgents(sessions.map(s=>s.client))).map(({client,name,connected})=>({client,name,connected}))
   const file=local('agent-messages.json')

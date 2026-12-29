@@ -789,6 +789,13 @@ private struct DeskReport:Decodable {
         let status,handoff:String?
         let time:Double
         let branch:[Action]?
+        let parallel:Overlap?
+        struct Overlap:Decodable {
+            struct Span:Decodable { let start,end:Double; let agent:String; let track:Int }
+            let peak:Int
+            let overlap:Double
+            let spans:[Span]
+        }
     }
     struct Session:Decodable {
         let client,session,summary:String
@@ -844,6 +851,7 @@ private struct DeskView:View {
                 let rows=session.items.filter{detail || $0.kind=="chat" || $0.handoff != nil || $0.status=="error" || $0.status=="running"}
                 if rows.isEmpty {Text("本段只有执行明细，可在上方展开。").foregroundStyle(muted)}
                 ForEach(rows.prefix(limit)){ item in
+                    if let group=item.parallel {parallel(group)}
                     event(item)
                     if let branch=item.branch {
                         ForEach(branch){child in event(child).padding(.leading,Design.xl)}
@@ -856,10 +864,51 @@ private struct DeskView:View {
         }.font(Design.body).frame(maxWidth:.infinity,alignment:.leading)
         .onAppear{read(settings ? "status":"scan")}
     }
+    private func parallel(_ group:DeskReport.Action.Overlap)->some View {
+        let rows=Array(group.spans.prefix(6))
+        return VStack(alignment:.leading,spacing:Design.s) {
+            HStack {
+                Label("\(group.peak) 路并行",systemImage:"arrow.triangle.branch").font(Design.emphasis)
+                Spacer()
+                Text(String(format:"重叠 %.2f 秒",group.overlap/1000)).font(Design.caption).foregroundStyle(mint)
+            }
+            HStack(spacing:Design.s) {
+                Canvas { ctx,size in
+                    for (i,span) in rows.enumerated() {
+                        let x=Design.xs+CGFloat(1+min(span.track,2))*Design.s
+                        let y=(CGFloat(i)+0.5)*Design.xl
+                        let color=span.track==0 ? mint:span.track==1 ? Color.blue:muted
+                        var rail=Path()
+                        rail.move(to:CGPoint(x:Design.xs,y:0))
+                        rail.addCurve(to:CGPoint(x:x,y:y),control1:CGPoint(x:Design.xs,y:Design.s),control2:CGPoint(x:x,y:y-Design.s))
+                        rail.addCurve(to:CGPoint(x:Design.xs,y:size.height),control1:CGPoint(x:x,y:y+Design.s),control2:CGPoint(x:Design.xs,y:size.height-Design.s))
+                        ctx.stroke(rail,with:.color(color),lineWidth:1)
+                        ctx.fill(Path(ellipseIn:CGRect(x:x-3,y:y-3,width:6,height:6)),with:.color(color))
+                    }
+                }.frame(width:Design.xl+Design.s,height:Design.xl*CGFloat(rows.count)).accessibilityHidden(true)
+                VStack(spacing:0) {
+                    ForEach(rows.indices,id:\.self){i in
+                        let span=rows[i]
+                        HStack(spacing:Design.s) {
+                            ProviderMark(id:span.agent,size:Design.l,colorLogo:true)
+                            Text(span.agent=="antigravity" ? "Antigravity":span.agent=="claude" ? "Claude Code":"Codex")
+                            Spacer()
+                            Text(String(format:"%.2f 秒",(span.end-span.start)/1000)).foregroundStyle(muted)
+                        }.font(Design.caption).frame(height:Design.xl)
+                    }
+                }
+            }
+            if group.spans.count>rows.count {Text("其余 \(group.spans.count-rows.count) 次调用见时间线").font(Design.caption).foregroundStyle(muted)}
+        }.padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+    }
     private func event(_ item:DeskReport.Action)->some View {
         HStack(alignment:.top,spacing:Design.s){
             VStack(spacing:Design.xs){
-                Image(systemName:item.handoff != nil ? "arrow.triangle.branch":item.kind=="chat" ? "text.bubble":item.kind=="file" ? "doc":"terminal").frame(width:20)
+                if let id=item.handoff {
+                    ProviderMark(id:id,size:Design.icon,colorLogo:true).frame(width:20)
+                } else {
+                    Image(systemName:item.kind=="chat" ? "text.bubble":item.kind=="file" ? "doc":"terminal").frame(width:20)
+                }
                 Rectangle().fill(rule).frame(width:1)
             }.foregroundStyle(item.status=="error" ? amber:mint)
             VStack(alignment:.leading,spacing:Design.xs){
