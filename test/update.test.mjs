@@ -80,3 +80,19 @@ test('download from codeload or Git fallback only installs matching versions',t=
   assert.equal(run('offline').status,22)
   assert.equal(run('fallback','v1.2.4').status,3)
 })
+
+test('Mac and Windows advertise the same downloadable version as the installer',()=>{
+  const read=file=>fs.readFileSync(file,'utf8').trim()
+  const {version}=JSON.parse(read('package.json'))
+  const lock=JSON.parse(read('package-lock.json'))
+  assert.match(version,/^\d+\.\d+\.\d+$/)
+  assert.equal(lock.version,version)
+  assert.equal(lock.packages[''].version,version)
+  assert.equal(read('release.txt'),'v'+version)
+  assert.equal(read('windows/version.txt'),version)
+  for(const suffix of ['', 'Windows-Preview-']){
+    const url='/releases/download/v'+version+'/Mempool-'+suffix+version+'.zip'
+    assert.ok(read('README.md').includes(url))
+    if(suffix)assert.ok(read('windows/README.md').includes(url))
+  }
+})

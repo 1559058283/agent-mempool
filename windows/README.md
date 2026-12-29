@@ -1,10 +1,11 @@
-# Mempool · Windows 预览版 0.7.2
+# Mempool · Windows 预览版 0.7.3
 
 Windows 10/11 桌面，Node.js 20+，Windows PowerShell 5.1 和 WPF。解压后双击 windows/Start.cmd。企业策略禁止未签名脚本时，请让 IT 审核或签名，勿关闭安全策略。源码安装先在根目录 npm ci，再运行 npx tsc。内测压缩包已带编译后的 JS 和 yaml。
 
-旧版没有自动更新。先退出旧版，[下载 0.7.2 压缩包](https://github.com/1559058283/agent-mempool/releases/download/v0.7.2/Mempool-Windows-Preview-0.7.2.zip)，解压到新目录并运行 windows/Start.cmd。个人记忆仍保存在用户目录。若 MCP 连接指向旧目录，请改成新版路径并重启客户端。新版在「用量 → 管理显示」可检查版本并打开发布页，不会自动下载执行。
+旧版没有自动更新。先退出旧版，[下载 0.7.3 压缩包](https://github.com/1559058283/agent-mempool/releases/download/v0.7.3/Mempool-Windows-Preview-0.7.3.zip)，解压到新目录并运行 windows/Start.cmd。个人记忆仍保存在用户目录。若 MCP 连接指向旧目录，请改成新版路径并重启客户端。新版在「用量 → 管理显示」可检查版本并打开发布页，不会自动下载执行。
 
-- 工作台默认关闭。打开后可以扫描本机 AI、查看时间线和本机交接。双会话登记步骤见[使用指南](../README.md)。扫描不会自动连接其他 AI。
+- 「工作台 → 任务」无需账号或项目，支持新增、改名、完成、回收和恢复。个人任务不会自动交给 AI。
+- 「工作台 → 会话与协作」默认关闭。启用后可以扫描本机 AI、查看时间线和本机交接。双会话登记步骤见[使用指南](../README.md)。扫描不会自动连接其他 AI。
 - 链接按分类、专题整理，点「···」可复制或置顶。记忆页可写个人笔记、浏览项目笔记和选择会话归档。归档不会触发模型提炼。
 - 同事页可用连接码添加联系人，点姓名查授权笔记。查询记录分「我查对方」和「对方查我」。传文件先选文件，再点同事核对设备和内容。
 - 拖动胶囊标题，悬停展开，Esc 收起，× 退出。Codex 读取本机日志，反重力需要 agy.exe 已登录并支持 usage --json。Codex、Claude Code 和 Antigravity 读数每五分钟刷新一次。服务失败时不使用 Pacer 的读数。
