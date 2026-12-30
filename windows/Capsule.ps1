@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName PresentationFramework
 [xml]$layout=Get-Content (Join-Path $PSScriptRoot 'Capsule.xaml') -Raw -Encoding UTF8
 $w=[Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($layout))
-foreach($n in 'Panel Bar Body Nav Status Summary Receipt Reload Fold Pin ExitButton Scroller'.Split(' ')){
+foreach($n in 'Panel Bar Body Nav Status Summary Receipt Reload Fold Pin ExitButton Scroller Review ReviewTitle ReviewFilter Topics Reading Decisions Approve Reject ReviewScroll'.Split(' ')){
  Set-Variable -Name $n -Value $w.FindName($n)
 }
 $version=(Get-Content (Join-Path $PSScriptRoot 'version.txt') -Raw).Trim()
@@ -28,7 +28,7 @@ Set-Theme
 $area=[Windows.SystemParameters]::WorkArea
 $w.Left=$area.Right-$w.Width-20
 $w.Top=$area.Top+20
-$Panel.Height=[Math]::Min(508.0,$area.Height-110)
+$Panel.Height=[Math]::Min(552.0,$area.Height-110)
 function Set-Open($open){
  if(!$Check -and [Windows.SystemParameters]::ClientAreaAnimation){
   $Panel.BeginAnimation([Windows.UIElement]::OpacityProperty,$null)
@@ -46,7 +46,7 @@ function Set-Open($open){
  $right=$w.Left+$w.Width
  $Panel.Visibility=if($open){'Visible'}else{'Collapsed'}
  $Fold.Content=if($open){'⌃'}else{'⌄'}
- $w.Width=if($open){460}else{292}
+ $w.Width=if(!$open){292}elseif($Review.Visibility -eq 'Visible'){[Math]::Min(840.0,$area.Width)}else{460}
  $bounds=[Windows.SystemParameters]::WorkArea
  if($right -ge $bounds.Left -and $right -le $bounds.Right){
   $w.Left=[Math]::Max($bounds.Left,$right-$w.Width)
@@ -138,7 +138,7 @@ function showHistory($report){
 }
 function Add-Label($parent,$value,$tone='Ink',$size=13){
  $t=[Windows.Controls.TextBlock]::new()
- $t.Text=$value;$t.FontSize=$size;$t.Margin='6,5';$t.TextWrapping='Wrap'
+ $t.Text=[string]$value;$t.FontSize=$size;$t.Margin='6,5';$t.TextWrapping='Wrap'
  if($size -ge 15){$t.FontWeight='SemiBold'}
  $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,$tone)
  [void]$parent.Children.Add($t)
@@ -182,58 +182,119 @@ function Add-Field($parent,$label,$max=160){
  return $field
 }
 $cache=@{}
-$page='用量'
+$page='概览'
 $sub=''
 $staged=''
 $holding=$false
 $askBusy=$false
 $sending=$false
+function Add-Bar($parent,$percent){
+ $track=[Windows.Controls.Border]::new()
+ $track.Margin='6,2,6,4';$track.Height=4;$track.CornerRadius=2
+ $track.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Hover')
+ $fill=[Windows.Controls.Border]::new()
+ $fill.HorizontalAlignment='Left';$fill.CornerRadius=2
+ $fill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Mint')
+ $track.Tag=[Math]::Max(0,[Math]::Min(100,[int]$percent));$track.Child=$fill
+ $track.Add_SizeChanged({$this.Child.Width=$this.ActualWidth*$this.Tag/100})
+ [void]$parent.Children.Add($track)
+}
+function Add-Pair($parent,$title,$detail,$tone='Mint'){
+ $row=[Windows.Controls.DockPanel]::new()
+ [void]$parent.Children.Add($row)
+ Add-Label $row $detail $tone 13
+ [Windows.Controls.DockPanel]::SetDock($row.Children[0],'Right')
+ Add-Label $row $title 'Ink' 13
+ $row.Children[1].FontWeight='SemiBold'
+}
+function Show-Sessions {
+ Show-Page '工作台' '时间线'
+}
 function Show-Meter {
  $v=$cache.meter
- $lines=@{}
- $lines.Codex=quotaText $v.codex
- $lines.Claude=quotaText $v.claude
  $q=$cache.quota
- $lines.Antigravity=if($q.state -eq 'ready'){(@(foreach($b in $q.snapshot.buckets){"$($b.name)   $(quotaText $b.windows)"}) -join [Environment]::NewLine)}else{'暂无读数 · 请检查 agy 登录'}
+ $readings=@{Codex=$v.codex;Claude=$v.claude;Antigravity=@()}
+ if($q.state -eq 'ready'){$readings.Antigravity=@(foreach($b in $q.snapshot.buckets){$b.windows})}
  $Summary.Text='Mempool'
+ $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+ $valid=@{}
  foreach($name in 'Codex','Claude','Antigravity'){
-  if($options[$name] -and $lines[$name] -match '\d+%'){$Summary.Text="$name   $($lines[$name].Split([char]10)[0])";break}
+  $valid[$name]=@($readings[$name]|Where-Object{$_ -and (!$_.resets_at -or $_.resets_at -gt $now)}|Sort-Object minutes -Descending)
+  if($options[$name] -and $valid[$name].Count -and $Summary.Text -eq 'Mempool'){$Summary.Text="$name   $(quotaText $valid[$name])"}
  }
- if($page -ne '用量' -or $sub){return}
+ if($page -ne '概览' -or $sub){return}
  $Body.Children.Clear()
+ $active=@($v.tasks|Where-Object{$_ -and !$_.done}).Count
+ $state=if(!$v){'正在读取会话'}elseif($active){"●  $active 项运行中"}else{'●  当前空闲'}
+ $today=if($options.Total -and $v){'今日输出  {0:N0}  Token' -f [long]$v.output}else{''}
+ $bar=Add-Card $Body
+ $bar.Parent.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Wash')
+ $bar.Parent.Padding=3
+ Add-Pair $bar $state $today 'Ink'
  $row=Add-Row $Body
- Add-Label $row '额度与余额' 'Ink' 15
- Add-Action $row '管理显示' {Show-Page '用量' '管理显示'}
- $box=Add-Card $Body
- foreach($name in 'Codex','Claude','Antigravity'){
-  if(!$options[$name]){continue}
-  $row=Add-Row $box
-  Add-Label $row $(if($name -eq 'Claude'){'Claude Code'}else{$name}) 'Ink' 14
-  Add-Label $row $lines[$name] 'Mint' 12
-  if($lines[$name] -match '(\d+)%'){
-   $track=[Windows.Controls.Border]::new()
-   $track.Margin='6,0,6,8';$track.Height=5;$track.CornerRadius=3
-   $track.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Hover')
-   $fill=[Windows.Controls.Border]::new()
-   $fill.HorizontalAlignment='Left';$fill.CornerRadius=3
-   $fill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Mint')
-   $track.Tag=[Math]::Min(100,[int]$Matches[1]);$track.Child=$fill
-   $track.Add_SizeChanged({$this.Child.Width=$this.ActualWidth*$this.Tag/100})
-   $track.ToolTip='首个额度窗口剩余 '+$track.Tag+'%'
-   [void]$box.Children.Add($track)
+ Add-Label $row '最近会话' 'Ink' 15
+ Add-Action $row '全部会话  ›' {Show-Sessions}
+ foreach($t in @($v.tasks|Select-Object -First 3)){
+  if(!$t){continue}
+  $box=Add-Card $Body
+  $name=switch($t.client){codex{'Codex'} claude{'Claude Code'} antigravity{'Antigravity'} default{[string]$t.client}}
+  $title=if($t.title){$t.title}else{"$name 会话"}
+  $state=if($t.done){'已完成'}elseif($null -ne $t.percent){"运行中  $($t.percent)%"}else{'运行中'}
+  Add-Pair $box $title $state $(if($t.done){'Muted'}else{'Mint'})
+  $heading=$box.Children[0].Children[1]
+  $heading.TextWrapping='NoWrap';$heading.TextTrimming='CharacterEllipsis';$heading.ToolTip=$title
+  $duration=''
+  if($t.start -gt 0 -and $t.at -ge $t.start){
+   $elapsed=[Math]::Max(1.0,($t.at-$t.start)/1000)
+   $duration='{0:N1} t/s   {1}:{2:00}' -f ($t.output/$elapsed),[Math]::Floor($elapsed/60),([int][Math]::Floor($elapsed)%60)
+  }
+  Add-Pair $box $name $duration 'Muted'
+  if(!$t.done -and $null -ne $t.percent){Add-Bar $box $t.percent}
+ }
+ $row=Add-Row $Body
+ Add-Label $row '剩余额度' 'Ink' 15
+ Add-Action $row '管理显示' {Show-Page '概览' '管理显示'} $null $true
+ $visible=@('Codex','Claude','Antigravity'|Where-Object{$options[$_]})
+ if($visible.Count){$grid=Add-Row $Body $visible.Count}
+ foreach($name in $visible){
+  Add-Action $grid $name {
+   $script:expandedMeter=if($expandedMeter -ne $this.Tag){$this.Tag}else{''}
+   Show-Meter
+  } $name
+  $btn=$grid.Children[$grid.Children.Count-1]
+  $btn.Padding='3,5';$btn.HorizontalContentAlignment='Stretch'
+  $btn.SetResourceReference([Windows.Controls.Button]::BackgroundProperty,$(if($expandedMeter -eq $name){'Wash'}else{'Card'}))
+  $tile=[Windows.Controls.StackPanel]::new();$btn.Content=$tile
+  Add-Label $tile "$name  ›"
+  $tile.Children[0].FontWeight='SemiBold'
+  $first=$valid[$name][0]
+  if($first){
+   $remaining=[math]::Round($first.remaining)
+   $period=switch($first.minutes){300{'5 小时'} 10080{'7 天'} default{"$($first.minutes) 分"}}
+   Add-Pair $tile "$remaining%" $period 'Muted'
+   Add-Bar $tile $remaining
+   if($first.resets_at){
+    $span=[TimeSpan]::FromSeconds($first.resets_at-$now)
+    $reset=if($span.Days){"$($span.Days)天$($span.Hours)小时"}else{"$($span.Hours)小时$($span.Minutes)分"}
+    Add-Label $tile "$reset 后重置" 'Muted' 12
+   }
+  }else{Add-Label $tile '暂无读数' 'Muted'}
+ }
+ if($expandedMeter -and $options[$expandedMeter]){
+  $box=Add-Card $Body
+  if($expandedMeter -eq 'Antigravity'){
+   if($q.state -ne 'ready'){Add-Label $box '请检查 agy 登录' 'Muted'}
+   else{foreach($b in $q.snapshot.buckets){Add-Pair $box $b.name (quotaText $b.windows)}}
+  }else{
+   Add-Pair $box $expandedMeter (quotaText $valid[$expandedMeter])
+   if($options.Total){Add-Pair $box '今日总用量' ('{0:N0} Token' -f $(if($expandedMeter -eq 'Claude'){$v.claudeTokens}else{$v.tokens})) 'Muted'}
   }
  }
- if($options.Total){
-  $box=Add-Card $Body
-  Add-Label $box '今日 Token' 'Muted' 12
-  Add-Label $box ('{0:N0}' -f ([long]$v.tokens+[long]$v.claudeTokens)) 'Ink' 22
-  Add-Label $box ("Codex  {0:N0}      Claude Code  {1:N0}" -f [long]$v.tokens,[long]$v.claudeTokens) 'Muted' 12
- }
- foreach($item in $v.tasks){Add-Label $Body "$($item.client)  ·  $($item.title)  $($item.percent)%"}
  Add-Action $Body '知识库使用情况   ›' {send 'history'}
+ if($cache.reviewCount){Add-Action $Body "$($cache.reviewCount) 条记忆建议待审核  ›" {Show-Page '记忆' '审核'} $null $true}
 }
 function Show-Settings {
- Add-Action $Body '‹  管理显示' {Show-Page '用量'}
+ Add-Action $Body '‹  管理显示' {Show-Page '概览'}
  $box=Add-Card $Body
  foreach($k in 'Codex','Claude','Antigravity','Total','Dark'){
   $c=[Windows.Controls.CheckBox]::new()
@@ -244,12 +305,78 @@ function Show-Settings {
  }
  Add-Label $Body "Windows 预览版  $version" 'Muted' 12
  Add-Action $Body '检查更新' {$Status.Text='正在检查…';send 'update'} $null $true
- Add-Action $Body '打开 Windows 发布页' {Start-Process 'https://github.com/1559058283/agent-mempool/releases?q=windows'}
+ Add-Action $Body '打开 Windows 发布页' {Start-Process 'https://github.com/1559058283/agent-mempool/releases/latest'}
 }
+function Read-Copy($value){
+ return (([string]$value -replace '(?m)^\s*(?:#{1,6}\s+|[-*]\s+|\d+\.\s+)','' -replace '\*\*|`|</?(USER_REQUEST|ADDITIONAL_METADATA)>','' -replace '\[([^\]]+)\]\([^)]+\)','$1').Trim())
+}
+function Add-Disclosure($parent,$label,$text){
+ $exp=[Windows.Controls.Expander]::new()
+ $exp.Header=$label;$exp.Margin='6,10'
+ $exp.SetResourceReference([Windows.Controls.Control]::ForegroundProperty,'Muted')
+ $wrap=[Windows.Controls.StackPanel]::new()
+ Add-Label $wrap $text
+ $exp.Content=$wrap;[void]$parent.Children.Add($exp)
+}
+function Show-Topics {
+ $Topics.Children.Clear();$Reading.Children.Clear();$ReviewScroll.ScrollToTop()
+ $items=@($cache.reviews|Where-Object{$_ -and ("$($_.title) $($_.repo)").IndexOf($ReviewFilter.Text.Trim(),[StringComparison]::OrdinalIgnoreCase) -ge 0})
+ $ReviewTitle.Text="记忆建议  ·  $($items.Count)"
+ $Decisions.Visibility='Collapsed'
+ if(!$items.Count){
+  Add-Label $Reading $(if($ReviewFilter.Text){'没有匹配的建议'}else{'暂无待审核建议'}) 'Muted'
+  return
+ }
+ if($items.id -notcontains $selectedDraft){$script:selectedDraft=$items[0].id}
+ $labels=@{PRUNE='停用旧卡';SUPERSEDE='替换旧卡';UPDATE_CARD='更新旧卡';ADD_RULE='写入记忆'}
+ foreach($item in $items){
+  $selected=$item.id -eq $selectedDraft
+  $topic=Read-Copy $item.title
+  if($topic.Length -gt 42){$topic=$topic.Substring(0,42)+'…'}
+  Add-Action $Topics $topic {$script:selectedDraft=$this.Tag;Show-Topics} $item.id $selected "$($labels[$item.action])  ·  $($item.repo)"
+  if($selected){$d=$item}
+ }
+ Add-Pair $Reading $d.repo $(if($d.verified){'来源已核验'}else{'来源待核实'}) 'Muted'
+ $content=Read-Copy $d.body
+ $lead=($content -split '[。\r\n]'|Where-Object{$_.Trim()}|Select-Object -First 1)
+ if(!$lead -or $lead.Length -gt 120){$lead=Read-Copy $d.title}
+ $box=Add-Card $Reading
+ $box.Parent.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Wash')
+ Add-Label $box '结论' 'Mint'
+ Add-Label $box ($lead -replace '^(核心)?结论[：:]\s*','') 'Ink' 15
+ $rest=if($content.StartsWith($lead)){$content.Substring($lead.Length).TrimStart([char[]]"。 `r`n")}else{$content}
+ if($rest){
+  Add-Label $Reading '适用条件与说明' 'Muted'
+  Add-Label $Reading $(if($rest.Length -gt 180){$rest.Substring(0,180)+'…'}else{$rest})
+ }
+ if($d.reason){Add-Label $Reading '原因' 'Muted';Add-Label $Reading (Read-Copy $d.reason)}
+ if($d.before){Add-Disclosure $Reading $(if($d.action -eq 'ADD_RULE'){'相关旧卡 · 将保留'}else{'原有内容'}) (Read-Copy $d.before)}
+ if($d.evidence.Count){Add-Disclosure $Reading "查看证据 · $($d.evidence.Count)" ($d.evidence -join "`n")}
+ Add-Disclosure $Reading '查看完整建议' "$($d.title)`n$($d.body)"
+ $Approve.Content=$labels[$d.action];$Approve.Tag=$d.id;$Reject.Tag=$d.id
+ $Decisions.Visibility='Visible';$Decisions.IsEnabled=!$deciding
+}
+function Decide-Memory($key,$intent){
+ if($deciding -or !$key -or $key -ne $selectedDraft){return}
+ $title=($cache.reviews|Where-Object{$_.id -eq $key}).title
+ $verb=if($intent -eq 'approve'){$Approve.Content}else{'丢弃建议'}
+ $script:choosing=$true
+ try{
+  if([Windows.MessageBox]::Show($w,"$verb「$title」？",'确认审核','YesNo','Question','No') -ne 'Yes'){return}
+  $script:deciding=$true;$Decisions.IsEnabled=$false
+  send 'decide' $intent $key
+ }finally{$script:choosing=$false}
+}
+$Approve.Add_Click({Decide-Memory $this.Tag 'approve'})
+$Reject.Add_Click({Decide-Memory $this.Tag 'reject'})
+$ReviewFilter.Add_TextChanged({Show-Topics})
 function Show-Library {
  $isLink=$page -eq '链接'
  $choices=if($isLink){'分类','专题','从会话收录'}else{'我的笔记','写笔记','会话归档'}
  if(!$sub){$script:sub=$choices[0]}
+ if(!$isLink){
+  Add-Action $Body "记忆审核  ·  $([int]$cache.reviewCount)   ›" {Show-Page '记忆' '审核'} $null $true
+ }
  $row=Add-Row $Body 3
  foreach($x in $choices){Add-Action $row $x {Show-Page $page $this.Tag} $x ($sub -eq $x)}
  if($sub -eq '写笔记'){
@@ -372,6 +499,78 @@ function Show-People {
  [void]$Body.Children.Add($people)
  Show-Roster
 }
+$scopeNames=[ordered]@{project='项目笔记';personal='个人笔记';hot='任务快照';cold='归档会话'}
+$engineNames=[ordered]@{'local-bm25'='BM25';xerj='Xerj';sag2='SAG2';fts5='FTS5';minisearch='MiniSearch'}
+function Save-Share($peer,$action,$keys,$warning){
+ if($sharing){fileNotice '正在保存，请稍候';return}
+ if($warning){
+  $script:choosing=$true
+  try{
+   if([Windows.MessageBox]::Show($w,"$($peer.label) · $($peer.id)`n$warning",'确认共享设置','YesNo','Question','No') -ne 'Yes'){return}
+  }finally{$script:choosing=$false}
+ }
+ $script:sharing=$true
+ send 'sharing' (@{action=$action;keys=@($keys|Where-Object{$_})}|ConvertTo-Json -Compress) $peer.id
+}
+function Add-Preference($parent,$label,$checked,$data,$handler){
+ $c=[Windows.Controls.CheckBox]::new()
+ $c.Tag=$data;$c.Content=$label;$c.IsChecked=[bool]$checked
+ $c.Add_Click($handler)
+ [void]$parent.Children.Add($c)
+}
+function Show-Share($peer){
+ $script:sub='权限';$script:peerID=$peer.id
+ $Body.Children.Clear()
+ Add-Action $Body '‹  返回联系人' {Show-Page '同事'}
+ Add-Pair $Body $peer.label $(if($peer.canAsk){'对方已授权查询'}else{'暂不可查询对方'}) 'Muted'
+ $box=Add-Card $Body
+ $all=@($scopeNames.Keys|Where-Object{$peer.layers -notcontains $_}).Count -eq 0
+ Add-Preference $box '向对方开放全部知识库' $all $peer {
+  $open=$this.IsChecked;$this.IsChecked=!$open
+  if($open){Save-Share $this.Tag 'scope-layers' $scopeNames.Keys '允许查询全部项目和个人笔记、任务快照及归档会话，包含后续新增内容。确认开放吗？'}
+  else{Save-Share $this.Tag 'scope-none' @() '收回所有知识库查询权限，包括已选笔记。保留文件传输。'}
+ }
+ if($peer.selected){Add-Label $box "另有 $($peer.selected) 条单独授权的笔记" 'Muted'}
+ $grid=Add-Row $box
+ foreach($key in $scopeNames.Keys){
+  Add-Action $grid $scopeNames[$key] {
+   $r=$this.Tag.peer;$k=$this.Tag.key
+   $picks=if($r.layers -contains $k){@($r.layers|Where-Object{$_ -ne $k})}else{@($r.layers)+$k}
+   $warning=if($r.layers -notcontains $k){"向对方开放「$($scopeNames[$k])」，包含后续新增内容。"}else{"取消共享「$($scopeNames[$k])」？"}
+   Save-Share $r 'scope-layers' $picks $warning
+  } @{peer=$peer;key=$key} ($peer.layers -contains $key)
+ }
+ if($peer.selected -or $peer.layers.Count){Add-Action $box '收回全部共享' {Save-Share $this.Tag 'scope-none' @() '收回包括单独授权笔记在内的全部共享？'} $peer}
+ $box=Add-Card $Body
+ $enabled=if($null -eq $peer.engines){$engineNames.Keys}else{$peer.engines}
+ Add-Pair $box '允许对方使用的检索引擎' "已选 $($enabled.Count) 项"
+ $grid=Add-Row $box
+ foreach($key in $engineNames.Keys){
+  $checked=$enabled -contains $key
+  $title=if($checked){"✓  $($engineNames[$key])"}else{$engineNames[$key]}
+  Add-Action $grid $title {
+   $k=$this.Tag.key;$old=$this.Tag.enabled
+   $picks=if($old -contains $k){@($old|Where-Object{$_ -ne $k})}else{@($old)+$k}
+   Save-Share $this.Tag.peer 'engines-set' $picks ''
+  } @{peer=$peer;key=$key;enabled=@($enabled)} $checked
+ }
+ Add-Preference $box '允许对方使用 Zev 评分' $peer.peerZev $peer {
+  $open=$this.IsChecked;$this.IsChecked=!$open
+  if($open){Save-Share $this.Tag 'zev-on' @() '问题和授权片段可能发送到云端并产生费用，允许使用 Zev 吗？'}
+  else{Save-Share $this.Tag 'zev-off' @() ''}
+ }
+ $box.Children[$box.Children.Count-1].IsEnabled=$peer.peerZev -or (($enabled -contains 'sag2') -and ($peer.layers.Count -or $peer.selected))
+ Add-Preference $box '允许对方记录我的脱敏提问' $peer.auditQuestion $peer {
+  $open=$this.IsChecked;$this.IsChecked=!$open
+  if($open){Save-Share $this.Tag 'audit-on' @() '允许对方保存后续脱敏提问？'}
+  else{Save-Share $this.Tag 'audit-off' @() ''}
+ }
+ Add-Preference $box '优先查询这位同事的笔记' $peer.backendDefault $peer {
+  $open=$this.IsChecked;$this.IsChecked=!$open
+  if($open){Save-Share $this.Tag 'backend-on' @() '向这位同事发送相关的后端知识查询？'}
+  else{Save-Share $this.Tag 'backend-off' @() ''}
+ }
+}
 function Show-Roster {
  $people.Children.Clear()
  $files=$sub -eq '传文件'
@@ -381,10 +580,11 @@ function Show-Roster {
  foreach($r in $rows){
   $suffix=$r.id.Substring([Math]::Max(0,$r.id.Length-6))
   $hint=if($files){if(!$r.canSend){'等待连接'}elseif($sending){'发送中…'}elseif(!$staged){'可接收'}else{'发送给这位同事'}}elseif($r.canAsk){'查授权笔记  ›'}else{'未开放查询'}
-  Add-Action $people $r.label {
+  $parent=if($files){$people}else{Add-Card $people}
+  Add-Action $parent $r.label {
    if($sub -eq '传文件'){Send-Staged $this.Tag}else{Show-Query $this.Tag}
   } $r $false "$suffix   ·   $hint"
-  $person=$people.Children[$people.Children.Count-1]
+  $person=$parent.Children[$parent.Children.Count-1]
   $avatar=[Windows.Controls.Border]::new()
   $avatar.Width=36;$avatar.Height=36;$avatar.CornerRadius=18;$avatar.Margin='4,0,8,0'
   $avatar.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Wash')
@@ -398,6 +598,21 @@ function Show-Roster {
   [void]$tile.Children.Add($avatar);[void]$tile.Children.Add($desc)
   $person.Content=$tile
   $person.IsEnabled=if($files){$r.canSend -and $staged -and !$sending}else{[bool]$r.canAsk}
+  if(!$files){
+   $row=Add-Row $parent
+   Add-Action $row '查共享笔记' {Show-Query $this.Tag} $r $true
+   $row.Children[0].IsEnabled=[bool]$r.canAsk
+   Add-Action $row '传文件' {Show-Page '同事' '传文件'}
+   $scope=if($r.layers.Count -eq 4){'全部知识库'}elseif($r.layers.Count -or $r.selected){'部分知识库'}else{'未开放'}
+   Add-Pair $parent '我共享给对方' $scope
+   Add-Pair $parent '对方共享给我' $(if($r.canAsk){'已授权查询'}else{'暂不可查询'}) 'Muted'
+   $row=Add-Row $parent 3
+   Add-Action $row '共享设置' {Show-Share $this.Tag} $r
+   foreach($key in 'outgoing','history'){
+    $title=if($key -eq 'outgoing'){'我查对方'}else{'对方查我'}
+    Add-Action $row "$title $($r.$key.Count)" { $script:sub='记录';Show-Receipts $this.Tag.id $this.Tag.key } @{id=$r.id;key=$key}
+   }
+  }
  }
 }
 function Set-Staged($path){
@@ -468,8 +683,11 @@ function Edit-LocalTask($item=$null){
 function Show-Inbox {
  $Body.Children.Clear()
  $row=Add-Row $Body
- Add-Action $row '新建任务' {Edit-LocalTask} $null $true
- Add-Action $row '会话与协作' {$script:sub='时间线';Show-Desk;send 'desk' 'scan'}
+ Add-Action $row '任务' {Show-Inbox} $null $true
+ Add-Action $row '会话与协作' {Show-Sessions}
+ $row=Add-Row $Body
+ Add-Label $row '任务看板' 'Ink' 15
+ Add-Action $row '＋  新建任务' {Edit-LocalTask} $null $true
  if(!$cache.tasks){Add-Label $Body '正在读取本机任务…';return}
  $row=Add-Row $Body 3
  $groups=@{'当前'=@();'已完成'=@();'回收站'=@()}
@@ -481,22 +699,39 @@ function Show-Inbox {
   Add-Action $row "$key  $($groups[$key].Count)" {$script:taskFilter=$this.Tag;Show-Inbox} $key ($key -eq $taskFilter)
  }
  if($cache.tasks.skipped){Add-Label $Body '部分流程未能读取，请刷新核对。' 'Muted'}
- if(!$groups[$taskFilter].Count){Add-Label $Body $(if($taskFilter -eq '当前'){'新建第一条待办，无需项目或账号。'}else{'这里还没有任务。'}) 'Muted'}
+ $script:inboxItems=$groups[$taskFilter]
+ $script:taskSearch=Add-Field $Body '搜索任务或项目'
+ $script:matchesPanel=[Windows.Controls.StackPanel]::new()
+ [void]$Body.Children.Add($matchesPanel)
+ $taskSearch.Add_TextChanged({Show-Matches})
+ Show-Matches
+}
+function Show-Matches {
+ $matchesPanel.Children.Clear()
+ $term=$taskSearch.Text.Trim()
+ $rows=@($inboxItems|Where-Object{("$($_.title) $($_.label) $($_.detail)").IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -ge 0})
+ if(!$rows.Count){Add-Label $matchesPanel $(if($term){'没有匹配的任务'}elseif($taskFilter -eq '当前'){'新建第一条待办，无需项目或账号。'}else{'这里还没有任务。'}) 'Muted'}
  $last=''
- foreach($t in $groups[$taskFilter]){
+ foreach($t in $rows){
   if($taskFilter -eq '当前' -and $last -ne $t.state){
    $last=$t.state
-   Add-Label $Body (@{'attention'='需要你处理';'active'='进行中';'todo'='待办'}[$last]) 'Ink' 13
+   $caption=@{'attention'='需要你处理';'active'='进行中';'todo'='待办'}[$last]
+   $count=@($rows|Where-Object{$_.state -eq $last}).Count
+   Add-Label $matchesPanel "$caption  ·  $count" 'Muted'
   }
-  $card=Add-Card $Body
+  $card=Add-Card $matchesPanel
   if($t.trashed){
    Add-Label $card $t.title
    Add-Action $card '恢复' {Invoke-LocalTask 'restore' $this.Tag} $t $true
-   continue
-  }
-  if($t.source -eq 'local'){
-   Add-Label $card $t.title
-   $actionRow=Add-Row $card 4
+  }elseif($t.source -eq 'local'){
+   $exp=[Windows.Controls.Expander]::new()
+   $exp.SetResourceReference([Windows.Controls.Control]::ForegroundProperty,'Ink')
+   $exp.Header=[Windows.Controls.TextBlock]::new()
+   $exp.Header.Text=$t.title;$exp.Header.FontWeight='SemiBold';$exp.Header.TextWrapping='Wrap'
+   $exp.Margin='4,5'
+   [void]$card.Children.Add($exp)
+   $actionRow=[Windows.Controls.Primitives.UniformGrid]::new()
+   $actionRow.Columns=4;$exp.Content=$actionRow
    if($t.state -eq 'todo'){Add-Action $actionRow '进行中' {Invoke-LocalTask 'active' $this.Tag} $t}
    if($t.state -ne 'todo'){Add-Action $actionRow '移回待办' {Invoke-LocalTask 'todo' $this.Tag} $t}
    if($t.state -ne 'done'){Add-Action $actionRow '完成' {Invoke-LocalTask 'done' $this.Tag} $t $true}
@@ -585,11 +820,13 @@ function Show-Trace($session,$verbose,$limit=20){
  if(!$rows.Count){Add-Label $Body '本段只有执行明细，可在上方展开。'}
  if($rows.Count -gt $limit){Add-Action $Body '查看更多' {Show-Trace $this.Tag.record $this.Tag.details $this.Tag.limit} @{record=$session;details=$verbose;limit=($limit+20)}}
 }
-function Show-Receipts {
+function Show-Receipts($id='',$key=''){
  $Body.Children.Clear();Add-Action $Body '‹  返回同事' {Show-Page '同事'}
  foreach($peer in $cache.list){
+  if($id -and $id -ne $peer.id){continue}
   Add-Label $Body $peer.label 'Ink' 15
   foreach($direction in 'outgoing','history'){
+   if($key -and $key -ne $direction){continue}
    $label=if($direction -eq 'outgoing'){'我查对方'}else{'对方查我'}
    Add-Label $Body "$label · $($peer.$direction.Count) 条" 'Mint'
    foreach($item in $peer.$direction){
@@ -603,17 +840,31 @@ function Show-Receipts {
 function Show-Page($name,$mode=''){
  $script:page=$name;$script:sub=$mode;$script:section='';$script:noteID='';$script:peerID=''
  $Nav.Children.Clear();$Body.Children.Clear();$Scroller.ScrollToTop()
- foreach($tab in '用量','链接','记忆','同事','工作台'){Add-Action $Nav $tab {Show-Page $this.Tag} $tab ($page -eq $tab)}
+ $isReview=$name -eq '记忆' -and $mode -eq '审核'
+ $Review.Visibility=if($isReview){'Visible'}else{'Collapsed'}
+ $Scroller.Visibility=if($isReview){'Collapsed'}else{'Visible'}
+ if($Panel.Visibility -eq 'Visible'){Set-Open $true}
+ foreach($tab in '概览','链接','记忆','同事','工作台'){Add-Action $Nav $tab {Show-Page $this.Tag} $tab ($page -eq $tab)}
+ if($isReview){
+  $ReviewFilter.Clear();$Topics.Children.Clear();$Reading.Children.Clear();$Decisions.Visibility='Collapsed'
+  $ReviewTitle.Text='读取建议中…';send 'reviews';return
+ }
  switch($name){
-  用量 {if($mode){Show-Settings}else{Show-Meter}}
+  概览 {if($mode){Show-Settings}else{Show-Meter}}
   同事 {Show-People}
-  工作台 {$script:sub='任务';Show-Inbox;Invoke-LocalTask}
+  工作台 {if($mode -eq '时间线'){Show-Desk;send 'desk' 'scan'}else{$script:sub='任务';Show-Inbox;Invoke-LocalTask}}
   default {Show-Library}
  }
 }
 function render($msg){
  $v=$msg.data
  switch($msg.kind){
+  reviewCount {$cache.reviewCount=[int]$v;Show-Meter}
+  {$_ -in 'reviews','decide'} {
+   if($msg.kind -eq 'decide'){$script:deciding=$false;fileNotice '审核结果已保存'}
+   $cache.reviews=@($v|Where-Object{$_});$cache.reviewCount=$cache.reviews.Count
+   if($sub -eq '审核'){Show-Topics}elseif($sub -eq '我的笔记'){Show-Page '记忆'}else{Show-Meter}
+  }
   tasks {$script:taskBusy=$false;$cache.tasks=$v;if($page -eq '工作台' -and $sub -eq '任务'){Show-Inbox}}
   tasktrace {if($page -eq '工作台' -and $sub -eq '任务'){Show-Trace $v $false}}
   desk {$cache.desk=$v;if($page -eq '工作台' -and $sub -ne '任务'){Show-Desk}}
@@ -621,7 +872,7 @@ function render($msg){
   {$_ -in 'quota','meter'} {$cache[$msg.kind]=$v;Show-Meter}
   {$_ -in 'links','notes','scan','suggest'} {
    $cache[$msg.kind]=$v
-   if($page -in '链接','记忆' -and $sub -ne '写笔记' -and $sourceKey -eq $msg.kind -and !$noteID){Show-Results}
+   if($page -in '链接','记忆' -and $sub -notin '写笔记','审核' -and $sourceKey -eq $msg.kind -and !$noteID){Show-Results}
   }
   detail {
    if($v.id -eq $noteID){
@@ -633,7 +884,11 @@ function render($msg){
   save {$script:draft='';fileNotice '已保存到个人知识库';if($sub -eq '写笔记'){Show-Page '记忆'}}
   archive {fileNotice '已归档到本机'}
   add {fileNotice '已收录链接';if($page -eq '链接'){Show-Page '链接'}}
-  list {$cache.list=$v;if($sub -eq '记录'){Show-Receipts}elseif($page -eq '同事' -and $sub -ne '查询'){Show-Roster}}
+  sharing {$script:sharing=$false;fileNotice '已更新共享设置'}
+  list {$cache.list=$v;if($sub -eq '权限'){
+   $r=$v|Where-Object{$_.id -eq $peerID}
+   if($r){Show-Share $r}else{Show-Page '同事'}
+  }elseif($sub -eq '记录'){Show-Receipts}elseif($page -eq '同事' -and $sub -ne '查询'){Show-Roster}}
   verify {$Status.Text="请双方核对 $v"}
   connect {fileNotice '连接成功';Show-Page '同事'}
   engines {if($peerID -eq $v.id){$engine.ItemsSource=@('basic')+@($v.names|Where-Object {$_ -and $_ -ne 'basic'});$engine.SelectedIndex=0}}
@@ -652,6 +907,9 @@ function render($msg){
   update {$Status.Text=if([version]$v -gt [version]$version){"可更新至 $v · 打开发布页"}else{"已是最新版 $version"}}
   error {
    switch($v){
+    sharing {$script:sharing=$false;fileNotice '未确认权限变更，请检查连接后重试';send 'list'}
+    decide {$script:deciding=$false;fileNotice '未确认写入，请重新核对建议与来源';send 'reviews'}
+    reviews {$ReviewTitle.Text='读取失败，请刷新';$Decisions.Visibility='Collapsed'}
     tasks {$script:taskBusy=$false;fileNotice '未确认操作结果，请刷新任务后再试'}
     tasktrace {fileNotice '任务无法读取，请刷新看板'}
     desk {if($page -eq '工作台' -and $sub -ne '任务'){$Body.Children.Clear();Add-Action $Body '未能读取工作台 · 重试' {send 'desk' 'scan'}}}
@@ -682,8 +940,8 @@ $w.Add_PreviewDrop({param($sender,$e)
  }
 })
 $ExitButton.Add_Click({$w.Close()})
-$Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list';if($page -eq '工作台'){if($sub -eq '任务'){Invoke-LocalTask}else{send 'desk' 'scan'}};if($page -in '链接','记忆' -and $sub -ne '写笔记'){send $sourceKey}})
-Show-Page '用量'
+$Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list';if($page -eq '工作台'){if($sub -eq '任务'){Invoke-LocalTask}else{send 'desk' 'scan'}};if($sub -eq '审核'){send 'reviews'}elseif($page -in '链接','记忆' -and $sub -ne '写笔记'){send $sourceKey}})
+Show-Page '概览'
 if($Check){
  function Capture-Panel($name){
   $w.UpdateLayout()
@@ -697,10 +955,15 @@ if($Check){
  }
  function Invoke-Click($btn){$btn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))}
  $w.Show();Set-Open $true
- render @{kind='meter';data=@{codex=@(@{minutes=300;remaining=82});claude=@(@{minutes=10080;remaining=71});tokens=12800;claudeTokens=3800}}
+ render @{kind='meter';data=@{codex=@(@{minutes=300;remaining=82});claude=@(@{minutes=10080;remaining=71});tokens=12800;claudeTokens=3800;output=18240;tasks=@(
+  @{client='codex';title='整理多端会话，核对引用与权限';percent=68;start=1000;at=61000;output=1722},
+  @{client='claude';title='生成本周产品更新摘要';done=$true;start=1000;at=70000;output=1250})}}
  render @{kind='quota';data=@{state='ready';snapshot=@{buckets=@(@{name='Gemini';windows=@(@{minutes=300;remaining=65})})}}}
+ render @{kind='reviewCount';data=2}
  Capture-Panel 'usage'
- Invoke-Click $Body.Children[0].Children[1]
+ Invoke-Click $Body.Children[5].Children[0]
+ if($expandedMeter -ne 'Codex'){throw 'Quota expansion'}
+ Invoke-Click $Body.Children[4].Children[1]
  if($sub -ne '管理显示'){throw 'Settings'}
  Capture-Panel 'settings'
  $cache.links=@(@{title='文档';group='需求与文档';site='example.org';key='one'},@{title='后台';group='业务后台';site='example.org';key='two'})
@@ -712,22 +975,46 @@ if($Check){
  Invoke-Click $Nav.Children[2]
  Invoke-Click $results.Children[0]
  if($lastAction -ne 'detail'){throw 'Note selection'}
- $cache.list=@(@{label='Lin';id='one';canAsk=$true;canSend=$true;outgoing=@(@{at=123456;query='查询共享笔记';outcome='已收到回复';engine='basic'})},@{label='Lin';id='two';canAsk=$false;canSend=$true})
+ Show-Page '记忆' '审核'
+ render @{kind='reviews';data=@(
+  @{id='a';repo='checkout';title='付款超时后的重试规则';action='SUPERSEDE';body="**网络超时后，先核对首笔付款结果**。`n订单仍在处理中";reason='首次请求可能已扣款';before='付款超时后立即重试。';evidence=@('支付流程说明')},
+  @{id='b';repo='checkout';title='核对退款回执';action='ADD_RULE';body='核对当前退款进度。';evidence=@()})}
+ if($selectedDraft -ne 'a' -or $Approve.Content -ne '替换旧卡'){throw 'Review detail'}
+ Capture-Panel 'review'
+ $ReviewFilter.Text='退款'
+ if($Topics.Children.Count -ne 1 -or $Approve.Tag -ne 'b'){throw 'Review search'}
+ $ReviewFilter.Text='没有该主题'
+ if($Decisions.Visibility -ne 'Collapsed'){throw 'Stale review action'}
+ $cache.list=@(@{label='设计组';id='one';layers=@('project','hot');canAsk=$true;canSend=$true;outgoing=@(@{at=123456;query='查询共享笔记';outcome='已收到回复';engine='basic'})},@{label='Lin';id='two';canAsk=$false;canSend=$true})
  Invoke-Click $Nav.Children[3]
  Invoke-Click $Body.Children[1]
  if($sub -ne '记录' -or $Body.Children.Count -lt 5){throw 'Direction receipts'}
  Show-Page '同事'
- Invoke-Click $people.Children[1]
+ Capture-Panel 'contacts'
+ Invoke-Click $people.Children[1].Child.Children[4].Children[0]
+ if($sub -ne '权限'){throw 'Sharing'}
+ Capture-Panel 'sharing'
+ Show-Page '同事'
+ Invoke-Click $people.Children[1].Child.Children[0]
  render @{kind='ask';data=@{id='two';answer='wrong peer'}}
  if($answer.Text){throw 'Peer isolation'}
  Set-Staged 'sample.txt'
  if($lastAction -eq 'send' -or !$people.Children[2].IsEnabled){throw 'Stage before send'}
  $options.Dark=$true;Set-Theme
  Capture-Panel 'files'
+ Show-Page '概览'
+ Capture-Panel 'overview-dark'
+ Show-Page '记忆' '审核'
+ render @{kind='reviews';data=$cache.reviews}
+ Capture-Panel 'review-dark'
  Invoke-Click $Nav.Children[4]
- render @{kind='tasks';data=@{items=@(@{id='local';source='local';title='校对文案';state='todo';revision='1'})}}
+ render @{kind='tasks';data=@{items=@(@{id='local';source='local';title='检查重复提交的处理逻辑';state='todo';revision='1'},@{id='active';source='local';title='核对退款回执与订单状态';state='active';revision='1'})}}
  if($Body.Children.Count -lt 4){throw 'Task inbox'}
  Capture-Panel 'tasks'
+ $taskSearch.Text='核对'
+ if($matchesPanel.Children.Count -ne 2){throw 'Search tasks'}
+ $taskSearch.Text='无匹配'
+ if($matchesPanel.Children.Count -ne 1){throw 'Search empty'}
  Invoke-Click $Body.Children[0].Children[1]
  render @{kind='desk';data=@{enabled=$true;sessions=@(@{session='Review';client='Codex';summary='核对测试结果';handoffs=1;items=@(@{time=123456;kind='chat';title='进度更新';detail='检查完成'})})}}
  Capture-Panel 'desk'
@@ -756,7 +1043,7 @@ $timer.Add_Tick({
   $script:line=$p.StandardOutput.ReadLineAsync()
   if($s){render ($s|ConvertFrom-Json)}
  }
- if([datetime]::Now -ge $script:next){send 'meter';send 'quota';$script:next=[datetime]::Now.AddMinutes(5)}
+ if([datetime]::Now -ge $script:next){send 'meter';send 'quota';send 'reviewCount';$script:next=[datetime]::Now.AddMinutes(5)}
 })
 $timer.Start()
 send 'list'

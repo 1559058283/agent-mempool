@@ -29,7 +29,27 @@ function listen({id,label}){
   child.on('exit',()=>{listeners.delete(id)})
 }
 async function handle({op,id,text,engine}) {
-  if(op==='tasks'){
+  if(op==='reviewCount'){
+    emit(op,(await import('../dist/dream.js')).pendingDreams().length)
+  }else if(op==='reviews'||op==='decide'){
+    const {pendingDreams,dream}=await import('../dist/dream.js')
+    if(op==='decide'){
+      if(!['approve','reject'].includes(text)||!id||!pendingDreams().some(d=>d.id===id))throw Error()
+      await dream([text,id],{})
+    }
+    emit(op,pendingDreams().map(({id,title,repo,action,body,before,reason,verified_source,evidence})=>({
+      id,title,repo:repo.split(/[\\/]/).at(-1),action,body,before,reason,verified:verified_source,
+      evidence:evidence.map(e=>[e.archive_ref,e.code_ref,e.symbol].filter(Boolean).join(' · '))
+    })))
+  }else if(op==='sharing'){
+    const {action,keys=[]}=JSON.parse(text)
+    if(!['scope-layers','scope-none','engines-set','audit-on','audit-off','zev-on','zev-off','backend-on','backend-off'].includes(action)||
+       !Array.isArray(keys)||keys.some(k=>typeof k!=='string'||k.includes(','))||
+       (action==='scope-layers'&&keys.some(k=>!['project','personal','hot','cold'].includes(k))))throw Error()
+    await colleague(action,id,keys,keys.join(','))
+    emit(op,id)
+    await handle({op:'list'})
+  }else if(op==='tasks'){
     const {deskTasks}=await import('../dist/desk-tasks.js')
     const args=text?JSON.parse(text):{}
     emit(op,await deskTasks([args.action??'list',args.id,args.revision],args.title??''))
@@ -56,12 +76,16 @@ async function handle({op,id,text,engine}) {
     const {codex_quota,claude_quota,today_usage,compact}=await usage()
     emit(op,{codex:codex_quota?.windows??[],tokens:today_usage.codex.total_tokens,
       claude:claude_quota?.windows??[],claudeTokens:today_usage.claude?.total_tokens??0,
-      tasks:(compact?.tasks??[]).slice(0,5).map(({client,title,percent})=>({client,title,percent}))})
+      output:today_usage.codex.output+(today_usage.claude?.output??0),
+      tasks:[...(compact?.tasks??[]).map(t=>({...t,done:false})),...(compact?.history??[]).slice(0,3).map(t=>({...t,done:true}))]
+        .slice(0,12).map(({client,title,percent,start,at,output,done})=>({client,title,percent,start,at,output,done}))})
   } else if(op==='quota') emit(op,await antigravityQuota())
   else if(op==='list'){
     const rows=JSON.parse(await colleague('list','')).filter(r=>!r.expired)
     rows.forEach(listen)
-    emit(op,rows.map(({id,label,canAsk,canSend,outgoing,history})=>({id,label,canAsk,canSend,outgoing,
+    emit(op,rows.map(({id,label,canAsk,canSend,outgoing,history,allNotes,layers,notes,engines,peerZev,auditQuestion,backendDefault})=>({
+      id,label,canAsk,canSend,outgoing,layers:[...(allNotes?['project']:[]),...(layers??[])],selected:notes?.length??0,
+      engines,peerZev,auditQuestion,backendDefault,
       history:history?.map(({at,query,engine,outcome})=>({at,query,engine,outcome}))})))
   }
   else if(op==='send')emit(op,await sendFile(id,text))

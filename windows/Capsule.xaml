@@ -29,6 +29,16 @@
   </Style>
   <Style TargetType="TextBox">
    <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Background" Value="{DynamicResource Card}"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="TextBox">
+     <Border x:Name="Field" CornerRadius="9" BorderThickness="1" BorderBrush="Transparent" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+      <ScrollViewer x:Name="PART_ContentHost"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="{DynamicResource Mint}"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
    <Setter Property="CaretBrush" Value="{DynamicResource Mint}"/><Setter Property="BorderThickness" Value="0"/>
    <Setter Property="Padding" Value="10,9"/><Setter Property="Margin" Value="0,4"/>
   </Style>
@@ -59,13 +69,32 @@
     <TextBlock Name="Summary" Text="Mempool" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
    </DockPanel>
    <Button Name="Receipt" Visibility="Collapsed" Background="{DynamicResource Wash}"/>
-   <DockPanel Name="Panel" Visibility="Collapsed" Height="508" Margin="6,4,6,8">
-    <UniformGrid Name="Nav" DockPanel.Dock="Top" Columns="5" Margin="0,0,0,8"/>
+   <DockPanel Name="Panel" Visibility="Collapsed" Height="552" Margin="6,4,6,8">
+    <Border DockPanel.Dock="Top" CornerRadius="12" Background="{DynamicResource Card}" Margin="0,0,0,8" Padding="2">
+     <UniformGrid Name="Nav" Columns="5"/>
+    </Border>
     <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
      <Button Name="Pin" DockPanel.Dock="Right" Content="固定展开"/>
      <Button Name="Reload" DockPanel.Dock="Right" Content="刷新"/>
      <TextBlock Name="Status" Text="Mempool" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="6,0"/>
     </DockPanel>
+    <Grid Name="Review" Visibility="Collapsed">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="31*"/><ColumnDefinition Width="69*"/></Grid.ColumnDefinitions>
+     <DockPanel Margin="2,0,12,0">
+      <TextBlock DockPanel.Dock="Top" Name="ReviewTitle" FontSize="15" FontWeight="SemiBold" Margin="6,6"/>
+      <TextBox Name="ReviewFilter" DockPanel.Dock="Top" ToolTip="搜索主题或项目" AutomationProperties.Name="搜索主题或项目"/>
+      <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Name="Topics"/></ScrollViewer>
+     </DockPanel>
+     <Border Grid.Column="1" CornerRadius="14" Background="{DynamicResource Card}" Padding="14">
+      <DockPanel>
+       <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0" Name="Decisions">
+        <Button Name="Approve" DockPanel.Dock="Right" Background="{DynamicResource Mint}" Foreground="{DynamicResource Base}" FontWeight="SemiBold" Padding="16,8"/>
+        <Button Name="Reject" Content="丢弃" HorizontalAlignment="Left" Background="{DynamicResource Base}"/>
+       </DockPanel>
+       <ScrollViewer Name="ReviewScroll" VerticalScrollBarVisibility="Auto"><StackPanel Name="Reading"/></ScrollViewer>
+      </DockPanel>
+     </Border>
+    </Grid>
     <ScrollViewer Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <StackPanel Name="Body"/>
     </ScrollViewer>
