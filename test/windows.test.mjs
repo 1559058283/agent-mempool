@@ -87,3 +87,24 @@ test('Windows tasks work offline and reject a stale click before restoring',t=>{
  assert.equal(restored.id,added.id)
  assert.ok(!restored.trashed)
 })
+test('Windows review uses the selected draft and refuses unknown review and sharing actions', t=>{
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'win-review-'))
+ t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+ const env={...process.env,HOME:tmp,USERPROFILE:tmp,MEMPOOL_HOME:tmp,MEMPOOL_DISCOVERY_HOME:tmp}
+ const call=msg=>JSON.parse(execFileSync(process.execPath,['windows/bridge.mjs'],{
+  input:JSON.stringify(msg)+'\n',env,encoding:'utf8',timeout:15000
+ }).trim())
+ const file=path.join(tmp,'dream-inbox.json')
+ fs.writeFileSync(file,JSON.stringify(['one','two'].map(id=>({
+  id,status:'pending',repo:'/private/demo',action:'ADD_RULE',body:'example',source_stamps:{},evidence:[],title:id
+ }))))
+ assert.equal(call({op:'reviewCount'}).data,2)
+ assert.equal(call({op:'reviews'}).data[0].repo,'demo')
+ assert.equal(call({op:'decide',id:'one',text:'delete'}).kind,'error')
+ assert.equal(call({op:'decide',id:'missing',text:'approve'}).kind,'error')
+ assert.deepEqual(call({op:'decide',id:'two',text:'reject'}).data.map(r=>r.id),['one'])
+ assert.deepEqual(JSON.parse(fs.readFileSync(file)).map(r=>r.status),['pending','rejected'])
+ for(const args of [{action:'remove'},{action:'scope-layers',keys:['other']}]){
+  assert.equal(call({op:'sharing',id:'invalid',text:JSON.stringify(args)}).kind,'error')
+ }
+})
