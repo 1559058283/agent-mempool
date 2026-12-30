@@ -1,6 +1,12 @@
 *
 !/.gitignore
 !/README.md
+!/docs/
+!/docs/ui/
+!/docs/ui/overview.png
+!/docs/ui/review.png
+!/docs/ui/sharing.png
+!/docs/ui/tasks.png
 !/package.json
 !/package-lock.json
 !/tsconfig.json

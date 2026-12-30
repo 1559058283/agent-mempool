@@ -114,25 +114,42 @@ test('HUD meter ignores repeated and malformed responses and preserves balance h
     fs.readFileSync(new URL('../macos/PanelStream.swift',import.meta.url),'utf8')+
     section('private struct FlowState:', 'private struct Transfer:')+`
 func checkReadings() {
+    var wait = PanelWait()
+    precondition(!wait.expired(at:9999,cold:true,failures:0))
+    wait.meter = 100
+    precondition(!wait.expired(at:119.999,cold:false,failures:0))
+    precondition(wait.expired(at:120,cold:false,failures:0))
+    precondition(!wait.expired(at:120,cold:true,failures:0))
+    precondition(!wait.expired(at:139,cold:false,failures:1))
+    precondition(wait.expired(at:140,cold:false,failures:1))
+    wait.library = 101
+    precondition(!wait.expired(at:144,cold:false,failures:0))
+    wait.meter = nil
+    precondition(wait.expired(at:146,cold:false,failures:0))
+    precondition(!wait.expired(at:220,cold:false,failures:9))
+    precondition(wait.expired(at:221,cold:false,failures:9))
+    wait.library = nil
+    precondition(!wait.expired(at:7200,cold:false,failures:0))
     var stream = PanelStream<Meter>()
     func decodeMeter(_ bytes:Data)->Meter? {
         var result:Meter?
         stream.consume(bytes + Data([10])) { if case .meter(let value) = $0 {result=value} }
         return result
     }
-    let wire = Data("7\\nlibrary\\t知识\\n7\\nnull\\nbad\\n9\\n10".utf8)
+    let wire = Data("7\\nlibrary\\t知识\\nsessions-changed\\n7\\nnull\\nbad\\n9\\n10".utf8)
     for offset in 0...wire.count {
         var test = PanelStream<Int>()
         var log: [String] = []
         func append(_ e:PanelStream<Int>.Event) {
             switch e {
             case .library(let d): log.append(String(decoding:d,as:UTF8.self))
+            case .sessionsChanged: log.append("changed")
             case .meter(let n): log.append(n.map(String.init) ?? "-")
             }
         }
         test.consume(wire.prefix(offset),receive:append)
         test.consume(wire.dropFirst(offset),receive:append)
-        assert(log == ["7","知识","-","-","-","9"])
+        assert(log == ["7","知识","changed","-","-","-","9"])
         test.consume(Data([10]),receive:append)
         assert(log.last == "10")
     }

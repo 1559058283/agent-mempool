@@ -57,17 +57,19 @@ function genericSources(client:string,relative:string,memory:boolean):SessionSou
   }
   return visit(pattern,0)
 }
-export function localTranscripts(includeAntigravity=true,includeAgyCLI=false):SessionSource[] {
+export function localTranscripts(includeAntigravity=true,includeAgyCLI=false,only?:string):SessionSource[] {
   const list=[
-    ...[...logs(path.join(codexHome(),'sessions'))].flatMap(file=>source('codex',file)),
-    ...[...logs(path.join(claudeHome(),'projects'))].flatMap(file=>source('claude',file))
+    ...[...logs(path.join(codexHome(),'sessions'),only)].flatMap(file=>source('codex',file)),
+    ...[...logs(path.join(claudeHome(),'projects'),only)].flatMap(file=>source('claude',file))
   ]
   const homes=new Set(includeAntigravity?[agHome()]:[])
   if(includeAgyCLI)homes.add(agentHome('ANTIGRAVITY_CLI_HOME','.gemini','antigravity-cli'))
   for(const home of homes){
     const brain=path.join(home,'brain')
+    if(only!==undefined&&!only.startsWith(brain+path.sep)) continue
     for(const entry of directory(brain)) if(entry.isDirectory()&&!entry.name.startsWith('.')) {
       const file=path.join(brain,entry.name,'.system_generated','logs','transcript.jsonl')
+      if(only!==undefined&&file!==only)continue
       if(['.system_generated','logs'].some((_,i)=>fs.lstatSync(path.join(brain,entry.name,...['.system_generated','logs'].slice(0,i+1)),{throwIfNoEntry:false})?.isSymbolicLink())) continue
       list.push(...source('antigravity',file))
     }
@@ -102,12 +104,18 @@ export function sessionSources(all=false):SessionSource[] {
   return [...new Map(list.map(row=>[row.client+' '+row.file,row])).values()].sort((a,b)=>b.mtime-a.mtime)
 }
 
-export function records(text:string) {
-  return (function*(){
-    for(const line of text.split('\n')) {
+// Stop decoding the preview as soon as its reader has enough turns.
+export function* records(text:string|Buffer) {
+  let start=0
+  while(start<text.length) {
+    const end=text.indexOf('\n',start)
+    const to=end<0?text.length:end
+    if(to>start) {
+      const line=typeof text==='string'?text.slice(start,to):text.toString('utf8',start,to)
       try {yield JSON.parse(line)} catch { /* partial or malformed record */ }
     }
-  })()
+    start=to+1
+  }
 }
 function textOf(content:unknown) {
   if(typeof content==='string') return content
@@ -174,6 +182,39 @@ export function markdownTurns(raw:string):Turn[] {
   }
   return [...turns,...turn(role,lines.join('\n'))]
 }
+function openCodeText(id:string,preview:boolean) {
+  if(!/^ses_[\w-]+$/.test(id)) throw Error('无效的 OpenCode session ID')
+  return `SELECT m.id,json_extract(m.data,'$.role') AS role, json_extract(p.data,'$.text') AS text
+      FROM message m JOIN part p ON p.message_id=m.id WHERE m.session_id='${id}' AND json_extract(p.data,'$.type')='text'
+      ORDER BY m.time_created,m.id,p.time_created,p.id${preview?' LIMIT 12':''}`
+}
+function openCodeTurns(rows:{id:string,role:string,text:string}[]) {
+  const turns:Turn[]=[]
+  let messageId:string|undefined,role:string|undefined,parts:string[]=[]
+  for(const row of rows) {
+    if(row.id!==messageId) {
+      if(parts.length) turns.push(...turn(role,parts.join('\n')))
+      messageId=row.id;role=row.role;parts=[]
+    }
+    parts.push(row.text)
+  }
+  if(parts.length) turns.push(...turn(role,parts.join('\n')))
+  return turns
+}
+
+// Keep the per-session limit and ordering, but read all members of a batch in one snapshot.
+export function openCodePreviews(sources:SessionSource[]) {
+  const db=path.join(ocHome(),'opencode.db')
+  const stat=fs.lstatSync(db,{throwIfNoEntry:false})
+  if(!stat?.isFile()||stat.nlink!==1||!safePath(db)||!sources.length||sources.length>24) throw Error('无效的 OpenCode 批次')
+  const ids=sources.map(s=>{
+    if(s.client!=='opencode'||!s.file.startsWith(db+'#')) throw Error('无效的 OpenCode 数据源')
+    return s.file.slice(db.length+1)
+  })
+  const rows=sql(db,ids.map((id,i)=>`SELECT ${i} AS batch,* FROM (${openCodeText(id,true)})`).join(' UNION ALL '))
+  return sources.map(({cwd},i)=>({cwd,id:ids[i],turns:openCodeTurns(rows.filter(r=>r.batch===i))}))
+}
+
 export function sessionContent(source:SessionSource,preview=false,streamPreview=false) {
   let {cwd}=source
   let id:string|undefined
@@ -225,22 +266,10 @@ export function sessionContent(source:SessionSource,preview=false,streamPreview=
   if(source.client==='opencode') {
     const at=source.file.lastIndexOf('#')
     const id=source.file.slice(at+1)
-    if(!/^ses_[\w-]+$/.test(id)) throw Error('无效的 OpenCode session ID')
-    const rows=sql(source.file.slice(0,at),`SELECT m.id,json_extract(m.data,'$.role') AS role, json_extract(p.data,'$.text') AS text
-      FROM message m JOIN part p ON p.message_id=m.id WHERE m.session_id='${id}' AND json_extract(p.data,'$.type')='text'
-      ORDER BY m.time_created,m.id,p.time_created,p.id${preview?' LIMIT 12':''}`)
-    let messageId:string|undefined,role:string|undefined,parts:string[]=[]
-    for(const row of rows) {
-      if(row.id!==messageId) {
-        if(parts.length) add(role,parts.join('\n'))
-        messageId=row.id;role=row.role;parts=[]
-      }
-      parts.push(row.text)
-    }
-    if(parts.length) add(role,parts.join('\n'))
-    return {cwd,turns,id}
+    const rows=sql(source.file.slice(0,at),openCodeText(id,preview))
+    return {cwd,turns:openCodeTurns(rows),id}
   }
-  let raw:string|undefined
+  let raw:string|Buffer|undefined
   if(source.client==='vanish') {
     // Finder and launchd often omit Homebrew's bin directory.
     const zstd=['/opt/homebrew/bin/zstd','/usr/local/bin/zstd'].find(f=>fs.existsSync(f))??'zstd'
@@ -249,7 +278,7 @@ export function sessionContent(source:SessionSource,preview=false,streamPreview=
     })
   } else if(preview && !streamPreview) {
     const fd=fs.openSync(source.file,'r')
-    try {const bytes=Buffer.allocUnsafe(512*1024); raw=bytes.subarray(0,fs.readSync(fd,bytes)).toString('utf8')}
+    try {const bytes=Buffer.allocUnsafe(512*1024); raw=bytes.subarray(0,fs.readSync(fd,bytes))}
     finally {fs.closeSync(fd)}
   }
   for(const entry of raw===undefined?fileRecords(source.file,source.client==='codex'):records(raw)) {

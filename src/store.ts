@@ -40,11 +40,17 @@ export function redact(text: string) {
     .replace(/(["']?(?:密码|口令|令牌|密钥|password|passwd|secret|(?<![a-z0-9])(?:access[_-]?|refresh[_-]?)?token|api[ _-]?key|access[_-]?key(?:[_-]?(?:id|secret))?|secret[_-]?key|(?<![a-z0-9])(?:ak|sk))["']?\s*[:：=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;]+)/gi,'$1[REDACTED]')
     .replace(/\b(?:sk-[\w-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[\w]{20,}|glpat-[\w-]{16,}|xox[baprs]-[\w-]{12,})\b/g,'[REDACTED]')
 }
-export function redactLocal(text:string) {
-  for(const [name,value] of Object.entries(process.env)) {
-    if(value && value.length>=8 && /(?:_TOKEN|_API_KEY|_PASSWORD)$/.test(name)) text=text.replaceAll(value,'[REDACTED]')
+// Reuse the environment snapshot within a single panel refresh only.
+export function localRedactor() {
+  const secrets=Object.keys(process.env).filter(name=>/(?:_TOKEN|_API_KEY|_PASSWORD)$/.test(name))
+    .map(name=>process.env[name]).filter((v):v is string=>!!v&&v.length>=8)
+  return (text:string)=>{
+    for(const value of secrets) text=text.replaceAll(value,'[REDACTED]')
+    return redact(text)
   }
-  return redact(text)
+}
+export function redactLocal(text:string) {
+  return localRedactor()(text)
 }
 export function git(...args: string[]) {
   return execFileSync('git',['--no-optional-locks',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trimEnd()
@@ -58,14 +64,18 @@ export function checkoutMarker(real:string){
   }
 }
 export function repo() {
-  const root = git('rev-parse','--show-toplevel')
+  const file='agent-mempool-community.json'
+  const paths=git('rev-parse','--show-toplevel','--path-format=absolute','--git-common-dir','--git-path',file).split(/\r?\n/)
+  // A checkout path can itself contain a newline.
+  const [root,common,pointer]=paths.length===3?paths:[
+    git('rev-parse','--show-toplevel'),undefined,git('rev-parse','--path-format=absolute','--git-path',file)
+  ] as const
   let origin = ''
   try { origin = git('remote','get-url','origin') } catch { /* local-only repo */ }
-  const identity = origin ? origin.replace(/^(?:[a-z]+:\/\/)?(?:[^/@]+@)?/i,'').replace(/[:/]+/g,'/').replace(/\.git\/?$/,'') : fs.realpathSync(git('rev-parse','--path-format=absolute','--git-common-dir'))
+  const identity = origin ? origin.replace(/^(?:[a-z]+:\/\/)?(?:[^/@]+@)?/i,'').replace(/[:/]+/g,'/').replace(/\.git\/?$/,'') : fs.realpathSync(common??git('rev-parse','--path-format=absolute','--git-common-dir'))
   const name = key((origin ? path.basename(identity) : path.basename(path.dirname(identity))).replace(/\s+/gu,'-'))
   const fullId = createHash('sha256').update(identity).digest('hex')
   const id = fullId.slice(0, 12)
-  const pointer = git('rev-parse','--path-format=absolute','--git-path','agent-mempool-community.json')
   return {root,name,id,fullId,pointer}
 }
 export type Repo = ReturnType<typeof repo>

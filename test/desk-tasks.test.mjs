@@ -6,6 +6,26 @@ import {join,resolve} from 'node:path'
 import {spawnSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 
+test('board search counts only matching rows across current, completed and trash', {skip:process.platform!=='darwin'},()=>{
+  const view=readFileSync(new URL('../macos/TaskInbox.swift',import.meta.url),'utf8')
+  const models=view.slice(view.indexOf('    struct Row:'),view.indexOf('    let compact:Bool'))
+  const run=spawnSync('/usr/bin/swift',['-'],{encoding:'utf8',input:`import Foundation
+${models}
+func row(_ id:String,_ name:String,_ label:String?,_ project:String?,_ state:String,_ trash:Bool=false) -> Row {
+    Row(id:id,title:name,source:"local",state:state,revision:"r",detail:project,label:label,trashed:trash,updated:1)
+}
+let tasks=ListData(items:[row("1","回执检查",nil,nil,"active"),row("2","退款","等待确认",nil,"attention"),
+    row("3","对账",nil,"SampleApp","done"),row("4","回执模板",nil,nil,"done",true)],skipped:0)
+precondition(tasks.buckets(matching:"")[0]?.map{$0.id}==["1","2"])
+precondition(tasks.buckets(matching:"确认")[0]?.first?.id=="2")
+precondition(tasks.buckets(matching:"sampleapp")[1]?.count==1)
+let results=tasks.buckets(matching:"回执")
+precondition(results[0]?.count==1 && results[1]==nil && results[2]?.first?.id=="4")
+precondition(tasks.buckets(matching:"不存在").isEmpty)
+`})
+  assert.equal(run.status,0,run.stderr)
+})
+
 function fixture(t){
   const root=mkdtempSync(join(tmpdir(),'inbox-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))

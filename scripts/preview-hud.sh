@@ -6,8 +6,13 @@ out=${1:-macos/.build/preview}
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -f "$work/review.swift" "$work/test"; rmdir "$work"' EXIT
-sed -e 's/private func read(_ action:String){/private func read(_ action:String){ if CommandLine.arguments.count > 0 {report=DeskReport(enabled:true,agents:[.init(client:"codex",name:"Codex",connected:true)],sessions:[.init(client:"codex",session:"支付超时重试",summary:"重试已加上，正在验证重复请求。",time:Date().timeIntervalSince1970*1000,errors:0,handoffs:1,items:[])],messages:[]);return}/' -e 's/func checkAntigravity(force: Bool = false) {/func checkAntigravity(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshColleagues() {/func refreshColleagues() { if CommandLine.arguments.count > 0 { return }/' -e 's@private func loadOptions() {@private func loadOptions() { if CommandLine.arguments.count > 0 { status="已连接";return }@' -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
+sed -e 's/TaskInbox(compact:true,open:{id in target=id;read("task")})/TaskInbox(compact:true,open:{_ in},list:previewTasks)/' -e 's/private func read(_ action:String){/private func read(_ action:String){ if CommandLine.arguments.count > 0 {report=DeskReport(enabled:true,agents:[.init(client:"codex",name:"Codex",connected:true)],sessions:[.init(client:"codex",session:"支付超时重试",summary:"重试已加上，正在验证重复请求。",time:Date().timeIntervalSince1970*1000,errors:0,handoffs:1,items:[])],messages:[]);return}/' -e 's/func checkAntigravity(force: Bool = false) {/func checkAntigravity(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshColleagues() {/func refreshColleagues() { if CommandLine.arguments.count > 0 { return }/' -e 's@private func loadOptions() {@private func loadOptions() { if CommandLine.arguments.count > 0 { status="已连接";return }@' -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
 cat >> "$work/review.swift" <<'SWIFT'
+
+private let previewTasks=TaskInbox.ListData(items:[
+    .init(id:"draft",title:"核对退款回执与订单状态",source:"local",state:"active",revision:"1",detail:nil,label:"进行中",trashed:nil,updated:0),
+    .init(id:"retry",title:"检查重复提交的处理逻辑",source:"local",state:"todo",revision:"1",detail:nil,label:"待办",trashed:nil,updated:0)
+],skipped:0)
 
 private extension PanelView {
     static func optionSample(_ model:PanelModel,_ page:PanelOptions)->PanelView {
@@ -98,6 +103,16 @@ private extension PanelView {
    for (choice,title) in [(PanelOptions.display,"管理显示"),(.replace("codex"),"切换额度"),(.targets,"导入目标"),(.recipients,"接收会话")] {
     try capture(PanelView.optionSample(m,choice),title,expandedHUDSize)
    }
+   var demo=try JSONSerialization.jsonObject(with:Data(panel.utf8)) as! [String:Any]
+   let proposal:[String:Any]=["id":"charge","repo":"checkout","action":"SUPERSEDE","title":"付款超时后的重试规则","memory_type":"rule","reason":"避免同一订单重复扣款","verified_source":false,"body":"**结论**：网络超时后，先核对首笔付款结果。\n适用条件：订单仍在处理中。\n根因：首次请求可能已扣款。","before":"付款超时后立即重试。","evidence":[["archive_ref":"checkout · L18–25"]]]
+   var second=proposal
+   second["id"]="verify";second["title"]="核对退款回执";second["body"]="最新消息：先核对原订单；不要把等待确认当作付款失败。"
+   demo["dreams"]=[proposal,second]
+   m.data=try JSONDecoder().decode(PanelData.self,from:JSONSerialization.data(withJSONObject:demo))
+   let drafts=m.data!.dreams!
+   precondition(drafts[0].reading.headline=="网络超时后，先核对首笔付款结果" && drafts[0].reading.sections.first?.0=="适用条件")
+   precondition(drafts[1].reading.headline=="不要把等待确认当作付款失败" && drafts[1].body.hasPrefix("最新消息"))
+   try capture(ReviewBrowser(model:m,selection:"charge"),"审核",NSSize(width:840,height:540))
    for tab in HUDTab.visible {
     m.tab=tab
     try capture(PanelView(model:m,isPinned:true,collapse:{},pin:{}),tab.rawValue,expandedHUDSize)
@@ -108,7 +123,7 @@ private extension PanelView {
    try capture(PanelView.librarySample(m,page:1),"专题",expandedHUDSize)
    try capture(MempoolSettings(model:m,clock:DreamClock(),page:1,navigate:{_ in}),"外观",NSSize(width:740,height:584))
    m.tab = .collaboration
-   m.colleagues=try JSONDecoder().decode([Colleague].self,from:Data(#"[{"id":"demo","label":"设计组","side":"guest","until":0,"canAsk":true,"canSend":true,"notes":[],"expired":false}]"#.utf8))
+   m.colleagues=try JSONDecoder().decode([Colleague].self,from:Data(#"[{"id":"demo","label":"设计组","side":"guest","until":0,"canAsk":true,"canSend":true,"notes":["结算说明"],"allNotes":true,"layers":["personal","hot","cold"],"expired":false}]"#.utf8))
    try capture(PanelView.peerSample(m,page:0),"查询",expandedHUDSize)
    try capture(PanelView.peerSample(m,page:1),"传文件",expandedHUDSize)
    m.pendingFile=URL(fileURLWithPath:"/Demo/产品原型.pdf")
@@ -141,8 +156,8 @@ fi
 /usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
+  for tab in 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done
-echo "44 native previews in $out"
+echo "46 native previews in $out"

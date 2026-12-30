@@ -303,7 +303,7 @@ function page(src:SessionSource,before:number,focused:boolean,now:number,titles:
 export function timeline(file='-',before=0,now=Date.now(),watch=false,branches=false){
   if(!Number.isSafeInteger(before)||before<0)throw Error('无效游标')
   const ignored=ignoredSessions(),focused=file!=='-'
-  const sources=localTranscripts(true,true)
+  const sources=localTranscripts(true,true,focused?file:undefined)
   const candidates=sources.filter(s=>focused?s.file===file:s.mtime>=now-week)
     .sort((a,b)=>b.mtime-a.mtime)
   const items:Item[]=[]
@@ -336,12 +336,12 @@ export function timeline(file='-',before=0,now=Date.now(),watch=false,branches=f
   }
   items.sort((a,b)=>b.time-a.time)
   if(!focused&&items.length>480){items.length=480;truncated=true}
-  attachBranches(items,sources,ignored,now,titles,watch?watchFiles:undefined)
+  attachBranches(items,focused?undefined:sources,ignored,now,titles,watch?watchFiles:undefined)
   return {items,next,truncated,unsupported:focused&&!loaded,watchFiles:watch?watchFiles:undefined}
 }
 
 // Only read discovered, allowed transcripts. A resume ID identifies a session, not a turn.
-function attachBranches(items:Item[],sources:SessionSource[],ignored:Set<string>,now:number,titles:Map<string,string>,watch?:string[]){
+function attachBranches(items:Item[],sources:SessionSource[]|undefined,ignored:Set<string>,now:number,titles:Map<string,string>,watch?:string[]){
   const cache=new Map<string,Item[]>()
   let budget=160
   for(const item of items){
@@ -350,6 +350,8 @@ function attachBranches(items:Item[],sources:SessionSource[],ignored:Set<string>
     const key=item.handoff+':'+id
     if(!cache.has(key)){
       if(cache.size>=8)continue
+      // Only a real handoff needs discovery outside the selected session.
+      sources??=localTranscripts(true,true)
       const candidates=sources.filter(s=>s.client===item.handoff&&(s.client==='antigravity'
         ?s.file.split(path.sep).at(-4)===id:path.basename(s.file).endsWith(id+'.jsonl')))
       if(candidates.length!==1)continue

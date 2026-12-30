@@ -79,3 +79,53 @@ test('one HUD worker separates usage and library frames',t=>{
     assert.deepEqual(JSON.parse(line.slice(8)).bookmarks,[])
   }
 })
+
+test('a linked checkout reuses the right identity and never serves it after access is lost',t=>{
+  const sandbox=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'hud-linked-')))
+  t.after(()=>fs.rmSync(sandbox,{recursive:true,force:true}))
+  const git=(dir,...args)=>execFileSync('git',['-C',dir,'-c','user.email=test@example.invalid',
+    '-c','user.name=fixture','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null',...args],{stdio:'pipe'})
+  function fixture(name){
+    const dir=path.join(sandbox,name),wt=dir+'-linked'
+    fs.mkdirSync(dir);git(dir,'init','-q')
+    git(dir,'commit','-qm','seed','--allow-empty')
+    git(dir,'worktree','add','--detach','-q',wt)
+    return {dir,wt}
+  }
+  const {dir,wt}=fixture('alpha')
+  const nested=path.join(wt,'src')
+  fs.mkdirSync(nested)
+  const resolve=panelResolver()
+  const first=resolve(nested)
+  assert.equal(first.name,'alpha')
+  assert.equal(resolve(wt),first)
+  git(dir,'config','mempool.knowledgeAlias','new-alias')
+  const changed=resolve(nested)
+  assert.notEqual(changed,first)
+  assert.equal(resolve(wt),changed)
+  git(dir,'remote','add','origin','https://example.invalid/next.git')
+  assert.equal(resolve(wt).name,'next')
+  const access=fs.accessSync
+  const guard=t.mock.method(fs,'accessSync',(file,...args)=>{
+    if(path.basename(file)==='config') throw Object.assign(Error('denied'),{code:'EACCES'})
+    return access(file,...args)
+  })
+  assert.equal(resolve(nested),undefined)
+  guard.mock.restore()
+  const next=fixture('bravo')
+  fs.copyFileSync(path.join(next.wt,'.git'),path.join(wt,'.git'))
+  assert.equal(resolve(wt).name,'bravo')
+})
+
+test('panel redaction snapshots environment per refresh, including changed credentials',async t=>{
+  const {localRedactor,redactLocal}=await import('../dist/store.js')
+  const key='HUD_TEST_SNAPSHOT_API_KEY',original=process.env[key]
+  t.after(()=>{if(original===undefined)delete process.env[key];else process.env[key]=original})
+  process.env[key]='value-used-only-in-tests'
+  const first=localRedactor()
+  assert.equal(first(''+process.env[key]),'[REDACTED]')
+  assert.equal(first('Bearer abc'),'Bearer [REDACTED]')
+  process.env[key]='test-rotation-sample'
+  assert.equal(localRedactor()(process.env[key]),'[REDACTED]')
+  assert.equal(redactLocal('prefix '+process.env[key]),'prefix [REDACTED]')
+})

@@ -1,5 +1,25 @@
 import SwiftUI
 
+struct DeskSearchField: View {
+    let hint:String
+    @Binding var query:String
+    @FocusState.Binding var focused:Bool
+
+    var body:some View {
+        HStack(spacing:Design.s) {
+            Button { focused=true } label:{Image(systemName:"magnifyingglass").foregroundStyle(muted)}
+                .keyboardShortcut("f").help(hint+"  ⌘F").accessibilityLabel(hint)
+            TextField(hint,text:$query).textFieldStyle(.plain).focused($focused)
+            if query.isEmpty { Text("⌘F").font(Design.caption).foregroundStyle(muted) }
+            else {
+                Button {query="";focused=true} label:{Image(systemName:"xmark.circle.fill").foregroundStyle(muted)}
+                    .accessibilityLabel("清空搜索")
+            }
+        }.padding(.horizontal,Design.s).frame(minHeight:32)
+         .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+    }
+}
+
 // One offline list for both editions. Foreign rows open their own workflow.
 struct TaskInbox:View {
     struct Row:Decodable,Identifiable {
@@ -10,7 +30,17 @@ struct TaskInbox:View {
         var local:Bool {source=="local"}
         var bucket:Int {trashed == true ? 2 : state=="done" ? 1 : 0}
     }
-    struct ListData:Decodable {let items:[Row];let skipped:Int}
+    struct ListData:Decodable {
+        let items:[Row]
+        let skipped:Int
+
+        func buckets(matching query:String) -> [Int:[Row]] {
+            let hits=query.isEmpty ? items:items.filter {
+                ($0.title+" "+($0.detail ?? "")+" "+($0.label ?? "")).localizedCaseInsensitiveContains(query)
+            }
+            return Dictionary(grouping:hits,by:\.bucket)
+        }
+    }
     let compact:Bool
     let open:(String)->Void
     @State var list:ListData?
@@ -19,21 +49,22 @@ struct TaskInbox:View {
     @State private var draft=""
     @State private var writing=false
     @State private var busy=false
-    @State private var failure=false
+    @State private var failure:String?
     @State private var removing:Row?
     @FocusState private var focused:Bool
     @State private var search=""
+    @FocusState private var searching:Bool
     private var text:String {draft.trimmingCharacters(in:.whitespacesAndNewlines)}
     private func run(_ action:String="list",_ row:Row?=nil) {
         guard !busy else{return}
         let save=action=="add" || action=="rename"
         guard !save || (!text.isEmpty && text.utf16.count<=120) else{return}
         busy=true
-        failure=false
+        failure=nil
         Mem.run(["desk-tasks",action]+(row.map{[$0.id,$0.revision]} ?? []),input:save ? text:nil){result in
             busy=false
             guard let data=try? result.get(), let value=try? JSONDecoder().decode(ListData.self,from:data) else {
-                failure=true
+                failure=action=="list" ? (list==nil ? "暂时无法读取任务看板，请刷新重试。":"刷新失败，仍显示上次的任务。") : "未确认操作结果，请刷新核对后再试。"
                 return
             }
             list=value
@@ -46,9 +77,13 @@ struct TaskInbox:View {
         edit=item;draft=item?.title ?? "";writing=true
         DispatchQueue.main.async{focused=true}
     }
+    private var searchField:some View {
+        DeskSearchField(hint:"搜索任务或项目",query:$search,focused:$searching)
+    }
     private var composer:some View {
         VStack(alignment:.leading,spacing:Design.s){
-            TextField("要做什么？",text:$draft).textFieldStyle(.roundedBorder).focused($focused)
+            TextField("要做什么？",text:$draft).textFieldStyle(.plain).focused($focused)
+                .padding(Design.s).background(surface,in:RoundedRectangle(cornerRadius:Design.sm,style:.continuous))
                 .onSubmit{run(edit == nil ? "add":"rename",edit)}
             HStack {
                 Text(text.utf16.count>120 ? "最多 120 个字符":"本机待办，不会自动执行").font(Design.caption).foregroundStyle(muted)
@@ -83,10 +118,10 @@ struct TaskInbox:View {
                 if r.trashed != true {
                     Button {run(r.state=="done" ? "todo":"done",r)} label:{
                         Image(systemName:r.state=="done" ? "checkmark.circle.fill":r.state=="active" ? "circle.lefthalf.filled":"circle")
-                            .frame(width:Design.appMenu,height:Design.appMenu)
+                            .frame(width:Design.appBadge,height:Design.appBadge).contentShape(Rectangle())
                     }.foregroundStyle(r.state=="todo" ? muted:mint).accessibilityLabel((r.state=="done" ? "重新打开 ":"标为完成 ")+r.title)
                 }
-                Text(verbatim:r.title).font(Design.emphasis).fixedSize(horizontal:false,vertical:true)
+                Text(verbatim:r.title).font(Design.body).fixedSize(horizontal:false,vertical:true)
                 Spacer(minLength:0)
             } else {
                 Button {open(r.id)} label:{
@@ -100,29 +135,32 @@ struct TaskInbox:View {
                             if let detail=r.detail,!detail.isEmpty {Text(verbatim:detail).font(Design.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)}
                             if compact {Text(r.label ?? "查看进度").font(Design.caption).foregroundStyle(important ? amber:mint)}
                         }.frame(maxWidth:.infinity,alignment:.leading)
-                        if !compact {Text(r.label ?? "查看进度").font(Design.emphasis).foregroundStyle(important ? amber:mint)}
+                        if !compact {Text(r.label ?? "查看进度").font(Design.caption).fontWeight(.medium).foregroundStyle(important ? amber:mint)}
                         Image(systemName:"chevron.right").font(Design.caption).foregroundStyle(muted)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain).multilineTextAlignment(.leading).disabled(r.trashed == true)
+                    }.padding(Design.m).contentShape(Rectangle())
+                }.buttonStyle(InteractivePillButtonStyle()).multilineTextAlignment(.leading).disabled(r.trashed == true)
             }
-            controls(r)
-        }.padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+            controls(r).padding(.trailing,r.local ? 0:Design.m)
+        }.padding(.horizontal,r.local ? Design.m:0).padding(.vertical,r.local ? Design.s:0)
+         .background(important ? Design.warningSurface:Color.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+    }
+    private func groupRows(_ rows:[Row])->some View {
+        VStack(spacing:0){ForEach(rows){card($0)}}
+            .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
     }
     @ViewBuilder private func rows(_ value:ListData)->some View {
-        let all=value.items
-        let filtered=all.filter{$0.bucket==filter && (search.isEmpty || ($0.title+" "+($0.detail ?? "")).localizedCaseInsensitiveContains(search))}
-        Picker("显示任务",selection:$filter){
-            Text("当前 \(all.filter{$0.bucket==0}.count)").tag(0)
-            Text("已完成 \(all.filter{$0.bucket==1}.count)").tag(1)
-            Text("回收站 \(all.filter{$0.bucket==2}.count)").tag(2)
-        }.pickerStyle(.segmented).labelsHidden()
-        if all.count>6 || !search.isEmpty {TextField("搜索任务或项目",text:$search).textFieldStyle(.roundedBorder)}
+        let query=search.trimmingCharacters(in:.whitespacesAndNewlines)
+        let hits=value.buckets(matching:query)
+        let filtered=hits[filter] ?? []
+        let labels=["当前","已完成","回收站"].enumerated().map{ i,name in "\(name) \(hits[i]?.count ?? 0)" }
+        StripChoices(labels:labels,selection:$filter).frame(maxWidth:compact ? .infinity:332)
+        if compact {searchField}
         if value.skipped>0 {Text("有流程未能读取，请刷新或查看原会话。").font(Design.caption).foregroundStyle(amber)}
         if filtered.isEmpty {
             VStack(spacing:Design.s) {
                 Image(systemName:filter==2 ? "trash":"tray").font(Design.symbol)
-                Text(!search.isEmpty ? "没有匹配的任务":["当前没有任务","还没有已完成的任务","回收站为空"][filter]).font(Design.emphasis)
-                if filter==0 && search.isEmpty {Text("新建第一条待办，无需项目或账号。").font(Design.caption)}
+                Text(!query.isEmpty ? "本栏没有匹配的任务":["当前没有任务","还没有已完成的任务","回收站为空"][filter]).font(Design.emphasis)
+                if filter==0 && query.isEmpty {Text("新建第一条待办，无需项目或账号。").font(Design.caption)}
             }.frame(maxWidth:.infinity).foregroundStyle(muted).padding(Design.xl)
         }
         if filter==0 {
@@ -131,29 +169,33 @@ struct TaskInbox:View {
                 if !group.isEmpty {
                     Text((key=="attention" ? "需要你处理":key=="active" ? "进行中":"待办")+" · "+String(group.count))
                         .font(Design.emphasis).foregroundStyle(key=="attention" ? amber:muted).padding(.top,Design.s)
-                    ForEach(group){card($0)}
+                    groupRows(group)
                 }
             }
         }else{
-            ForEach(filtered){card($0)}
+            groupRows(filtered)
         }
     }
     var body:some View {
         VStack(alignment:.leading,spacing:Design.m) {
-            HStack {
-                Text("任务看板").font(compact ? Design.title:Design.numeric).accessibilityAddTraits(.isHeader)
+            HStack(spacing:Design.s) {
+                Text("任务看板").fixedSize().font(Design.title).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if busy {ProgressView().controlSize(.small)}
-                Button {run()} label:{Image(systemName:"arrow.clockwise").frame(width:Design.appBadge,height:Design.appBadge)}
-                    .accessibilityLabel("刷新看板").foregroundStyle(muted)
+                if !compact && !writing && list != nil {
+                    searchField.frame(maxWidth:248)
+                }
+                if busy {ProgressView().controlSize(.small).frame(width:Design.appBadge,height:Design.appBadge)}
+                else {
+                    Button {run()} label:{Image(systemName:"arrow.clockwise").frame(width:Design.appBadge,height:Design.appBadge).contentShape(Rectangle())}
+                        .accessibilityLabel("刷新看板").help("刷新看板").foregroundStyle(muted)
+                }
                 if !writing {
                     Button {startEdit()} label:{
-                        Label("新建任务",systemImage:"plus").font(Design.emphasis).padding(.horizontal,Design.m)
-                            .padding(.vertical,Design.s).foregroundStyle(surface).background(mint,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
-                    }.disabled(list==nil)
+                        Label("新建任务",systemImage:"plus").font(Design.emphasis).fixedSize()
+                    }.buttonStyle(InteractivePillButtonStyle(prominent:true)).help("在本机新建待办").disabled(list==nil)
                 }
             }
-            if failure {Text("未确认操作结果，请刷新核对后再试。").foregroundStyle(amber)}
+            if let failure {Label(failure,systemImage:"exclamationmark.triangle").foregroundStyle(amber).fixedSize(horizontal:false,vertical:true)}
             if writing {composer}
             if let list {rows(list).disabled(writing)}
         }.frame(maxWidth:.infinity,alignment:.topLeading).buttonStyle(.plain).tint(mint).disabled(busy)

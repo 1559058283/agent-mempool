@@ -19,6 +19,7 @@ enum Design {
     static var transition: Animation? { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .spring(response:0.32,dampingFraction:0.86) }
     static let film = surface.opacity(0.84)
     static let light = LinearGradient(colors:[.white.opacity(0.10),.clear],startPoint:.top,endPoint:.bottom)
+    static let warningSurface = adaptive(0x30251a,0xffefd9)
     static let raised = hudContrast.opacity(card)
 }
 

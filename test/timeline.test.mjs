@@ -88,6 +88,35 @@ test('scoped pagination covers older messages exactly once and refuses ignored f
   assert.deepEqual(read().items,[])
   assert.ok(read(file).unsupported)
 })
+test('opening one transcript skips unrelated trees without widening the session boundary',t=>{
+  const {root,save,read}=sandbox(t)
+  const file=save('.codex/sessions/2026/10/01/demo.jsonl',[meta,chat(-1)])
+  save('.codex/sessions/2026/10/010/another.jsonl',[meta,chat(-1)])
+  save('.codex/sessions/2026/11/01/separate.jsonl',[meta,chat(-2)])
+  save('.claude/projects/another/f.jsonl',[])
+  const omitted=['subagents','.hidden'].map(d=>save('.codex/sessions/'+d+'/demo.jsonl',[meta,chat(-3)]))
+  for(const hidden of omitted)assert.equal(read(hidden).unsupported,true)
+  const link=path.join(root,'.codex/sessions/link.jsonl')
+  fs.symlinkSync(file,link)
+  assert.equal(read(link).unsupported,true)
+  const probe=`
+    import fs from 'node:fs'
+    import {timeline} from './dist/timeline.js'
+    const readdir=fs.readdirSync,visited=[]
+    fs.readdirSync=(dir,...args)=>{visited.push(dir);return readdir(dir,...args)}
+    const page=timeline(process.argv[1],0,Date.now(),true)
+    console.log(JSON.stringify({visited,files:page.watchFiles,n:page.items.length}))
+  `
+  const result=JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',probe,file],{
+    env:{PATH:process.env.PATH,HOME:root,MEMPOOL_HOME:root},encoding:'utf8'
+  }))
+  assert.deepEqual(result.files,[file])
+  assert.equal(result.n,1)
+  assert.ok(result.visited.includes(path.dirname(file)))
+  for(const other of ['.codex/sessions/2026/10/010','.codex/sessions/2026/11','.claude/projects']){
+    assert.ok(!result.visited.includes(path.join(root,other)))
+  }
+})
 test('a large log tail skips partial lines and keeps earlier pages available',t=>{
   const {save,read}=sandbox(t)
   const file=save('.codex/sessions/long.jsonl',[meta,chat(-3),codex(-2,{type:'reasoning',content:'X'.repeat(2200000)}),chat(-1)])

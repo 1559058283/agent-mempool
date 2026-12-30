@@ -1,18 +1,19 @@
+import {setImmediate as yieldIO} from 'node:timers/promises'
 import {scheduleXerj} from './xerj-sync.js'
 import os from 'node:os'
 import {ignoredSessions,sessionKey} from './session-selection.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import {parseDocument} from 'yaml'
-import {sessionContent,sessionSources} from './session-sources.js'
-import {panelResolver} from './panel-cache.js'
+import {openCodePreviews,sessionContent,sessionSources} from './session-sources.js'
+import {panelResolver,previewStamp} from './panel-cache.js'
 import type {SessionSource} from './session-sources.js'
 import {archivePaths,archiveVersion} from './session-archive.js'
 import {discoverAgents} from './discover-agents.js'
 import {importHistory,indexedTitles,savedMemories} from './import-library.js'
 import {pendingInjection} from './inject.js'
 import {control} from './control.js'
-import {localSettings,home,local,locked,readProgress,redactLocal,replace,workingRepo,type Repo} from './store.js'
+import {localSettings,home,local,locked,readProgress,localRedactor,redactLocal,replace,workingRepo,type Repo} from './store.js'
 import {knowledgePaths} from './recall.js'
 
 function files(dir:string) {
@@ -23,8 +24,7 @@ type PanelSession={
   repo:string|null,cwd:string|null,root:string|null,file:string,size_mb:number,mtime:string,
   state?:string,preview?:string,archived?:boolean,archive_path?:string
 }
-function readPreview(source:SessionSource) {
-  const meta=sessionContent(source,true)
+function readPreview(source:SessionSource,meta=sessionContent(source,true)) {
   if(!meta) return
   const index=meta.turns.findIndex(turn=>turn.role==='user')
   const first=meta.turns[index]
@@ -37,42 +37,81 @@ function readPreview(source:SessionSource) {
 // Keep only sanitized display metadata, never the source turns or authorization state.
 export function panelPreviews(read=readPreview) {
   const cache=new Map<string,{stamp:string,value:ReturnType<typeof readPreview>}>()
-  return (source:SessionSource)=>{
-    if(!source.file.endsWith('.jsonl')) return read(source)
-    const stat=fs.lstatSync(source.file)
-    if(!stat.isFile()||stat.nlink!==1) return
-    const stamp=[source.client,source.generic,source.cwd,stat.ino,stat.size,stat.ctimeMs,stat.mtimeMs].join(':')
+  function remember(source:SessionSource,stamp:string,value:ReturnType<typeof readPreview>) {
+    if(stamp!==previewStamp(source))return
+    if(cache.size>=2048&&!cache.has(source.file)) cache.delete(cache.keys().next().value!)
+    cache.set(source.file,{stamp,value})
+  }
+  function preview(source:SessionSource) {
+    const stamp=previewStamp(source)
+    if(!stamp) {cache.delete(source.file);return}
     const entry=cache.get(source.file)
     if(entry?.stamp===stamp) return entry.value
     const value=read(source)
-    if(cache.size>=2048) cache.clear()
-    if(value) cache.set(source.file,{stamp,value})
+    // Only native JSONL readers distinguish an internal session from an I/O failure.
+    if(value||(!source.generic&&source.file.endsWith('.jsonl'))) remember(source,stamp,value)
     return value
   }
+  preview.preload=(sources:SessionSource[])=>{
+    if(read!==readPreview) return
+    const missing:{source:SessionSource,stamp:string}[]=[]
+    for(const source of sources) {
+      if(source.client!=='opencode'||source.generic||source.exported) continue
+      try {
+        const stamp=previewStamp(source)
+        if(stamp && cache.get(source.file)?.stamp!==stamp) missing.push({source,stamp})
+      } catch { /* Access is checked again by the individual reader. */ }
+    }
+    for(let i=0;i+1<missing.length;i+=24) {
+      const batch=missing.slice(i,i+24)
+      try {
+        const data=openCodePreviews(batch.map(row=>row.source))
+        batch.forEach(({source,stamp},j)=>remember(source,stamp,readPreview(source,data[j])))
+      } catch { /* An old schema, lock or oversized batch falls back to single reads. */ }
+    }
+  }
+  return preview
 }
 
-export async function panelData(filter?:string,all=false,showIgnored=false,library=false,resolveRepo=library?panelResolver():workingRepo,preview=readPreview) {
+type PanelRead=typeof readPreview & {preload?:(sources:SessionSource[])=>void}
+// The resolver reuses a Repo only while its local Git config is unchanged.
+const panelPaths=new WeakMap<Repo,ReturnType<typeof knowledgePaths>>()
+
+export async function panelData(filter?:string,all=false,showIgnored=false,library=false,resolveRepo=library?panelResolver():workingRepo,preview:PanelRead=library?panelPreviews():readPreview,
+  readMeter?:(sources:SessionSource[])=>ReturnType<typeof import('./usage.js').usage>) {
+  // Yield between complete read units, never while a repository has changed process.cwd().
+  let deadline=performance.now()+16
+  function yieldIfBusy() {
+    if(performance.now()>=deadline) {
+      deadline=performance.now()+16
+      return yieldIO()
+    }
+  }
   const settings=localSettings()
   const whitelist=settings.repo_whitelist
   if(whitelist!==undefined && (!Array.isArray(whitelist)||whitelist.some(x=>typeof x!=='string'))) throw Error('repo_whitelist 须为字符串列表')
   const ignored=ignoredSessions()
-  const clean=redactLocal
+  const clean=localRedactor()
   const titles=indexedTitles()
   const byCwd=new Map<string,Repo|undefined>()
   const found=new Map<string,Repo>()
   const selected=filter===undefined?undefined:workingRepo(path.resolve(filter))
   if(filter!==undefined && !selected) throw Error('--repo 须指向本地 Git 仓库')
   if(selected) found.set(selected.root,selected)
+  if(readMeter) await yieldIO()
   const candidates=sessionSources(all)
+  if(readMeter) await yieldIO()
+  if(library&&showIgnored) preview.preload?.(candidates)
   const sessions:PanelSession[]=[]
   const agents=(['codex','claude','antigravity','opencode','vanish'] as const).map(client=>({client,state:'idle',active:0,discovered:0}))
   const newCounts=new Map<string,number>()
   const observed=new Map<string,number>()
   const now=Date.now()
   for(const candidate of candidates) {
+    if(readMeter) await yieldIfBusy()
     const {client,file,mtime,size}=candidate
     let hidden:boolean
-    try {hidden=ignored.has(sessionKey(file))} catch {continue}
+    try {hidden=ignored.size>0 && ignored.has(sessionKey(file))} catch {continue}
     if(hidden && !showIgnored) continue
     let meta
     try {meta=preview(candidate)} catch {continue}
@@ -113,12 +152,14 @@ export async function panelData(filter?:string,all=false,showIgnored=false,libra
     const workspace=process.env.MEMPOOL_WORKSPACE || path.join(os.homedir(),'Projects')
     const configured=settings.repo_whitelist as string[]|undefined
     const preferred=configured ?? []
-    const localRepos=(preferred.length?preferred.map(item=>path.resolve(workspace,item)):
-      files(workspace).filter(entry=>entry.isDirectory()).map(entry=>path.join(workspace,entry.name)))
-      .flatMap(dir=>{
-        const r=resolveRepo(dir)
-        return r && r.root===dir?[r]:[]
-      })
+    const localRepos:Repo[]=[]
+    const dirs=preferred.length?preferred.map(item=>path.resolve(workspace,item)):
+      files(workspace).filter(entry=>entry.isDirectory()).map(entry=>path.join(workspace,entry.name))
+    for(const dir of dirs) {
+      if(readMeter) await yieldIfBusy()
+      const r=resolveRepo(dir)
+      if(r && r.root===dir) localRepos.push(r)
+    }
     const matched=[...found.values()].filter(r=>!preferred.length||preferred.includes(r.name)||preferred.includes(r.root))
     const seen=new Set<string>()
     destinations=(localRepos.length||matched.length?[...localRepos,...matched]:[...found.values()])
@@ -129,7 +170,7 @@ export async function panelData(filter?:string,all=false,showIgnored=false,libra
       })
     for(const r of destinations) found.set(r.root,r)
   }
-  const repos=[...found.values()].map(r=>{
+  const readRepo=(r:Repo)=>{
     const prev=process.cwd()
     process.chdir(r.root)
     try {
@@ -141,7 +182,9 @@ export async function panelData(filter?:string,all=false,showIgnored=false,libra
           return [{path:path.relative(home,file),summary:clean(readProgress(file).body).slice(0,2000),time:fs.statSync(file).mtimeMs}]
         })
       }).sort((a,b)=>b.time-a.time).map(({path,summary})=>({path,summary}))
-      const cards=knowledgePaths(r).flatMap(parts=>{
+      const paths=panelPaths.get(r)??knowledgePaths(r)
+      panelPaths.set(r,paths)
+      const cards=paths.flatMap(parts=>{
         const dir=[...parts,'changes']
         return files(local(...dir)).filter(e=>e.isFile()&&e.name.endsWith('.md')).flatMap(e=>{
           try {
@@ -154,7 +197,12 @@ export async function panelData(filter?:string,all=false,showIgnored=false,libra
       })
       return {path:r.root,name:r.name,topics,cards}
     } finally {process.chdir(prev)}
-  })
+  }
+  const repos=[]
+  for(const r of found.values()) {
+    if(readMeter) await yieldIfBusy()
+    repos.push(readRepo(r))
+  }
   const bookmarks=all?(await import('./bookmarks.js')).bookmarks():[]
   const apps=all?(await discoverAgents(candidates.map(candidate=>candidate.client),destinations.map(r=>r.root))).map(app=>{
       const rows=sessions.filter(session=>session.client===app.client)
@@ -174,7 +222,8 @@ export async function panelData(filter?:string,all=false,showIgnored=false,libra
       } catch {return []}
     })
   }:{}
-  return {...libraryData,control:control(settings),sessions:all?sessions:sessions.slice(0,30),repos,...(all?{agents,apps,bookmarks,...await (await import('./usage.js')).usage(undefined,Date.now(),candidates)}:{})}
+  const meter=all?(readMeter?await readMeter(candidates):await (await import('./usage.js')).usage(undefined,Date.now(),candidates)):{}
+  return {...libraryData,control:control(settings),sessions:all?sessions:sessions.slice(0,30),repos,...(all?{agents,apps,bookmarks,...meter}:{})}
 }
 
 export function cardFile(relative:string|undefined) {

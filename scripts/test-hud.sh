@@ -6,7 +6,15 @@ trap 'rm -rf "$temp"' EXIT
 {
 echo 'import AppKit'
 sed -n '/^private final class PeerLines:/,/^}/p; /^private final class HUDPanel:/,/^}/p' macos/MempoolPopover.swift
+sed -n '/^    static func requestPipe()/,/^    }/p' macos/MempoolPopover.swift | sed 's/static func/func/'
 cat <<'SWIFT'
+let closed = requestPipe()
+try closed.fileHandleForReading.close()
+do {
+    try closed.fileHandleForWriting.write(contentsOf:Data("refresh".utf8))
+    fatalError("expected closed pipe")
+} catch { precondition((error as NSError).domain == NSCocoaErrorDomain || (error as NSError).code == Int(EPIPE)) }
+print("Worker early exit OK")
 _ = NSApplication.shared
 private let panel = HUDPanel(contentRect:NSRect(x:100,y:100,width:460,height:580),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
 panel.isMovable = true

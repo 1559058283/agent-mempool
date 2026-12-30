@@ -7,13 +7,15 @@ import {ignoredSessions,sessionKey} from './session-selection.js'
 import {cleanText} from './evidence.js'
 
 type Client = 'codex' | 'claude'
-export function* logs(root:string):Generator<string> {
+export function* logs(root:string,only?:string):Generator<string> {
+  // The hint can prune a subtree. It must never become the path we open.
+  if(only!==undefined && !only.startsWith(root+path.sep)) return
   if (!safePath(root)) return
   for (const entry of fs.readdirSync(root,{withFileTypes:true})) {
     if(entry.name.startsWith('.')||forbidden(entry.name)) continue
     const file=path.join(root,entry.name)
-    if (entry.isDirectory() && entry.name!=='subagents') yield* logs(file)
-    if (entry.isFile() && entry.name.endsWith('.jsonl')) yield file
+    if (entry.isDirectory() && entry.name!=='subagents') yield* logs(file,only)
+    if (entry.isFile() && (only===undefined || file===only) && entry.name.endsWith('.jsonl')) yield file
   }
 }
 export function internalCodex(meta:any) {

@@ -162,6 +162,146 @@ private struct DreamDraft: Decodable, Identifiable {
         }
     }
 }
+private enum MemoryCopy {
+    private static let formatting:[(NSRegularExpression,String)] = [
+        (#"(?i)</?USER_REQUEST\s*>|</?(?:USER_REQUEST|ADDITIONAL_METADATA)[^>]*$"#,""),
+        (#"(?m)(?<=\s)#{1,6}[ \t]+"#,""),
+        (#"(?m)^[ \t]*(?:#{1,6}\s+|>\s+|[-+*]\s+(?:\[[ xX]\]\s*)?|\d+[.)、]\s+)+"#,""),
+        (#"(?m)^\s*[\x60~]{3,}[a-zA-Z0-9_+.-]*\s*$"#,""),
+        (#"!?\[([^\]\n]+)\]\([^\n)]*\)"#,"$1"),
+        (#"\*\*|(?<!\w)__(?=\S)|(?<=\S)__(?!\w)|\x60+"#,""),
+        (#"(?<!\S)\*([^\s*][^*\n]*)\*(?!\w)"#,"$1"),
+        (#"(?m)^(?=[ \t:|]*---)[ \t:|-]+$"#,""),
+        (#"(?m)^[ \t]*\|[ \t]*|[ \t]*\|[ \t]*$"#,""),
+        (#" +\| +"#,"　·　"),
+        (#"\n{3,}"#,"\n\n")
+    ].map{(try! NSRegularExpression(pattern:$0.0),$0.1)}
+    static func clean(_ raw:String)->String {
+        if !raw.contains(where:{"#<>[]*_|~\u{60}\n".contains($0)}) && raw.first?.isNumber != true && raw.first != "-" && raw.first != "+" {
+            return raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        }
+        var text=raw
+        if let end=text.range(of:"<ADDITIONAL_METADATA",options:.caseInsensitive) {
+            text=String(text[..<end.lowerBound])
+        }
+        for (regex,to) in formatting {
+            text=regex.stringByReplacingMatches(in:text,range:NSRange(text.startIndex...,in:text),withTemplate:to)
+        }
+        return text.trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+    static func title(_ value:String)->String {
+        let cleanText=clean(value)
+        var first=cleanText.split(separator:"\n").first.map(String.init) ?? ""
+        if let match=first.range(of:#"^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|internal|final|abstract|open|static|export)\s+)*(?:class|interface|struct|enum)\s+[\w$]+"#,options:.regularExpression),
+            let symbol=first[match].split(separator:" ").last {
+            return String(symbol)+" · 代码片段"
+        }
+        first=first.replacingOccurrences(of:#"^(?:用户请求|用户|核心结论|结论)[：:]\s*"#,with:"",options:.regularExpression)
+        if let sep=first.range(of:" — "),first.distance(from:first.startIndex,to:sep.lowerBound)>=5 {
+            first=String(first[..<sep.lowerBound])
+        }
+        if first.count>32,let i=first.firstIndex(where:{"。？！\n".contains($0)}),first.distance(from:first.startIndex,to:i)>6 {
+            first=String(first[...i])
+        }
+        return first.isEmpty ? "未命名内容":first
+    }
+}
+
+extension DreamDraft {
+    struct Reading {
+        let kind, headline:String
+        let rows:[(String,String)]
+    }
+    // List labels are navigation aids. Keep the full statement for the review.
+    func topic(_ copy:Reading)->String {
+        let caption=MemoryCopy.title(title)
+        let source=caption.isEmpty || caption.count>36 || caption.hasPrefix("最新消息") ? copy.headline:caption
+        let clean=source.replacingOccurrences(of:#"^(?:最新消息|最新进展|过程(?:（待核实）)?|会话摘录|核心结论|结论)\s*[:：]\s*"#,with:"",options:.regularExpression)
+        let first=clean.split(whereSeparator:{"。；\n".contains($0)}).first.map(String.init) ?? clean
+        if first.count<=32 {return first.isEmpty ? copy.headline:first}
+        let start=first.prefix(32)
+        if let cut=start.lastIndex(where:{"，,".contains($0)}),start.distance(from:start.startIndex,to:cut)>=10 {
+            return String(start[..<cut])+"…"
+        }
+        return String(start)+"…"
+    }
+    private static let labels:Set<String> = [
+        "适用条件","适用范围","前提","条件","原因","根因","风险","验证方法","验证","做法","建议","结论","核心结论",
+        "实验","计划","用户","助手","示例","证据","原始证据","依据","例外"
+    ]
+    // Preview uses excerpts only. No generated claim is written back to the draft.
+    var reading:Reading {
+        func clean(_ value:String)->String {MemoryCopy.clean(value)}
+        if action=="PRUNE" {return Reading(kind:"停用",headline:clean(title),rows:[("原因",clean(reason))])}
+        let text=clean(body)
+            .replacingOccurrences(of:#"^最新(?:消息|进展)\s*[:：]\s*"#,with:"",options:.regularExpression)
+            .replacingOccurrences(of:#"；(?![^（）()\n]*[）)])[ \t]*(?=[（(][a-zA-Z0-9]{1,2}[)）]|[\p{Han}])"#,with:"\n",options:.regularExpression)
+            .replacingOccurrences(of:#"([：:])\s*(?=[（(][a-zA-Z0-9]{1,2}[)）])"#,with:"$1\n",options:.regularExpression)
+            .replacingOccurrences(of:#"([：:])[ \t]*\n[ \t]*(?![（(])"#,with:"$1",options:.regularExpression)
+        let sentences=text.split(whereSeparator:{"。\n".contains($0)}).map{clean(String($0))}.filter{!$0.isEmpty}
+        var rows=[(String,String)]()
+        var heading:String?
+        for line in sentences {
+            let key=line.trimmingCharacters(in:CharacterSet(charactersIn:"：:"))
+            if Self.labels.contains(key) {
+                heading=key
+                continue
+            }
+            let pair=line.split(maxSplits:1,whereSeparator:{"：:".contains($0)})
+            if pair.count==2,Self.labels.contains(clean(String(pair[0]))),!clean(String(pair[1])).isEmpty {
+                rows.append((clean(String(pair[0])),clean(String(pair[1]))))
+            } else {
+                rows.append((heading ?? "背景",line))
+            }
+            heading=nil
+        }
+        let lead=sentences.first ?? ""
+        let experiment=lead.range(of:#"^(今日|建议|小|待做的)*小?(实验|计划|验证方案|待验证)"#,options:.regularExpression) != nil
+        if experiment,!rows.isEmpty,let colon=lead.firstIndex(where:{"：:".contains($0)}) {
+            let steps=lead[lead.index(after:colon)...].split(maxSplits:1,whereSeparator:{"，,".contains($0)})
+            if let step=steps.first,!clean(String(step)).isEmpty {
+                rows.removeFirst()
+                if steps.count==2 { rows.insert(("步骤",clean(String(steps[1]))),at:0) }
+                return Reading(kind:"验证计划",headline:clean(String(step)),rows:rows)
+            }
+        }
+        if let i=rows.firstIndex(where:{["结论","核心结论"].contains($0.0)}) {
+            return Reading(kind:"结论",headline:rows.remove(at:i).1,rows:rows)
+        }
+        if let i=rows.firstIndex(where:{row in row.0=="背景" && ["必须","禁止","不得","应当","不要","建议"].contains(where:row.1.hasPrefix)}) {
+            let headline=rows.remove(at:i).1
+            if rows.count>1,rows[0].0=="背景",rows[0].1.count<30 {rows[0].0="主题"}
+            if let start=headline.range(of:#"（(?:例如|示例|例|如)[：:]?"#,options:.regularExpression),
+               headline.hasSuffix("）"),start.lowerBound != headline.startIndex {
+                let example=String(headline[start.upperBound...].dropLast())
+                if !example.isEmpty {
+                    rows.insert(("示例",example),at:0)
+                    return Reading(kind:"建议",headline:clean(String(headline[..<start.lowerBound])),rows:rows)
+                }
+            }
+            return Reading(kind:"建议",headline:headline,rows:rows)
+        }
+        if !reason.hasPrefix("本机自动摘录"),!clean(title).isEmpty,!Self.labels.contains(clean(title)),!text.hasPrefix(clean(title)),rows.first?.0 != "背景" {
+            return Reading(kind:"摘要",headline:clean(title),rows:rows)
+        }
+        let first=rows.isEmpty ? ("摘要","查看原始建议") : rows.removeFirst()
+        return Reading(kind:first.0=="背景" ? "摘录":first.0,headline:first.1,rows:rows)
+    }
+}
+
+
+extension DreamDraft.Reading {
+    var sections:[(String,String)] {
+        var seen:Set<String>=[headline.filter{!$0.isWhitespace}]
+        let distinct=rows.filter { !$0.1.isEmpty && seen.insert($0.1.filter{!$0.isWhitespace}).inserted }
+        let priority:Set<String>=["适用条件","适用范围","条件","前提","例外","风险"]
+        return distinct.filter{priority.contains($0.0)}+distinct.filter{!priority.contains($0.0)}
+    }
+    var summary:(String,String)? {
+        sections.first(where:{$0.0 != "主题" && $0.0 != "示例"}) ?? sections.first
+    }
+}
+
 private struct ChildProgress: Decodable, Equatable {
     let state, activity: String
     let percent, output: Int?
@@ -810,10 +950,118 @@ private struct DeskReport:Decodable {
     let messages:[Message]
 }
 
+private struct ReviewLabel:View {
+    let draft:DreamDraft
+    var preview=false
+    var body:some View {
+        let copy=draft.reading
+        let title=draft.topic(copy)
+        return VStack(alignment:.leading,spacing:Design.s) {
+            HStack(spacing:Design.s) {
+                Text(draft.badge).font(Design.emphasis).foregroundStyle(mint)
+                Text(URL(fileURLWithPath:draft.repo).lastPathComponent).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength:0)
+                if preview {Image(systemName:"chevron.right")}
+            }.font(Design.body).foregroundStyle(muted)
+            Text(verbatim:title).font(Design.emphasis).lineLimit(2)
+            if preview && title != copy.headline {
+                Text(verbatim:copy.headline).font(Design.body).foregroundStyle(muted).lineLimit(2)
+            }
+        }.padding(Design.m).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+         .multilineTextAlignment(.leading)
+    }
+}
+
+private struct ReviewBrowser:View {
+    @ObservedObject var model:PanelModel
+    @State var selection:String?
+    @State private var query=""
+    @State private var pending:String?
+    private func detail(_ draft:DreamDraft)->some View {
+        let copy=draft.reading
+        let action=draft.action=="PRUNE" ? "停用旧卡":draft.action=="SUPERSEDE" ? "替换旧卡":draft.action=="UPDATE_CARD" ? "更新记忆":"写入记忆"
+        return VStack(alignment:.leading,spacing:0) {
+            HStack {
+                Text(URL(fileURLWithPath:draft.repo).lastPathComponent).font(Design.title).lineLimit(1)
+                Spacer()
+                Text(draft.verified_source ? "已定位源码":"仅有会话记录").foregroundStyle(draft.verified_source ? mint:amber)
+            }.padding(Design.l)
+            hairline
+            ScrollView {
+                VStack(alignment:.leading,spacing:Design.l) {
+                    VStack(alignment:.leading,spacing:Design.s) {
+                        Label(copy.kind,systemImage:"text.quote").font(Design.emphasis).foregroundStyle(mint)
+                        Text(verbatim:copy.headline).font(Design.title).fixedSize(horizontal:false,vertical:true)
+                    }.padding(Design.l).frame(maxWidth:.infinity,alignment:.leading)
+                     .background(mint.opacity(Design.hover),in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+                    ForEach(Array(copy.sections.enumerated()),id:\.offset){_,part in
+                        VStack(alignment:.leading,spacing:Design.xs) {
+                            Text(part.0).foregroundStyle(muted)
+                            Text(verbatim:part.1).fixedSize(horizontal:false,vertical:true)
+                        }
+                    }
+                    if let old=draft.before {
+                        VStack(alignment:.leading,spacing:Design.xs){Text("原有内容").foregroundStyle(amber);Text(verbatim:MemoryCopy.clean(old))}
+                    }
+                    if !draft.evidence.isEmpty {
+                        DisclosureGroup("查看证据 · \(draft.evidence.count)") {
+                            ForEach(Array(draft.evidence.enumerated()),id:\.offset){_,e in
+                                Text(verbatim:[e.archive_ref,e.code_ref,e.symbol].compactMap{$0}.joined(separator:" · "))
+                            }
+                        }
+                    }
+                    DisclosureGroup("查看完整建议") {
+                        Text(verbatim:draft.title+"\n\n"+draft.body+"\n\n"+draft.reason)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled).padding(Design.xl)
+            }.id(draft.id)
+            hairline
+            HStack {
+                if let pending {
+                    Button("取消"){self.pending=nil}
+                    Spacer()
+                    Button(pending=="approve" ? "确认"+action:"确认丢弃") {
+                        self.pending=nil
+                        model.update(["dream",pending,draft.id],message:pending=="approve" ? "已采纳建议":"已丢弃建议")
+                    }.buttonStyle(InteractivePillButtonStyle(prominent:true))
+                } else {
+                    Button("丢弃"){pending="reject"}
+                    Spacer()
+                    Button(action){pending="approve"}.buttonStyle(InteractivePillButtonStyle(prominent:true))
+                }
+            }.disabled(model.busy).padding(Design.l)
+        }
+    }
+    var body:some View {
+        let rows=(model.data?.dreams ?? []).filter{query.isEmpty || ($0.title+$0.repo+$0.body).localizedCaseInsensitiveContains(query)}
+        let current=rows.first{$0.id==selection} ?? rows.first
+        return HStack(spacing:0) {
+            VStack(alignment:.leading,spacing:Design.m) {
+                Text("记忆建议 · \(rows.count)").font(Design.title)
+                TextField("搜索主题或项目",text:$query).textFieldStyle(.roundedBorder)
+                ScrollView {
+                    LazyVStack(spacing:Design.xs) {
+                        ForEach(rows){ row in
+                            Button {selection=row.id} label:{
+                                ReviewLabel(draft:row).background(row.id==current?.id ? mint.opacity(Design.hover):Color.clear,
+                                    in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                            }.buttonStyle(InteractivePillButtonStyle())
+                        }
+                    }
+                }
+            }.padding(Design.m).frame(width:252).background(Design.raised)
+            Divider()
+            if let current {detail(current)}
+            else {Text(query.isEmpty ? "建议已处理完":"没有匹配的建议").foregroundStyle(muted).frame(maxWidth:.infinity)}
+        }.onChange(of:current?.id){_,_ in pending=nil}
+         .font(Design.body).foregroundStyle(textColor).background(surface).tint(mint).preferredColorScheme(model.scheme)
+    }
+}
+
 private struct DeskView:View {
     var settings=false
     var plugins:(()->Void)?
-    @State private var tab=0
+    @State var tab=0
     @State private var report:DeskReport?
     @State private var target:String?
     @State private var busy=false
@@ -1303,6 +1551,12 @@ private struct MempoolSettings: View {
 }
 
 enum Mem {
+    // A worker can exit between isRunning and write. Fail this request instead of killing the HUD.
+    static func requestPipe() -> Pipe {
+        let input = Pipe()
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        return input
+    }
     static func command(_ args:[String]) -> Process {
         let env = ProcessInfo.processInfo.environment
         let process = Process()
@@ -1346,12 +1600,18 @@ enum Mem {
                 process.standardError = errors
                 var inputPipe:Pipe?
                 if let input {
-                    let pipe = Pipe()
+                    let pipe = requestPipe()
                     guard input.utf8.count <= (args.contains("profile-set") ? 25000 : 14000) else { throw CocoaError(.fileWriteUnknown) }
                     process.standardInput = pipe
                     inputPipe=pipe
                 } else { process.standardInput = FileHandle.nullDevice }
                 try process.run()
+                // Bound only the read-only fallback. Never interrupt an action or replay a write.
+                if args.first=="panel-data",args.contains("--library") {
+                    DispatchQueue.global(qos:.utility).asyncAfter(deadline:.now()+PanelWait.libraryLimit) { [weak process] in
+                        if let process,process.isRunning {process.terminate()}
+                    }
+                }
                 if let pipe=inputPipe,let input {
                     defer {try? pipe.fileHandleForWriting.close()}
                     try pipe.fileHandleForWriting.write(contentsOf:Data(input.utf8))
@@ -1959,6 +2219,7 @@ private final class PanelModel: ObservableObject {
     }
 
     var restorePlacement: (() -> Void)?
+    var openReview: ((String?) -> Void)?
     var openSettings: (() -> Void)?
     @Published var settingsDestination: Int?
     @Published var wantsPlugins=false
@@ -2002,7 +2263,7 @@ private final class PanelModel: ObservableObject {
         guard linkWorker == nil else {return}
         nearbyActive=args.first=="nearby" || args.first=="near-join"
         lastingPair=nearbyActive || ["invite","invite-all","invite-persistent","connect"].contains(args.first ?? "")
-        let p = Mem.command([lastingPair ? "colleague":"peer"] + args), input = Pipe(), output = Pipe()
+        let p = Mem.command([lastingPair ? "colleague":"peer"] + args), input = Mem.requestPipe(), output = Pipe()
         linkWorker = p; linkInput = input; sendingNotes = invitation == nil
         pairState = invitation == nil ? "正在生成连接码…" : "正在连接同事的胶囊，预计 7 秒内显示校验码…"
         if nearbyActive {pairState = invitation==nil ? "正在启动附近搜索…" : "等待对方连接…"}
@@ -2158,8 +2419,8 @@ private final class PanelModel: ObservableObject {
         receipt=panel
         let animate=received && success && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let delay:Double=0
-        DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak panel] in
-            guard let panel else{return}
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak self,weak panel] in
+            guard let panel,self?.receipt === panel else{return}
             let finalFrame=panel.frame
             if animate {
                 panel.alphaValue=0
@@ -2692,7 +2953,10 @@ private final class PanelModel: ObservableObject {
         notice("未能打开 Codex 会话", success:false)
     }
 
-    private var checking = false
+    private var polling = PanelWait()
+    private var checking: Bool { polling.meter != nil }
+    @Published private(set) var delayedReads = 0
+    private var meterRefreshPending = false
     @Published var expanded = false
     let escapeKey = PassthroughSubject<Void, Never>()
     let searchKey = PassthroughSubject<Void, Never>()
@@ -2736,7 +3000,24 @@ private final class PanelModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + (success ? 3 : 6), execute: hide)
     }
 
-    private var libraryPending=false
+    // Only the read-only HUD process is replaceable. Late frames cannot satisfy a new request.
+    private func detachWorker(_ process: Process) {
+        guard meterWorker === process else { return }
+        meterWorker = nil
+        requests = nil
+        if process.isRunning { process.terminate() }
+        let retryLibrary = polling.library != nil
+        polling = PanelWait()
+        meterRefreshPending = false
+        if retryLibrary { loadLibraryOnce() }
+    }
+    // Pending reads can outlive the floating panel (for example in the separate workbench).
+    func checkReadDeadline() {
+        guard let process=meterWorker,
+              polling.expired(at:ProcessInfo.processInfo.systemUptime,cold:meter == nil,failures:delayedReads) else {return}
+        delayedReads = min(3,delayedReads+1)
+        detachWorker(process)
+    }
     private var meterWorker: Process?
     private var requests: FileHandle?
     func refreshMeter(force: Bool = false) {
@@ -2752,10 +3033,12 @@ private final class PanelModel: ObservableObject {
                 }
             }
         }
+        checkReadDeadline()
+        if let process = meterWorker, !process.isRunning { detachWorker(process) }
         guard !checking else { return }
         if meterWorker?.isRunning != true {
-            let process = Mem.command(["panel-activity","--stdio"])
-            let input = Pipe(), output = Pipe()
+            let process = Mem.command(["panel-activity","--stdio","--interactive","--watch"])
+            let input = Mem.requestPipe(), output = Pipe()
             process.standardInput = input
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
@@ -2773,32 +3056,42 @@ private final class PanelModel: ObservableObject {
                         case .library(let reply):
                             let result=Result {try JSONDecoder().decode(PanelData.self,from:reply)}
                             DispatchQueue.main.async { [weak self] in
-                                guard let self,self.meterWorker === process,self.libraryPending else {return}
-                                self.libraryPending=false
-                                if case .failure = result {self.loadLibraryOnce()}
-                                else {self.receiveLibrary(result)}
+                                guard let self, self.meterWorker === process, self.polling.library != nil else { return }
+                                self.polling.library = nil
+                                if case .failure = result { self.loadLibraryOnce() }
+                                else { self.receiveLibrary(result) }
+                            }
+                        case .sessionsChanged:
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self, self.meterWorker === process else { return }
+                                if self.checking { self.meterRefreshPending = true } else { self.refreshMeter() }
                             }
                         case .meter(let value):
                             DispatchQueue.main.async { [weak self] in
                                 guard let self, self.meterWorker === process else { return }
-                                self.checking = false
-                                if let value { self.applyMeter(value) }
+                                self.polling.meter = nil
+                                if let value {
+                                    if self.delayedReads != 0 { self.delayedReads = 0 }
+                                    self.applyMeter(value)
+                                }
+                                if self.meterRefreshPending {
+                                    self.meterRefreshPending=false
+                                    self.refreshMeter()
+                                }
                             }
                         }
                     }
                 }
                 DispatchQueue.main.async { [weak self] in
-                    if let self,self.meterWorker === process {
-                        self.checking=false
-                        self.meterWorker=nil
-                        if self.libraryPending {self.libraryPending=false;self.loadLibraryOnce()}
-                    }
+                    self?.detachWorker(process)
                 }
             }
         }
-        checking = true
-        do { try requests?.write(contentsOf:Data("refresh\n".utf8)) }
-        catch { checking = false }
+        guard let process = meterWorker, let requests else { return }
+        do {
+            try requests.write(contentsOf: Data("refresh\n".utf8))
+            polling.meter = ProcessInfo.processInfo.systemUptime
+        } catch { detachWorker(process) }
     }
     func refresh() {
         guard !loading else { refreshAgain = true; return }
@@ -2812,7 +3105,7 @@ private final class PanelModel: ObservableObject {
         if meterWorker?.isRunning == true, let requests {
             do {
                 try requests.write(contentsOf: Data("library\n".utf8))
-                libraryPending = true
+                polling.library = ProcessInfo.processInfo.systemUptime
                 return
             } catch {}
         }
@@ -3105,7 +3398,7 @@ private struct BrandBadge: View {
     }
 }
 
-private struct InteractivePillButtonStyle: ButtonStyle {
+struct InteractivePillButtonStyle: ButtonStyle {
     var prominent = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     func makeBody(configuration: Configuration) -> some View {
@@ -3295,6 +3588,115 @@ struct ProviderMark: View {
     }
 }
 
+private extension QuotaSnapshot {
+    var overview: [Window] {
+        // Never hide a depleted window behind two healthy shorter periods.
+        windows.sorted { ($0.remaining,$0.minutes) < ($1.remaining,$1.minutes) }
+            .prefix(2).sorted { $0.minutes < $1.minutes }
+    }
+}
+private struct QuotaTile: View {
+    static let height: CGFloat = 86
+    let id, name: String
+    let snapshot: QuotaSnapshot?
+    let balance: String?
+    let fallback: String
+    let selected: Bool
+    let now: Date
+
+    static func columns(_ count:Int) -> Int {
+        count <= 1 ? 1 : count == 2 || count == 4 ? 2 : 3
+    }
+
+    var body: some View {
+        let windows = snapshot?.overview ?? []
+        let low = windows.contains { $0.remaining <= 20 }
+        let shape = RoundedRectangle(cornerRadius:Design.md,style:.continuous)
+        VStack(alignment:.leading,spacing:Design.xs) {
+            HStack(spacing:Design.xs) {
+                ProviderMark(id:id,size:Design.icon,colorLogo:true)
+                Text(name).font(Design.emphasis).lineLimit(1)
+                Spacer(minLength:0)
+                Image(systemName:selected ? "chevron.up" : "chevron.down")
+                    .font(Design.caption).foregroundStyle(selected ? mint : muted)
+            }
+            Spacer(minLength:0)
+            if windows.count == 2 {
+                HStack(spacing:Design.m) {
+                    ForEach(windows,id:\.minutes) { window in
+                        VStack(alignment:.leading,spacing:Design.xs) {
+                            Text(window.label).font(Design.caption).foregroundStyle(muted)
+                            value(window)
+                            QuotaTrack(window:window,tint:mint,now:nil)
+                        }.frame(maxWidth:.infinity,alignment:.leading).help(window.detail)
+                    }
+                }.lineLimit(1)
+            } else if let window = windows.first {
+                HStack(alignment:.firstTextBaseline,spacing:Design.xs) {
+                    value(window)
+                    Spacer(minLength:0)
+                    Text(window.label).font(Design.caption).foregroundStyle(muted)
+                }.lineLimit(1).help(window.detail)
+                QuotaTrack(window:window,tint:mint,now:nil)
+                Text(window.countdown(at:now).map { $0 + "后重置" } ?? (id == "grok" ? "手动记录" : "重置时间未知"))
+                    .font(Design.caption).foregroundStyle(muted).lineLimit(1)
+            } else if let balance {
+                Text(balance).font(Design.numeric).lineLimit(1).minimumScaleFactor(0.8).help(balance)
+                Text(fallback).font(Design.caption).foregroundStyle(muted).lineLimit(1)
+            } else {
+                Text(fallback).font(Design.body).foregroundStyle(muted).lineLimit(2).fixedSize(horizontal:false,vertical:true)
+                Spacer(minLength:0)
+            }
+        }
+        .padding(Design.s)
+        .frame(maxWidth:.infinity,alignment:.topLeading).frame(height:Self.height)
+        .background(low ? Design.warningSurface : Design.raised,in:shape)
+        .overlay(shape.strokeBorder(selected ? mint : low ? amber.opacity(Design.hoverBorder) : .clear))
+        .contentShape(shape)
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel(low ? name+"，余量偏低" : name)
+        .accessibilityValue(windows.isEmpty ? [balance,fallback].compactMap{$0}.joined(separator:"，") : (snapshot?.windows ?? []).map(\.detail).joined(separator:"，"))
+        .accessibilityHint(selected ? "收起详情" : "查看所有周期和重置时间")
+    }
+
+    private func value(_ window:QuotaSnapshot.Window) -> some View {
+        HStack(spacing:Design.xs) {
+            Text(window.percent).font(Design.title)
+            if window.remaining <= 20 {
+                Image(systemName:"exclamationmark.triangle.fill").font(Design.caption)
+            }
+        }.foregroundStyle(window.remaining <= 20 ? amber : textColor)
+    }
+}
+
+private struct QuotaTrack: View {
+    let window: QuotaSnapshot.Window
+    let tint: Color
+    let now: Date?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        let clock = now.flatMap { window.clockFraction(at:$0.timeIntervalSince1970 * 1000) }
+        let fraction = min(1, max(0, window.remaining / 100))
+        let accent = window.remaining <= 20 || fraction + 0.01 < (clock ?? 0) ? amber : tint
+        GeometryReader { geo in
+            let width = geo.size.width
+            Capsule(style:.continuous).fill(hudContrast.opacity(Design.track))
+                .overlay(alignment:.leading) {
+                    Capsule(style:.continuous).fill(accent).frame(width:width * fraction)
+                }
+                .overlay(alignment:.leading) {
+                    if let clock, clock > 0, clock < 1 {
+                        Capsule(style:.continuous).fill(hudContrast).frame(width:1.5,height:8)
+                            .offset(x:width * clock - 0.75)
+                    }
+                }
+        }.frame(height:4)
+         .animation(reduced ? nil : .easeOut(duration:0.28),value:fraction)
+         .accessibilityHidden(true)
+    }
+}
+
 private struct QuotaLine: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     let window: QuotaSnapshot.Window
@@ -3459,6 +3861,7 @@ private struct PanelView: View {
     @State private var page = Page.home
     @State private var addingPeer=false
     @State private var selectedContact:String?
+    @State private var contactPage=0
     @State private var suggestions: [Bookmark] = []
     @State private var scanningLinks = false
     @State private var reviewingLinks = false
@@ -3561,7 +3964,7 @@ private struct PanelView: View {
                         DispatchQueue.main.async { model.settingsDestination = nil }
                     }
                     case .collaboration: collaborationView
-                    case .desk: scroll { DeskView(plugins:{model.wantsPlugins=true;model.openSettings?()}).id(deskRevision) }
+                    case .desk: scroll { DeskView(plugins:{model.wantsPlugins=true;model.openSettings?()},tab:deskSessions ? 1:0).id(deskRevision) }
                     case .usage: usageView.onAppear { model.checkMuse() }
                     case .favorites: linksView
                     }
@@ -3617,6 +4020,7 @@ private struct PanelView: View {
     }
 
     @State private var deskRevision=0
+    @State private var deskSessions=false
     private var navigationBar: some View {
         HStack(spacing: Design.xs) {
             ForEach(HUDTab.visible, id: \.self) { tab in
@@ -3624,11 +4028,12 @@ private struct PanelView: View {
                 Button {
                     searching = false
                     if model.tab != tab { query = "" }
+                    if tab == .desk {deskSessions=false;deskRevision+=1}
                     model.tab = tab
                 } label: {
                     HStack(spacing:Design.xs){
                         Image(systemName:tab.symbol).font(Design.symbol)
-                        Text(tab.rawValue).font(selected ? Design.emphasis:Design.body)
+                        Text(tab == .usage ? "概览":tab.rawValue).font(selected ? Design.emphasis:Design.body)
                     }.frame(width:tab == .desk ? 68:56,height:32).contentShape(Rectangle())
                     .foregroundStyle(selected ? mint : hoverTab == tab ? textColor:muted)
                     .background(selected ? mint.opacity(Design.track):Color.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
@@ -3638,7 +4043,7 @@ private struct PanelView: View {
                             Circle().fill(amber).frame(width:5,height:5).padding(Design.xs)
                         }
                     }
-                }.buttonStyle(InteractivePillButtonStyle()).onHover { hoverTab = $0 ? tab : nil }.accessibilityLabel(tab.rawValue)
+                }.buttonStyle(InteractivePillButtonStyle()).onHover { hoverTab = $0 ? tab : nil }.accessibilityLabel(tab == .usage ? "概览":tab.rawValue)
                     .accessibilityIdentifier("tab-" + tab.rawValue)
                     .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
@@ -3730,9 +4135,9 @@ private struct PanelView: View {
         let readings = model.meter?.today_usage.values.compactMap(\.output) ?? []
         let output = readings.isEmpty ? nil : readings.reduce(0, +)
         return HStack(spacing:Design.s) {
-            StatusDot(online:active>0,pulse:active>0)
-            Text(active>0 ? "\(active) 项运行中" : model.meter == nil ? "读取本机用量…" : "当前空闲")
-                .foregroundStyle(active>0 ? mint : muted)
+            StatusDot(online:active>0 && model.delayedReads == 0,pulse:active>0 && model.delayedReads == 0)
+            Text(model.delayedReads>0 ? "会话更新延迟" : active>0 ? "\(active) 项运行中" : model.meter == nil ? "读取本机用量…" : "当前空闲")
+                .foregroundStyle(active>0 && model.delayedReads==0 ? mint : muted)
             Spacer()
             Text("今日输出").foregroundStyle(muted)
             Text(output?.formatted() ?? "—").fontWeight(.semibold).contentTransition(.numericText())
@@ -3749,25 +4154,41 @@ private struct PanelView: View {
         return VStack(spacing:0) {
             activitySummary
                 .overlay { WindowGrip().allowsHitTesting(isPinned && !model.dockTop) }
-            pacerHeader(rows.isEmpty ? "额度概览" : "任务",count:rows.isEmpty ? nil : rows.count)
             ScrollView {
-                VStack(spacing:0) {
-                    SearchUsage(model:model).padding(.bottom,Design.m)
-                    if !rows.isEmpty {
-                        taskPages(rows)
-                        hairline.padding(.vertical,Design.s)
-                        section("额度概览").padding(.bottom,Design.m)
+                VStack(alignment:.leading,spacing:Design.m) {
+                    HStack(spacing:Design.s) {
+                        let active=rows.filter{!$0.done}.count
+                        Text(rows.isEmpty ? "暂无活跃会话":active==0 ? "最近完成":"活跃会话 · \(active)").font(Design.title)
+                        if rows.count>3 {
+                            let last=(rows.count-1)/3
+                            pageButton(-1,enabled:taskPage>0)
+                            Text("\(min(taskPage,last)+1) / \(last+1)").font(Design.body).monospacedDigit()
+                            pageButton(1,enabled:taskPage<last)
+                        }
+                        Spacer()
+                        Button {deskSessions=true;deskRevision+=1;model.tab = .desk} label:{
+                            HStack(spacing:Design.xs) {
+                                Text("全部会话").font(Design.body)
+                                Image(systemName:"chevron.right").font(Design.symbol)
+                            }.padding(.horizontal,Design.s).frame(height:32).contentShape(Rectangle())
+                        }
+                        if active<rows.count {
+                            icon("checkmark.rectangle.stack","标记已完成会话为已读") {
+                                model.readThrough=Date().timeIntervalSince1970*1000;taskPage=0
+                            }
+                        }
                     }
-                    // Countdown labels and expiring readings advance even when the meter stays idle.
-                    TimelineView(.periodic(from: model.launched, by: 6)) { tick in
-                        VStack(spacing:Design.s) {
-                            if model.showsQuotaDetail && !model.visibleProviders.contains(model.provider) {
-                                quotaDetail.padding(Design.m).islandCard()
-                            }
-                            ForEach(Array(model.visibleProviders.enumerated()),id:\.element) { i,id in
-                                providerCard(id,at:i,now:tick.date)
-                            }
-                        }.frame(maxWidth:.infinity).padding(.bottom,Design.s)
+                    if !rows.isEmpty {taskPages(rows)}
+                    quotaHeader
+                    TimelineView(.periodic(from:model.launched,by:30)) { tick in
+                        quotaOverview(tick.date)
+                    }
+                    SearchUsage(model:model)
+                    if let count=model.data?.dreams?.count,count>0 {
+                        Button{model.openReview?(nil)}label:{
+                            Label("\(count) 条记忆建议待审核",systemImage:"moon.stars").font(Design.body)
+                                .frame(maxWidth:.infinity,minHeight:36,alignment:.leading).contentShape(Rectangle())
+                        }
                     }
                     if model.shownCount == 0 {
                         Text("在「管理显示」中勾选要查看的工具")
@@ -3840,13 +4261,13 @@ private struct PanelView: View {
         let page = min(taskPage,(rows.count-1)/3)
         return VStack(spacing:Design.xs) {
             ForEach(Array(rows.dropFirst(page*3).prefix(3))) { row in
-                taskRow(row.turn,done:row.done).overlay(alignment:.bottom){ if row.done && row.id != rows.dropFirst(page*3).prefix(3).last?.id { hairline.padding(.leading,Design.xl) } }
+                taskRow(row.turn,done:row.done)
             }
         }.id(page)
         .transition(reducePageMotion ? .opacity : .asymmetric(
             insertion:.offset(x:taskDirection*18).combined(with:.opacity),
             removal:.offset(x:-taskDirection*18).combined(with:.opacity)))
-        .frame(height:CGFloat(min(3,rows.count))*56-2,alignment:.top).clipped()
+        .frame(height:CGFloat(min(3,rows.count))*76-Design.xs,alignment:.top).clipped()
         .background(TaskPageWheelHandler(enabled:options == nil && rows.count>3) { changeTaskPage($0) })
         .simultaneousGesture(DragGesture(minimumDistance:24).onEnded { value in
             if abs(value.translation.width)>max(40,abs(value.translation.height)*1.5) {
@@ -3866,31 +4287,40 @@ private struct PanelView: View {
         }.accessibilityLabel("管理显示").help("选择要显示的额度、工具状态和今日用量")
     }
 
-    private func pacerHeader(_ title:String,count:Int?) -> some View {
-        HStack(spacing:0) {
-            section(title + (count.map { " · " + String($0) } ?? ""))
-            if let count, count > 3 {
-                let last = (count-1)/3
-                HStack(spacing:Design.xs) {
-                    pageButton(-1,enabled:taskPage>0)
-                    Text("\(min(taskPage,last)+1) / \(last+1)").font(Design.caption).monospacedDigit().frame(minWidth:30)
-                    pageButton(1,enabled:taskPage<last)
-                }
-                Rectangle().fill(rule).frame(width:1,height:14).padding(.horizontal,Design.xs)
-            }
-            ForEach(Array(model.visibleProviders.prefix(3)),id:\.self) { id in
-                Button { openService(id) } label: {
-                    ProviderMark(id:id,size:Design.appMenu,colorLogo:true).frame(width:26,height:26).contentShape(Rectangle())
-                }.help("打开" + model.name(id)).accessibilityLabel("打开" + model.name(id))
-            }
-            if model.taskRows.contains(where: { $0.done }) {
-                icon("checkmark.rectangle.stack","标记已完成任务为已读") {
-                    model.readThrough = Date().timeIntervalSince1970*1000
-                    taskPage = 0
+    private func quotaOverview(_ date:Date)->some View {
+        let ids=model.visibleProviders
+        let cols=Array(repeating:GridItem(.flexible(),spacing:Design.s),count:QuotaTile.columns(ids.count))
+        return VStack(spacing:Design.s) {
+            LazyVGrid(columns:cols,spacing:Design.s) {
+                ForEach(ids,id:\.self){id in
+                    let expanded=model.showsQuotaDetail && model.provider==id
+                    Button {
+                        model.provider=id;model.showsQuotaDetail = !expanded
+                    } label:{
+                        QuotaTile(id:id,name:id=="claude" ? "Claude":model.name(id),snapshot:model.quota(for:id),
+                            balance:id=="deepseek" ? model.wallet?.amount:nil,
+                            fallback:id=="deepseek" && model.wallet != nil ? "账户余额":emptyReading(id),
+                            selected:expanded,now:date)
+                    }.buttonStyle(InteractivePillButtonStyle()).contextMenu {
+                        Button("打开"+model.name(id)){openService(id)}
+                    }
                 }
             }
+            if model.showsQuotaDetail {
+                if let i=ids.firstIndex(of:model.provider){providerCard(model.provider,at:i,now:date)}
+                else {quotaDetail.padding(Design.m).islandCard()}
+            }
+        }
+    }
+    private var quotaHeader:some View {
+        HStack(spacing:Design.s) {
+            Text("剩余额度").font(Design.title)
+            Spacer()
             visibilityMenu.padding(.horizontal,Design.xs)
             Menu {
+                ForEach(model.visibleProviders,id:\.self){id in
+                    Button("打开"+model.name(id)){openService(id)}
+                }
                 Button("查看额度详情",systemImage:"gauge.with.dots.needle.33percent"){options = .details}
                 hairline
                 Text("今日输出 " + (model.meter?.today_usage.values.compactMap(\.output).reduce(0,+) ?? 0).formatted() + " Token")
@@ -3904,7 +4334,7 @@ private struct PanelView: View {
                         }
                     }
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("更多额度、今日用量与退出应用")
-        }.foregroundStyle(muted).padding(.horizontal,Design.l).frame(height:36).padding(.bottom,Design.xs)
+        }.foregroundStyle(textColor).frame(height:32)
     }
 
     private func openService(_ id:String) {
@@ -3917,46 +4347,32 @@ private struct PanelView: View {
     }
 
     private func taskRow(_ task:CompactMeter.Turn, done:Bool) -> some View {
-        Button { model.openTurn(task) } label: {
-            HStack(spacing:Design.s) {
-                ZStack {
-                    if done {
-                        Circle().fill(mint.opacity(Design.hover)).frame(width:26,height:26)
-                        Image(systemName:"checkmark").font(Design.symbol).foregroundStyle(mint)
-                    } else {
-                        Circle().stroke(rule,lineWidth:2)
-                        Circle().trim(from:0,to:CGFloat(task.percent ?? 0)/100)
-                            .stroke(mint,style:StrokeStyle(lineWidth:2,lineCap:.round)).rotationEffect(.degrees(-90))
-                        ProviderMark(id:task.client,size:Design.badgeIcon)
-                    }
-                }.frame(width:28,height:28).foregroundStyle(mint)
+        let agent=model.name(task.client)
+        let caption=[agent,task.model == agent ? nil:task.model].compactMap{$0}.joined(separator:" · ")
+        return Button {model.openTurn(task)} label:{
+            HStack(spacing:Design.m) {
+                ProviderMark(id:task.client,size:Design.appMenu,colorLogo:true)
                 VStack(alignment:.leading,spacing:Design.xs) {
-                    Text(task.title ?? model.name(task.client)).font(Design.emphasis).lineLimit(1).minimumScaleFactor(0.86)
-                    HStack(spacing:Design.xs) {
-                        if done { Text(model.name(task.client) + " · 已完成").foregroundStyle(muted) }
-                        else {
-                            Text(model.name(task.client)).foregroundStyle(muted)
-                            Text(task.percent.map { String($0) + "%" } ?? "执行中").fontWeight(.semibold).foregroundStyle(mint)
-                        }
-                    }.font(Design.caption)
+                    HStack(spacing:Design.s) {
+                        Text(verbatim:MemoryCopy.title(task.title ?? agent)).font(Design.emphasis)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                        Text(done ? "已完成":task.percent.map{"运行中 \($0)%"} ?? "执行中")
+                            .font(Design.emphasis).foregroundStyle(done ? muted:mint).fixedSize()
+                    }
+                    HStack(spacing:Design.s) {
+                        Text(verbatim:caption).truncationMode(.middle)
+                        Spacer(minLength:0)
+                        Text(task.speed).fixedSize()
+                        Text(Duration.seconds(max(0,(task.at-task.start)/1000)).formatted(.time(pattern:.minuteSecond))).fixedSize()
+                    }.font(Design.body).foregroundStyle(muted).monospacedDigit()
                 }
-                Spacer(minLength:4)
-                VStack(alignment:.trailing,spacing:Design.xs) {
-                    HStack(alignment:.firstTextBaseline,spacing:Design.xs) {
-                        Text(task.speed).font(Design.emphasis)
-                        Text("· " + (task.at-task.start < 60000 ? "<1分" : String(Int((task.at-task.start)/60000)) + "分")).font(Design.caption).foregroundStyle(muted)
-                    }.monospacedDigit()
-                    Text(task.model?.isEmpty == false ? task.model! : (task.output > 0 ? task.output.formatted() + " Token" : "未上报用量"))
-                        .foregroundStyle(mint).font(Design.caption).lineLimit(1)
-                }.frame(width:108,alignment:.trailing).minimumScaleFactor(0.86).lineLimit(1)
-            }.frame(height:54).contentShape(Rectangle())
-            .overlay(alignment:.bottom) {
-                if !done, let percent = task.percent {
-                    TaskBar(percent:percent,tint:mint).padding(.leading,Design.xl).padding(.bottom,Design.xs)
-                }
-            }
+                if task.canOpen { Image(systemName:"arrow.up.forward").font(Design.symbol).foregroundStyle(muted) }
+            }.lineLimit(1).padding(.horizontal,Design.m).frame(height:72).contentShape(Rectangle())
+             .overlay(alignment:.bottom) {
+                 if !done,let progress=task.percent {TaskBar(percent:progress,tint:mint).padding(.horizontal,Design.m).padding(.bottom,Design.s)}
+             }.islandCard()
         }.buttonStyle(InteractivePillButtonStyle()).allowsHitTesting(task.canOpen)
-         .help(task.canOpen ? "打开原会话" : "该应用未提供会话链接")
+         .help(task.canOpen ? "打开原会话":"该应用未提供会话链接")
     }
 
     private func providerCard(_ id:String, at index:Int, now:Date) -> some View {
@@ -4155,7 +4571,7 @@ private struct PanelView: View {
         case .send: return previewPacket == nil ? "选择交接内容" : "确认交接"
         case .notes: return "项目笔记"
         case .ignored: return "恢复已忽略的会话"
-        case .dreams: return "梦醒审核"
+        case .dreams: return "记忆建议"
         }
     }
 
@@ -4845,37 +5261,12 @@ private struct PanelView: View {
 
     private var dreamReview: some View {
         scroll {
-            let drafts = model.data?.dreams ?? []
-            if drafts.isEmpty { empty("待审核建议已处理完") }
+            let drafts=model.data?.dreams ?? []
+            if drafts.isEmpty {empty("待审核建议已处理完")}
             ForEach(drafts) { draft in
-                card {
-                    VStack(alignment: .leading, spacing: Design.s) {
-                        HStack {
-                            Text(draft.badge).fontWeight(.semibold).foregroundStyle(mint)
-                                .padding(.horizontal,Design.s).padding(.vertical,Design.xs).background(mint.opacity(Design.hover),in:Capsule(style:.continuous))
-                            Text(URL(fileURLWithPath: draft.repo).lastPathComponent).foregroundStyle(muted)
-                            Spacer()
-                            Text(draft.verified_source ? "已源码核验" : "待核验")
-                                .foregroundStyle(draft.verified_source ? mint : muted)
-                        }.font(Design.caption)
-                        Text(draft.title).fontWeight(.semibold)
-                        Text(draft.body).textSelection(.enabled)
-                        if let before = draft.before {
-                            DisclosureGroup("对比旧卡") { Text(before).textSelection(.enabled) }
-                        }
-                        Text(draft.reason).foregroundStyle(muted)
-                        ForEach(Array(draft.evidence.enumerated()), id: \.offset) { _, e in
-                            Text([e.archive_ref, e.code_ref, e.symbol].compactMap { $0 }.joined(separator: " · "))
-                                .font(Design.caption).foregroundStyle(muted).textSelection(.enabled)
-                        }
-                        HStack {
-                            Button("丢弃") { model.update(["dream", "reject", draft.id], message: "已丢弃建议") }.foregroundStyle(muted)
-                            Spacer()
-                            Button("写入大脑") { model.update(["dream", "approve", draft.id], message: "已采纳建议") }
-                                .buttonStyle(InteractivePillButtonStyle(prominent:true))
-                        }.controlSize(.small).disabled(model.busy)
-                    }.padding(Design.m)
-                }
+                Button {model.openReview?(draft.id)} label:{
+                    ReviewLabel(draft:draft,preview:true).islandCard()
+                }.buttonStyle(InteractivePillButtonStyle())
             }
         }
     }
@@ -5872,6 +6263,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         return URL(fileURLWithPath: home).appendingPathComponent("hud-position.json")
     }()
 
+    private var reviewWindow: NSWindow?
     private var preferencesWindow: NSWindow?
     private let clock = DreamClock()
     private func settings(_ welcome:Bool = false) {
@@ -5998,6 +6390,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                     case .usage, .desk: break
                     }
                 }
+            } else {
+                self.model.checkReadDeadline()
             }
         }
         refreshTimer?.tolerance = 0.2
@@ -6014,6 +6408,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             self.showHUD(expanded:false,force:true)
         }
         if model.installed && model.autoCheck { model.checkUpdate(automatic:true) }
+        model.openReview = { [weak self] id in
+            guard let self else {return}
+            let content=ReviewBrowser(model:self.model,selection:id)
+            let window=self.reviewWindow ?? NSWindow(contentRect:NSRect(x:0,y:0,width:860,height:610),
+                styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+            window.title="Mempool · 记忆建议"
+            window.isReleasedWhenClosed=false
+            window.contentView=NSHostingView(rootView:content)
+            window.contentMinSize=NSSize(width:720,height:480)
+            if self.reviewWindow==nil {window.center()}
+            self.reviewWindow=window
+            NSApp.activate(ignoringOtherApps:true)
+            window.makeKeyAndOrderFront(nil)
+        }
         model.openSettings = { [weak self] in self?.settings() }
         model.refreshMeter()
         openHUD()
@@ -6506,55 +6914,90 @@ private extension PanelView {
         if c.until == 0 { return "直到撤销" }
         return "到期 "+Date(timeIntervalSince1970:c.until/1000).formatted(date:.abbreviated,time:.omitted)
     }
+    private func sharingOption(_ label:String,_ symbol:String,_ value:Binding<Bool>) -> some View {
+        Toggle(isOn:value) {
+            HStack(spacing:Design.m) {
+                Image(systemName:symbol).font(Design.symbol).frame(width:Design.icon).foregroundStyle(muted)
+                Text(label).font(Design.body).multilineTextAlignment(.leading)
+                Spacer(minLength:0)
+            }
+        }.toggleStyle(ShareSwitchStyle()).frame(minHeight:36)
+    }
+
+    private func engineOptions(_ c:Colleague) -> some View {
+        let selected=localEngines.filter(c.enabledEngines.contains)
+        return DisclosureGroup {
+            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:Design.s) {
+                ForEach(localEngines,id:\.self) { key in
+                    let on=selected.contains(key)
+                    Button {model.engineAccess(c,key:key,enabled:!on)} label:{
+                        OptionLine(title:engineNames[key] ?? key,selected:on)
+                            .background(on ? mint.opacity(Design.hover):Design.raised,
+                                        in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                    }.buttonStyle(InteractivePillButtonStyle())
+                     .accessibilityValue(on ? "已允许":"未允许")
+                }
+            }
+            Text("自动混合使用已授权且可用的 BM25、Xerj 和 SAG2。关键词检索始终可用。")
+                .font(Design.body).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+        } label:{
+            HStack(spacing:Design.m) {
+                Image(systemName:"magnifyingglass").font(Design.symbol).frame(width:Design.icon).foregroundStyle(muted)
+                Text("可用检索引擎").font(Design.body)
+                Spacer()
+                Text(selected.isEmpty ? "仅关键词":"已选 \(selected.count) 项")
+                    .font(Design.body).foregroundStyle(muted)
+            }.frame(minHeight:36)
+        }
+    }
+
+    private func shareControls(_ c:Colleague,scope:[String]) -> some View {
+        VStack(alignment:.leading,spacing:Design.xs) {
+            Text("对方查我的知识库").font(Design.emphasis).padding(.top,Design.s)
+            sharingOption("开放全部知识库","books.vertical",Binding(
+                get:{c.sharesEverything},set:{model.setFullShare(c,enabled:$0)}
+            )).accessibilityLabel("向"+c.label+"开放全部知识库")
+            if !scope.isEmpty && !c.sharesEverything {
+                Text("已分享 "+scope.joined(separator:"、")).font(Design.body).foregroundStyle(muted)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
+            if !scope.isEmpty || c.peerZev == true {
+                engineOptions(c)
+                sharingOption("允许使用我的 Zev 评分","sparkles",Binding(
+                    get:{c.peerZev == true},set:{model.peerScoring(c,enabled:$0)}
+                )).disabled(!c.enabledEngines.contains("sag2") && c.peerZev != true)
+                    .help("为 SAG2 的检索结果评分。使用云端时可能产生费用。")
+                if !c.enabledEngines.contains("sag2") && c.peerZev != true {
+                    Text("选择 SAG2 后可开启评分").font(Design.body).foregroundStyle(muted)
+                }
+            }
+            if c.canAsk == true {
+                hairline.padding(.vertical,Design.s)
+                Text("我查对方的知识库").font(Design.emphasis)
+                sharingOption("后端问题优先查这位同事","person.crop.circle",Binding(
+                    get:{c.backendDefault == true},set:{_ in model.backendLookup(c)}
+                ))
+                sharingOption("允许对方记录我的脱敏提问","text.bubble",Binding(
+                    get:{c.auditQuestion == true},set:{model.auditConsent(c,$0)}
+                ))
+                Text("在 AI 里说「看看"+c.label+"分享了什么」").font(Design.body)
+                    .foregroundStyle(muted).textSelection(.enabled)
+            }
+        }
+    }
+
     func sharingDetails(_ c:Colleague)->some View {
         VStack(alignment:.leading,spacing:Design.s) {
             let flags=c.layers ?? []
             let names = [c.allNotes==true ? "项目温池":nil,flags.contains("personal") ? "个人温池":nil,flags.contains("hot") ? "热池":nil,flags.contains("cold") ? "冷池":nil].compactMap{$0}
             let scope=names + (c.allNotes==true ? []:c.notes)
-            if !c.expired {
-                DisclosureGroup("共享与查询权限") {
-                    VStack(alignment:.leading,spacing:Design.m){
-                if c.canAsk==true {
-                    Toggle("允许对方留存我的脱敏检索问题",isOn:Binding(get:{c.auditQuestion==true},set:{model.auditConsent(c,$0)})).toggleStyle(ShareSwitchStyle()).allowsHitTesting(!model.savingShare.contains(c.id))
-                    Button {model.backendLookup(c)} label: {
-                        Label(c.backendDefault == true ? "自动查这位同事的笔记 · 已开启" : "自动查这位同事的笔记 · 开启",systemImage:c.backendDefault == true ? "checkmark.circle.fill" : "circle")
-                    }.foregroundStyle(mint)
-                }
-                if c.canAsk==true {Text("在 AI 里说「看看"+c.label+"分享了什么」").foregroundStyle(muted).textSelection(.enabled)}
-                Toggle("向对方开放全部知识库",isOn:Binding(
-                    get:{ c.sharesEverything },
-                    set:{ model.setFullShare(c,enabled:$0) }
-                )).toggleStyle(ShareSwitchStyle())
-                    .allowsHitTesting(!model.savingShare.contains(c.id))
-                    .accessibilityLabel("向"+c.label+"开放全部知识库")
-                if !scope.isEmpty || c.peerZev == true {
-                    DisclosureGroup("允许对方使用的检索引擎") {
-                        ForEach(localEngines,id:\.self) { key in
-                            Toggle(engineNames[key] ?? key,isOn:Binding(
-                                get:{c.enabledEngines.contains(key)},set:{model.engineAccess(c,key:key,enabled:$0)}
-                            )).toggleStyle(.checkbox).allowsHitTesting(!model.savingShare.contains(c.id))
-                        }
-                        Text("自动混合按可用性并行查 BM25、Xerj 和 SAG2。关键词保底，Zev 需另选。").font(Design.caption).foregroundStyle(muted)
-                    }
-                    Toggle("允许对方用 Zev 判断证据相关性",isOn:Binding(
-                        get:{ c.peerZev == true },set:{ model.peerScoring(c,enabled:$0) }
-                    )).toggleStyle(ShareSwitchStyle())
-                        .allowsHitTesting(!model.savingShare.contains(c.id))
-                        .disabled(!c.enabledEngines.contains("sag2") && c.peerZev != true)
-                }
-                HStack(alignment:.firstTextBaseline) {
-                    Text(c.sharesEverything ? "已全部开放 · 包含后续新增内容" :
-                         scope.isEmpty ? "未分享" : "已部分开放 · "+scope.joined(separator:"、"))
-                        .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
-                    Spacer()
-                    Button("自定义范围"){model.editSharing(c)}.foregroundStyle(mint)
-                        .disabled(model.savingShare.contains(c.id))
-                }
-
-                    }.padding(.vertical,Design.s)
-                }
-            }
-            DisclosureGroup("我查对方 · "+String(c.outgoing?.count ?? 0)+" 条") {
+            let tabs=["我查对方 \(c.outgoing?.count ?? 0)","对方查我 \(c.history?.count ?? 0)"]
+            StripChoices(labels:c.expired ? tabs:["共享设置"]+tabs,selection:$contactPage)
+            let page=contactPage+(c.expired ? 1:0)
+            if page==0 {
+                shareControls(c,scope:scope)
+            } else if page==1 {
+                if (c.outgoing ?? []).isEmpty {Text("还没查过对方的笔记").foregroundStyle(muted)}
                 VStack(alignment:.leading,spacing:Design.s) {
                     Button("刷新记录"){model.refreshColleagues()}.foregroundStyle(mint)
                     ForEach(c.outgoing ?? []) { item in
@@ -6565,8 +7008,8 @@ private extension PanelView {
                     }
                     Text("仅记录时间、方式与回执，不保存对方笔记。").foregroundStyle(muted)
                 }.font(Design.caption).frame(maxWidth:.infinity,alignment:.leading)
-            }
-            DisclosureGroup("对方查我 · 最近 "+String(c.history?.count ?? 0)+" 条") {
+            } else {
+                if (c.history ?? []).isEmpty { Text("对方还没有查询记录").foregroundStyle(muted) }
                 VStack(alignment:.leading,spacing:Design.s) {
                     if let stats=c.metrics,stats.queries>0 {Text(stats.caption).font(Design.emphasis)}
                     Button("刷新记录"){model.refreshColleagues()}.foregroundStyle(mint)
@@ -6648,7 +7091,7 @@ private extension PanelView {
                 card {
                     HStack(spacing:Design.s){
                         VStack(alignment:.leading,spacing:Design.xs){
-                            Text("对方可查询的范围").font(Design.emphasis)
+                            Text("我共享给对方").font(Design.emphasis)
                             Text(peerScope(c)).font(Design.caption).foregroundStyle(muted)
                         }
                         Spacer(minLength:0)
@@ -6656,14 +7099,16 @@ private extension PanelView {
                     }.padding(Design.l)
                     hairline
                     HStack{
-                        Text("我可查询的范围").font(Design.emphasis)
+                        Text("对方共享给我").font(Design.emphasis)
                         Spacer()
-                        Text(c.canAsk==true ? "对方已授权":"暂不可查").foregroundStyle(muted)
+                        Text(c.canAsk==true ? "已授权查询":"暂不可查").foregroundStyle(c.canAsk==true ? mint:muted)
                     }.padding(Design.l)
                 }
             }
-            card {sharingDetails(c).padding(Design.l)}
-        }.disabled(model.savingShare.contains(c.id))
+            card {sharingDetails(c).padding(Design.m)}
+        }.onChange(of:c.expired){_,_ in contactPage=0}
+         .onChange(of:selectedContact){_,_ in contactPage=0}
+         .disabled(model.savingShare.contains(c.id))
     }
     @ViewBuilder private var contactDirectory:some View {
         if let current=model.colleagues.first(where:{$0.id==selectedContact || model.colleagues.count==1}){
