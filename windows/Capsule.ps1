@@ -174,8 +174,8 @@ function Add-Action($parent,$label,$click,$tag=$null,$selected=$false,$hint=''){
  $btn.Add_Click($click);[void]$parent.Children.Add($btn)
 }
 function Add-Field($parent,$label,$max=160){
- Add-Label $parent $label 'Muted' 12
  $field=[Windows.Controls.TextBox]::new()
+ if($label -like '搜索*'){$field.Tag=$label}else{Add-Label $parent $label 'Muted' 12}
  $field.MaxLength=$max
  [Windows.Automation.AutomationProperties]::SetName($field,$label)
  [void]$parent.Children.Add($field)
@@ -234,6 +234,7 @@ function Show-Meter {
  $row=Add-Row $Body
  Add-Label $row '最近会话' 'Ink' 15
  Add-Action $row '全部会话  ›' {Show-Sessions}
+ $row.Children[1].HorizontalAlignment='Right'
  foreach($t in @($v.tasks|Select-Object -First 3)){
   if(!$t){continue}
   $box=Add-Card $Body
@@ -254,6 +255,7 @@ function Show-Meter {
  $row=Add-Row $Body
  Add-Label $row '剩余额度' 'Ink' 15
  Add-Action $row '管理显示' {Show-Page '概览' '管理显示'} $null $true
+ $row.Children[1].HorizontalAlignment='Right'
  $visible=@('Codex','Claude','Antigravity'|Where-Object{$options[$_]})
  if($visible.Count){$grid=Add-Row $Body $visible.Count}
  foreach($name in $visible){
@@ -688,6 +690,7 @@ function Show-Inbox {
  $row=Add-Row $Body
  Add-Label $row '任务看板' 'Ink' 15
  Add-Action $row '＋  新建任务' {Edit-LocalTask} $null $true
+ $row.Children[1].HorizontalAlignment='Right'
  if(!$cache.tasks){Add-Label $Body '正在读取本机任务…';return}
  $row=Add-Row $Body 3
  $groups=@{'当前'=@();'已完成'=@();'回收站'=@()}
@@ -945,6 +948,7 @@ Show-Page '概览'
 if($Check){
  function Capture-Panel($name){
   $w.UpdateLayout()
+  if($Review.Visibility -eq 'Visible' -and $Review.ActualWidth -lt $Panel.ActualWidth-4){throw 'Review width'}
   $root=$w.Content
   $bitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new([int]$root.ActualWidth,[int]$root.ActualHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32)
   $bitmap.Render($root)
