@@ -3514,6 +3514,28 @@ struct InteractivePillButtonStyle: ButtonStyle {
     }
 }
 
+private struct ReadingDisclosure: DisclosureGroupStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    func makeBody(configuration:Configuration) -> some View {
+        VStack(alignment:.leading,spacing:Design.xs) {
+            Button {
+                withAnimation(reduced ? nil:Design.hoverMotion) {configuration.isExpanded.toggle()}
+            } label:{
+                HStack(spacing:Design.s) {
+                    configuration.label
+                    Spacer(minLength:Design.xs)
+                    Image(systemName:configuration.isExpanded ? "chevron.down":"chevron.right")
+                        .font(Design.caption).accessibilityHidden(true)
+                }
+                .frame(minHeight:Design.appBadge).contentShape(Rectangle()).textSelection(.disabled)
+            }
+            .buttonStyle(.plain).modifier(HoverRow())
+            .accessibilityValue(configuration.isExpanded ? "已展开":"已收起")
+            if configuration.isExpanded {configuration.content}
+        }
+    }
+}
+
 private struct HoverRow: ViewModifier {
     @State private var over = false
     func body(content: Content) -> some View {
@@ -7284,7 +7306,7 @@ private extension PanelView {
                 Button("粘贴") {
                     incomingCode=NSPasteboard.general.string(forType:.string) ?? ""
                     if invitation.isEmpty {model.pairState="剪贴板没有文字，请先复制完整连接码。"}
-                }.foregroundStyle(mint)
+                }.buttonStyle(ControlButton())
                 if !incomingCode.isEmpty { Button("清空"){incomingCode=""} }
             }
             if !invitation.isEmpty {
@@ -7313,7 +7335,7 @@ private extension PanelView {
         card {
             VStack(alignment:.leading,spacing:Design.s) {
                 HStack {
-                    Label("附近的胶囊",systemImage:"dot.radiowaves.left.and.right").fontWeight(.semibold)
+                    Label("附近设备",systemImage:"dot.radiowaves.left.and.right").font(Design.emphasis)
                     Spacer()
                     if model.nearbyActive {Button("停止"){model.stopPair("已停止附近连接")}}
                     else {Button("搜索附近"){model.startPair(["nearby",String(model.radar.name)])}.buttonStyle(InteractivePillButtonStyle(prominent:true))}
@@ -7346,7 +7368,7 @@ private extension PanelView {
                         }
                     }
                 } else {
-                    Text("仅绑定可信同事。绑定后双向自动收件，默认不分享笔记。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                    Text("双方点「搜索附近」，选择对方的设备并核对校验码。").font(Design.body).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                 }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.m)
         }
@@ -7354,9 +7376,10 @@ private extension PanelView {
     var directPairCard: some View {
         card {
             VStack(alignment:.leading,spacing:Design.s) {
-                Label("用连接码连接",systemImage:"point.3.connected.trianglepath.dotted").foregroundStyle(mint)
-                Text(model.pairState.isEmpty ? "核对校验码，仅绑定可信同事。绑定后双向自动收件。" : model.pairState)
-                    .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                Label("使用连接码",systemImage:"point.3.connected.trianglepath.dotted").font(Design.emphasis)
+                if !model.pairState.isEmpty {
+                    Text(model.pairState).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                }
                 if model.pairing {
                     if !model.pairPIN.isEmpty { Text(model.pairPIN).font(Design.title).foregroundStyle(mint) }
                     HStack(spacing:Design.l) {
@@ -7370,7 +7393,12 @@ private extension PanelView {
                 } else {
                     receiveForm
                     hairline
-                    Button("选笔记分享") {reviewPeer(.rehearsal)}.foregroundStyle(mint)
+                    HStack(spacing:Design.s){
+                        Text("生成连接码").font(Design.body).foregroundStyle(muted)
+                        Spacer(minLength:0)
+                        Button("选笔记"){reviewPeer(.rehearsal)}.buttonStyle(ControlButton())
+                        Button("全部项目笔记…"){startBinding(ids:[],persistent:true,all:true)}.buttonStyle(ControlButton())
+                    }
                 }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.m)
         }
@@ -7393,6 +7421,65 @@ private extension PanelView {
                         .font(Design.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                 }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.m)
+        }
+    }
+    @ViewBuilder private var manageConnections:some View {
+        let empty=model.colleagues.isEmpty
+        if !model.pairing {
+            HStack {
+                Text(empty ? "连接第一位同事":"我的同事 · \(model.colleagues.count)").font(Design.title)
+                Spacer()
+                if !empty {
+                    Button {model.refreshPeers()} label:{
+                        Image(systemName:"arrow.clockwise").frame(width:Design.appBadge,height:Design.appBadge)
+                    }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel("刷新连接")
+                    Button(addingPeer ? "收起":"添加同事"){addingPeer.toggle()}.buttonStyle(ControlButton())
+                }
+            }
+            if model.peerError {
+                Button("暂时无法读取申请，点击重试"){model.refreshPeers()}.foregroundStyle(amber)
+            } else {peerList(true)}
+        }
+        if empty || addingPeer || model.pairing {
+            Text("只连接可信同事。绑定后自动接收文件，知识库由双方各自授权。")
+                .font(Design.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+            if !model.pairing || model.nearbyActive {nearbyCard}
+            if !model.nearbyActive {directPairCard}
+        } else if !model.pairState.isEmpty {
+            HStack {
+                Text(model.pairState).font(Design.body).fixedSize(horizontal:false,vertical:true)
+                Spacer()
+                Button {model.pairState=""} label:{
+                    Image(systemName:"xmark").frame(width:Design.appMenu,height:Design.appMenu)
+                }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel("关闭连接提示")
+            }
+        }
+        if !model.pairing {
+            contactDirectory
+            DisclosureGroup {card {PeerIdentity(model:model)}} label:{
+                Label("我的头像与昵称",systemImage:"person.crop.circle")
+            }.disclosureGroupStyle(ReadingDisclosure())
+            if !model.peerError {peerList(false)}
+            DisclosureGroup {
+                card {
+                    VStack(alignment:.leading,spacing:Design.s) {
+                        Label("从剪贴板导入笔记",systemImage:"doc.on.clipboard").foregroundStyle(mint)
+                        Text("选择接收应用和项目，预览全文后再确认。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                        HStack(spacing:Design.m) {
+                            Menu("粘贴笔记正文") {
+                                ForEach(["codex","claude","antigravity"],id:\.self) { client in
+                                    Button(client.capitalized) { importPacket(client) }
+                                }
+                            }.fixedSize()
+                            Button("本机试问") { reviewPeer(.rehearsal) }
+                                .buttonStyle(InteractivePillButtonStyle(prominent:true))
+                        }
+                    }.padding(Design.l)
+                }
+                section("共享边界","本机试问不会发消息。接收后请在目标项目使用已配置的 MCP 领取。远程申请需要另行接入消息网关。")
+            } label:{
+                Label("更多协作方式",systemImage:"ellipsis.circle")
+            }.disclosureGroupStyle(ReadingDisclosure())
         }
     }
     var collaborationView: some View {
@@ -7449,46 +7536,8 @@ private extension PanelView {
                             }
                         }
                     } else {
-                    if !model.pairing {
-                        HStack{
-                            Text("我的同事 · \(model.colleagues.count)").font(Design.title)
-                            Spacer()
-                            if !model.colleagues.isEmpty {Button(addingPeer ? "收起":"添加同事"){addingPeer.toggle()}.foregroundStyle(mint)}
-                        }
+                        manageConnections
                     }
-                    if model.pairing || addingPeer || model.colleagues.isEmpty {
-                        Text("只连接可信同事。绑定后自动接收文件，知识库由双方各自授权。").foregroundStyle(muted).font(Design.caption)
-                        if !model.pairing || model.nearbyActive {nearbyCard}
-                        if !model.nearbyActive {directPairCard}
-                        if !model.pairing {Button("共享全部项目笔记…"){startBinding(ids:[],persistent:true,all:true)}.foregroundStyle(mint)}
-                    }
-                    if !model.pairing {contactDirectory}
-                    DisclosureGroup("我的头像与昵称"){card {PeerIdentity(model:model)}}
-                    DisclosureGroup("更多协作方式"){
-                    card {
-                        VStack(alignment:.leading,spacing:Design.s) {
-                            Label("从剪贴板导入笔记",systemImage:"doc.on.clipboard").foregroundStyle(mint)
-                            Text("选择接收应用和项目，预览全文后再确认。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
-                            HStack(spacing:Design.m) {
-                                Menu("粘贴笔记正文") {
-                                    ForEach(["codex","claude","antigravity"],id:\.self) { client in
-                                        Button(client.capitalized) { importPacket(client) }
-                                    }
-                                }.fixedSize()
-                                Button("本机试问") { reviewPeer(.rehearsal) }
-                                    .buttonStyle(InteractivePillButtonStyle(prominent:true))
-                            }
-                        }.padding(Design.l)
-                    }
-                    }
-                    if model.peerError {
-                        Button("暂时无法读取申请，点击重试") { model.refreshPeers() }
-                    } else {
-                        peerList(true)
-                        peerList(false)
-                    }
-                    }
-                    if model.peerPage==2 {section("共享边界","本机试问不会发消息。接收后请在目标项目使用已配置的 MCP 领取。远程申请需要另行接入消息网关。") }
                 }
             }
         }.onAppear { model.refreshPeers() }.onChange(of:model.pendingFile){_,url in if url != nil {peer=nil}}
@@ -7515,12 +7564,11 @@ private extension PanelView {
         .onDisappear { clearCollaboration() }
         .disabled(model.busy)
     }
-    func peerList(_ pending:Bool) -> some View {
+    @ViewBuilder private func peerList(_ pending:Bool) -> some View {
         let rows = model.peers.filter { $0.pending == pending && $0.expiry > Date() }
-        return VStack(alignment:.leading,spacing:Design.s) {
+        if !rows.isEmpty {
             section((pending ? "待确认" : "已授权") + "  ·  " + String(rows.count))
             card {
-                if rows.isEmpty { empty(pending ? "暂无新申请" : "当前没有共享笔记") }
                 ForEach(rows) { p in
                     Button { reviewPeer(p) } label: {
                         HStack(spacing:Design.s) {

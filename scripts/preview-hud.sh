@@ -224,6 +224,13 @@ private extension MempoolSettings {
    precondition(!m.sendingFile && m.pendingFile != nil)
    m.pendingFile=nil
    try capture(PanelView.peerSample(m,page:2),"管理",expandedHUDSize)
+   m.pairState="连接超时，请确认同事的胶囊仍在运行。"
+   try capture(PanelView.peerSample(m,page:2),"连接提示",expandedHUDSize)
+   m.pairState=""
+   m.peerError=false
+   m.peers=[.init(code:"0000",status:"pending",revision:"fixture",direct:true,until:now+3600000,left:1,notes:[])]
+   try capture(PanelView.peerSample(m,page:2),"待确认申请",expandedHUDSize)
+   m.peers=[]
    m.colleagues=[]
    try capture(VStack(alignment:.leading,spacing:10){
     ForEach(["grok","muse","chatgpt","t3code","opencode","vanish","hermes","copilot","openclaw"],id:\.self){ id in
@@ -252,7 +259,7 @@ fi
 /usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift macos/RouteSettings.swift macos/Workbench.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 并行明细 分工未检测 分工双人 路线双人 分工冲突 审核窄版 审核新增 审核停用 AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 个人知识库 插件与扩展 分类 专题 外观; do
+  for tab in 并行明细 分工未检测 分工双人 路线双人 分工冲突 审核窄版 审核新增 审核停用 AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 连接提示 待确认申请 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 个人知识库 插件与扩展 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done
