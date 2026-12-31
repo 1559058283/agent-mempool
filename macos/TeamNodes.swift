@@ -4,6 +4,9 @@ struct NodeTarget: Identifiable {
     var id="default",title="新任务默认设置"
 }
 struct NodeSettings: Codable {
+    var available:[String]? = nil
+    var assignment:[String:String]? = nil
+    var suggested:[String:String]? = nil
     var review:String,fixes:Int,onFailure:String,revision:String
     var skills:[String],jira:String?,gitlab:String?,paas:String?
 }
@@ -13,6 +16,7 @@ struct TeamNodes:View {
     let refresh:()->Void
     @State var config:NodeSettings?
     @State var plugins=false
+    @State var people=false
     @State var editing:Service?
     @State private var query=""
     @FocusState private var focusSearch:Bool
@@ -21,7 +25,7 @@ struct TeamNodes:View {
     @State private var templateMessage=""
     @Environment(\.dismiss) private var dismiss
     private var global:Bool {target.id=="default"}
-    private func sync(_ save:Bool){
+    private func sync(_ save:Bool,rescan:Bool=false){
         guard !busy else{return}
         busy=true;warning=""
         var input:String?
@@ -35,7 +39,10 @@ struct TeamNodes:View {
                 warning=global ? "本机配置已变化，重新载入后再试。":"请检查自定义分工、任务进度或复核锁定状态。"
                 return
             }
-            if save {refresh();dismiss()} else {config=value}
+            if save {refresh();dismiss()}
+            else if rescan,config != nil {
+                config?.available=value.available;config?.suggested=value.suggested
+            } else {config=value}
         }
     }
     enum Service:String,CaseIterable {
@@ -51,8 +58,8 @@ struct TeamNodes:View {
         }
     }
     private func tab(_ title:String,_ value:Bool)->some View {
-        let selected=plugins==value
-        return Button {plugins=value} label:{
+        let selected = !people && plugins==value
+        return Button {people=false;plugins=value} label:{
             Text(title).font(Design.emphasis).foregroundStyle(selected ? mint:muted).frame(height:32)
                 .overlay(alignment:.bottom){if selected {Capsule().fill(mint).frame(height:2)}}
                 .contentShape(Rectangle())
@@ -143,6 +150,59 @@ struct TeamNodes:View {
             }
         } label:{Label("模板",systemImage:"doc.on.doc")}.menuStyle(.borderlessButton).fixedSize()
     }
+    private func issue(_ cfg:NodeSettings)->String? {
+        guard let team=cfg.assignment,global else{return nil}
+        if team.values.contains(where:{!(cfg.available ?? []).contains($0)}) {return "有 AI 未找到，请重新分配"}
+        if team["develop"]==team["review"] || team["develop"]==team["verify"] {return "开发与审查、复核需分开"}
+        return nil
+    }
+    private func assignmentPage(_ cfg:NodeSettings)->some View {
+        let available=cfg.available ?? []
+        let team=cfg.assignment ?? ["design":"agy","develop":"codex","review":cfg.review=="claude" ? "claude":"agy","verify":cfg.review=="claude" ? "agy":"claude"]
+        return VStack(alignment:.leading,spacing:Design.m){
+            HStack {
+                Text("找到 \(available.count) 个命令行工具").font(Design.emphasis)
+                Spacer()
+                Button {sync(false,rescan:true)} label:{Label("重新扫描",systemImage:"arrow.clockwise")}.foregroundStyle(mint)
+            }
+            VStack(spacing:Design.s){
+                ForEach(["design","develop","review","verify"],id:\.self){role in
+                    HStack(spacing:Design.xs){
+                        Text(["design":"方案","develop":"开发","review":"审查","verify":"复核"][role] ?? "").font(Design.emphasis).frame(width:44,alignment:.leading)
+                        ForEach(["codex","claude","agy"],id:\.self){key in
+                            let supported=key != "agy" || role != "develop"
+                            let enabled=available.contains(key) && supported
+                            let active=team[role]==key
+                            Button {
+                                var route=team
+                                route[role]=key
+                                config?.assignment=route
+                            } label:{
+                                HStack(spacing:Design.xs){
+                                    ProviderMark(id:key=="agy" ? "antigravity":key,size:Design.l,colorLogo:true)
+                                    Text(key=="codex" ? "Codex":key=="claude" ? "Claude":"AGY").font(active ? Design.emphasis:Design.body)
+                                    if active {Image(systemName:enabled ? "checkmark":"exclamationmark.circle").font(Design.caption)}
+                                }.frame(maxWidth:.infinity,minHeight:40).contentShape(Rectangle())
+                                 .foregroundStyle(!enabled && active ? amber:active ? mint:enabled ? textColor:muted)
+                                 .background(active ? mint.opacity(Design.track):Color.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                            }.buttonStyle(InteractivePillButtonStyle()).disabled(!enabled)
+                             .accessibilityAddTraits(active ? .isSelected:[])
+                             .help(!supported ? "AGY 接口仅用于方案与只读审查":enabled ? "分配给此 AI":"找不到对应命令行工具")
+                        }
+                    }
+                }
+            }.padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+            HStack {
+                if let suggestion=cfg.suggested {
+                    Button("使用推荐分工"){config?.assignment=suggestion}.foregroundStyle(mint)
+                }
+                Spacer()
+                Button("恢复默认"){config?.assignment=nil;config?.review="claude"}.foregroundStyle(muted)
+            }
+            Text(cfg.suggested==nil ? "自动协作至少需要两个可执行工具。安装并登录后重新扫描。":"仅检查命令行入口，首次使用前请各自登录。只影响新会话，聊天中指定的分工优先。")
+                .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+        }
+    }
     var body:some View {
         VStack(alignment:.leading,spacing:Design.l){
             if let editing,let config {
@@ -152,17 +212,22 @@ struct TeamNodes:View {
                     Text("协作节点").font(Design.numeric).fixedSize()
                     Text(verbatim:target.title).lineLimit(1).foregroundStyle(muted).help(target.title)
                     Spacer(minLength:0)
-                    if let config,!plugins {templates(config)}
+                    if let config,!plugins,!people,config.assignment==nil {templates(config)}
                 }
                 if global {
                     HStack(spacing:Design.xl) {
                         tab("执行路线",false)
+                        Button {people=true;plugins=false} label:{
+                            Text("AI 分工").font(Design.emphasis).foregroundStyle(people ? mint:muted).frame(height:32)
+                                .overlay(alignment:.bottom){if people{Capsule().fill(mint).frame(height:2)}}
+                        }.accessibilityAddTraits(people ? .isSelected:[])
                         tab("交付插件",true)
                     }.frame(maxWidth:.infinity,alignment:.leading).overlay(alignment:.bottom){hairline}
                 }
                 if let config {
-                    if plugins {services(config)}
-                    else {RouteSettings(review:binding(config,\.review),fixes:binding(config,\.fixes),onFailure:binding(config,\.onFailure))}
+                    if people {assignmentPage(config)}
+                    else if plugins {services(config)}
+                    else {RouteSettings(review:binding(config,\.review),fixes:binding(config,\.fixes),onFailure:binding(config,\.onFailure),assignment:binding(config,\.assignment))}
                 } else if busy {ProgressView("读取中…").controlSize(.small)}
                 if !warning.isEmpty {
                     HStack {Text(warning).foregroundStyle(amber);Button("重新载入"){sync(false)}.foregroundStyle(mint)}
@@ -171,12 +236,12 @@ struct TeamNodes:View {
                 hairline
                 HStack(spacing:Design.m) {
                     if busy {ProgressView().controlSize(.small)}
-                    Text(plugins ? "仅在本机生效":templateMessage).foregroundStyle(muted)
+                    Text(config.flatMap(issue) ?? (plugins ? "仅在本机生效":templateMessage)).foregroundStyle(config.flatMap(issue)==nil ? muted:amber)
                     Spacer()
                     Button("取消"){dismiss()}.keyboardShortcut(.cancelAction)
                         .padding(.horizontal,Design.m).frame(minHeight:32)
                     Button(global ? "保存设置":"应用到此任务"){sync(true)}
-                        .buttonStyle(InteractivePillButtonStyle(prominent:true)).disabled(config==nil)
+                        .buttonStyle(InteractivePillButtonStyle(prominent:true)).disabled(config==nil || config.flatMap(issue) != nil)
                 }
             }
         }.buttonStyle(.plain).font(Design.body).tint(mint).foregroundStyle(hudContrast)

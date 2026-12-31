@@ -105,3 +105,35 @@ test('CLI cycle on a real isolated git tree with scripted reviewers: FIX, retest
  assert.equal(git('rev-parse','HEAD'),base)
  assert.throws(run)
 })
+
+test('scan only executable adapters, apply a saved role to new sessions and honor a chat override',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'roles-'))
+ t.after(()=>fs.rmSync(dir,{force:true,recursive:true}))
+ const env={...process.env,MEMPOOL_HOME:dir,MEMPOOL_DISCOVERY_HOME:dir}
+ const get=(value)=>JSON.parse(execFileSync(process.execPath,['dist/cli.js','team-nodes',value?'save':'get','default'],
+   {env,input:value?JSON.stringify(value):'',encoding:'utf8',stdio:'pipe'}))
+ const folder=path.join(dir,'.local','bin')
+ fs.mkdirSync(folder,{recursive:true})
+ assert.deepEqual(get().available,[])
+ const stub=name=>fs.writeFileSync(path.join(folder,name+(process.platform==='win32'?'.exe':'')),'unrunnable test stub',{mode:0o700})
+ stub('codex');assert.equal(get().suggested,undefined)
+ stub('claude')
+ const detected=get()
+ assert.deepEqual(detected.suggested,{design:'claude',develop:'codex',review:'claude',verify:'claude'})
+ assert.throws(()=>get({...detected,assignment:{...detected.suggested,design:'agy'}}))
+ stub('agy')
+ const chosen={design:'agy',develop:'claude',review:'codex',verify:'agy'}
+ assert.throws(()=>get({...detected,assignment:{...chosen,review:'claude'}}))
+ assert.throws(()=>get({...detected,assignment:{...chosen,develop:'agy'}}))
+ const saved=get({...detected,assignment:{...chosen,secret:'do-not-save'}})
+ assert.deepEqual(saved.assignment,chosen)
+ const code=`import {team} from './dist/team.js'
+ const task=await team('1'.repeat(32),{action:'start',repo:process.cwd(),title:'Trial',branch:'dev-sandbox'})
+ const override=await team('2'.repeat(32),{action:'choose',design:'codex'})
+ console.log(JSON.stringify([task.job.route,override.route]))`
+ const result=JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',code],{encoding:'utf8',env}))
+ assert.deepEqual(result,[chosen,{...chosen,design:'codex'}])
+ const raw=fs.readFileSync(path.join(dir,'team-nodes.json'),'utf8')
+ assert.ok(!raw.includes('do-not-save')&&!raw.includes('available')&&!raw.includes(dir))
+ assert.equal(get({...saved,assignment:null}).assignment,undefined)
+})

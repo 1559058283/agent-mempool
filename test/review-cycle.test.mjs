@@ -100,3 +100,16 @@ test('node order, bounded test recovery and explicit pause',async()=>{
  assert.equal((await scenario(['FIX'],{nodes:{...nodes,fixes:0}})).result.state,'blocked')
  await assert.rejects(scenario([],{nodes:{...nodes,review:'unknown'}}))
 })
+
+test('selected Claude development and repeated Codex checks run both review stages',async()=>{
+ const reports=[]
+ const out=await reviewCycle({scope:'test',developer:'claude',reviewers:['codex','codex'],update:()=>{},
+  develop:async()=> 'TESTS_PASS: checked',
+  snapshot:()=>({digest:'version',diff:'+ code'}),
+  review:async (who,text)=>{
+   assert.equal(who,'codex')
+   return JSON.stringify({key:text.match(/"key":"([a-f0-9-]+)"/)[1],status:'PASS',reason:'OK'})
+  },receipt:async e=>{reports.push(e.agent)}})
+ assert.equal(out.state,'ready')
+ assert.deepEqual(reports,['claude','codex','codex'])
+})

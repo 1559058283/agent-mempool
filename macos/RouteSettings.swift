@@ -5,6 +5,7 @@ struct RouteSettings: View {
     @Binding var review:String
     @Binding var fixes:Int
     @Binding var onFailure:String
+    @Binding var assignment:[String:String]?
     var watching:Bool? = nil
     @Environment(\.accessibilityReduceMotion) private var reduced
     private var canRepair:Bool {fixes>0}
@@ -27,16 +28,17 @@ struct RouteSettings: View {
         }.frame(maxWidth:.infinity)
          .accessibilityElement(children:.combine)
     }
-    private func reviewer(_ claude:Bool,_ role:String)->some View {
-        agent(claude ? "claude":"antigravity",claude ? "Claude Code":"AGY",role)
-            .id(claude).transition(.opacity)
+    private func member(_ key:String,_ fallback:String,_ role:String)->some View {
+        let id=assignment?[key] ?? fallback
+        return agent(id=="agy" ? "antigravity":id,id=="claude" ? "Claude Code":id=="codex" ? "Codex":"AGY",role)
+            .id(id).transition(.opacity)
     }
     private var diagram:some View {
         VStack(spacing:Design.s) {
             HStack(alignment:.top,spacing:0) {
-                agent("codex","Codex","开发与测试")
-                reviewer(first,"独立审查")
-                reviewer(!first,"最终复核")
+                member("develop","codex","开发与测试")
+                member("review",first ? "claude":"agy","独立审查")
+                member("verify",first ? "agy":"claude","最终复核")
             }.background(alignment:.top){
                 Canvas {ctx,size in
                     let step=size.width/3, mid=size.height/2
@@ -104,11 +106,19 @@ struct RouteSettings: View {
                 HStack {
                     Text("执行顺序").font(Design.emphasis)
                     Spacer()
-                    Button {withAnimation(reduced ? nil:Design.hoverMotion){review=first ? "antigravity":"claude"}} label:{
+                    Button {
+                        withAnimation(reduced ? nil:Design.hoverMotion){
+                            if var route=assignment {
+                                let old=route["review"]
+                                route["review"]=route["verify"];route["verify"]=old
+                                assignment=route
+                            } else {review=first ? "antigravity":"claude"}
+                        }
+                    } label:{
                         Label("交换审查与复核",systemImage:"arrow.left.arrow.right")
                             .padding(.horizontal,Design.s).frame(minHeight:28).foregroundStyle(mint)
                     }.buttonStyle(InteractivePillButtonStyle())
-                     .accessibilityHint("只交换 Claude Code 和 AGY 的分工")
+                     .disabled(assignment != nil && assignment?["review"]==assignment?["verify"]).accessibilityHint("交换审查与复核的分工")
                 }
                 diagram
             }

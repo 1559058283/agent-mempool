@@ -30,7 +30,7 @@
     </Grid.Resources>
     <StackPanel>
      <Border><Path Data="M6,3 L1,8 6,13 M13,3 L18,8 13,13 M11,1 L8,15"/></Border>
-     <TextBlock Text="Codex"/>
+     <TextBlock Text="{Binding [develop]}"/>
     </StackPanel>
     <StackPanel Grid.Column="1">
      <Border><Path Data="M14,7 A6.5,6.5 0 1 1 1,7 A6.5,6.5 0 1 1 14,7 M12,12 L17,17"/></Border>

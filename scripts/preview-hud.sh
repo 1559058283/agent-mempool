@@ -97,10 +97,16 @@ private extension PanelView {
     precondition(fit.width<=488 && fit.height<=610)
     try capture(nodes,plugins ? "交付插件":"协作节点",fit)
    }
+   var assigned=example
+   assigned.available=["codex","claude","agy"]
+   assigned.suggested=["design":"agy","develop":"codex","review":"claude","verify":"agy"]
+   assigned.assignment=["design":"agy","develop":"claude","review":"codex","verify":"agy"]
    var paused=example
    paused.fixes=0;paused.onFailure="pause";paused.review="antigravity"
    paused.gitlab="archived-source-control-integration-for-long-names"
    let cases:[(String,TeamNodes)]=[
+    ("AI分工",TeamNodes(target:NodeTarget(),refresh:{},config:assigned,people:true)),
+    ("自选路线",TeamNodes(target:NodeTarget(),refresh:{},config:assigned)),
     ("暂停返修",TeamNodes(target:NodeTarget(id:"demo",title:"检查订单超时重试与回执，核对重复提交时的处理结果"),refresh:{},config:paused)),
     ("缺少插件",TeamNodes(target:NodeTarget(),refresh:{},config:paused,plugins:true)),
     ("选择插件",TeamNodes(target:NodeTarget(),refresh:{},config:example,plugins:true,editing:.jira))
@@ -189,7 +195,7 @@ fi
 /usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift macos/RouteSettings.swift macos/Workbench.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
+  for tab in AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done

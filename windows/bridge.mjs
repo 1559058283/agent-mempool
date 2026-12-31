@@ -49,7 +49,7 @@ async function handle({op,id,text,engine}) {
     await colleague(action,id,keys,keys.join(','))
     emit(op,id)
     await handle({op:'list'})
-  }else if(op==='nodes'||op==='saveNodes'){
+  }else if(op==='nodes'||op==='scanNodes'||op==='saveNodes'){
     const {teamNodes}=await import('../dist/team.js')
     emit(op,await teamNodes(id,op==='saveNodes'?JSON.parse(text):undefined))
   }else if(op==='tasks'){

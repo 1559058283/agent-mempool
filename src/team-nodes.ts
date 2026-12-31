@@ -1,3 +1,4 @@
+import {assignment,type Route} from './team-agents.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -17,10 +18,10 @@ export const services=['jira','gitlab','paas'] as const
 type Service=typeof services[number]
 type Bindings=Record<Service,string>
 export const settingsFile=()=>local('team-nodes.json')
-export function defaults():Nodes & Bindings {
+export function defaults():Nodes & Bindings & {assignment?:Route} {
   const file=settingsFile()
   const p=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{}
-  return {...nodes(p.review===undefined?undefined:p),jira:p.jira??'',gitlab:p.gitlab??'',paas:p.paas??''}
+  return {...(p.assignment!=null?{assignment:assignment(p.assignment)}:{}),...nodes(p.review===undefined?undefined:p),jira:p.jira??'',gitlab:p.gitlab??'',paas:p.paas??''}
 }
 // Only names travel through the editor. Authentication stays with each installed Skill.
 export function installed(){

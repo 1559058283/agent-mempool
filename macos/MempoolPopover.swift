@@ -1032,6 +1032,7 @@ private struct ReviewBrowser:View {
 
 private struct DeskView:View {
     var settings=false
+    @State private var assignAgents=false
     var plugins:(()->Void)?
     @State var tab=0
     @State private var report:DeskReport?
@@ -1086,7 +1087,11 @@ private struct DeskView:View {
             } else if settings || report?.enabled != true {
                 Text("在这台电脑上查看近期会话、执行记录和 AI 交接。不会自动发消息或向同事共享。")
                     .font(Design.body).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
-                if settings {Text("开启后，从顶部工作台进入。已连接 MCP 的 AI 需重启会话加载协作工具。").font(Design.caption).foregroundStyle(muted)}
+                if settings {
+                    Button {assignAgents=true} label:{Label("扫描与分配 AI",systemImage:"person.2")}.foregroundStyle(mint)
+                        .sheet(isPresented:$assignAgents){TeamNodes(target:NodeTarget(),refresh:{},people:true)}
+                    Text("已连接 MCP 的 AI 需重启会话加载协作工具。").font(Design.caption).foregroundStyle(muted)
+                }
             } else if let session {
                 Button {self.session=nil} label:{Label(session.session,systemImage:"chevron.left").lineLimit(1)}.foregroundStyle(mint)
                 DeskTimeline(session:session)

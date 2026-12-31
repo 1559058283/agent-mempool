@@ -40,9 +40,10 @@ export function snapshot(cwd:string,branch:string,base:string):Snapshot {
 
 export async function reviewCycle(opts:{
   nodes?:Nodes,scope:string,resume?:Cycle,develop:(instruction:string)=>Promise<string>,snapshot:()=>Snapshot,
-  review:(agent:'claude'|'antigravity',prompt:string)=>Promise<string>,update:(cycle:Cycle)=>void,receipt:(cycle:Cycle,start:number)=>Promise<void>
+  developer?:Actor,reviewers?:[Actor,Actor],
+  review:(agent:Actor,prompt:string)=>Promise<string>,update:(cycle:Cycle)=>void,receipt:(cycle:Cycle,start:number)=>Promise<void>
 }){
-  const config=nodes(opts.nodes), order=reviewOrder(config)
+  const config=nodes(opts.nodes), order=opts.reviewers??reviewOrder(config)
   let resume=opts.resume
   let round=resume?.round??1
   let current:Cycle
@@ -64,10 +65,10 @@ export async function reviewCycle(opts:{
       tests=resume.retry.tests
       cr=resume.retry.cr
     }else{
-      begin('codex',round===1?'开发与测试':'修复并复测')
+      begin(opts.developer??'codex',round===1?'开发与测试':'修复并复测')
       let answer:string
       try {answer=await opts.develop([testInstruction,feedback].join('\n'))}
-      catch{return finish('开发中断','检查 Codex 会话、超时与工作树后再继续','blocked')}
+      catch{return finish('开发中断','检查开发会话、超时与工作树后再继续','blocked')}
       tests=answer.trim().split('\n').at(-1)?.match(/^TESTS_PASS[:：]\s*(\S.*)$/)?.[1]??''
       if(!tests&&round<=config.fixes&&/^TESTS_FAILED[:：]\s*CODE[:：]\s*\S/.test(answer.trim().split('\n').at(-1)??'')){
         // Never retry missing evidence. Require a changed patch before another retry.
@@ -93,8 +94,8 @@ export async function reviewCycle(opts:{
       current={...current,retry:{digest:patch.digest,tests:redactLocal(tests),cr}}
       return finish(label,detail,'blocked')
     }
-    for(const agent of order){
-      const first=agent===order[0]
+    for(const [index,agent] of order.entries()){
+      const first=index===0
       if(first&&cr)continue
       const role=first?'独立审查':'最终复核'
       begin(agent,role)
@@ -122,7 +123,7 @@ export async function reviewCycle(opts:{
         break
       }
       if(!first)return finish('复核通过 · 待核对交付',verdict.reason,'ready',patch.digest)
-      cr=(agent==='claude'?'Claude Code':'AGY')+' 审查意见：'+verdict.reason
+      cr=(agent==='claude'?'Claude Code':agent==='codex'?'Codex':'AGY')+' 审查意见：'+verdict.reason
       await finish('独立审查通过',verdict.reason)
     }
   }
