@@ -49,6 +49,7 @@
 !/macos/PanelStream.swift
 !/macos/TaskInbox.swift
 !/macos/TeamNodes.swift
+!/macos/RouteSettings.swift
 !/windows/Capsule.xaml
 !/windows/version.txt
 !/windows/library.mjs

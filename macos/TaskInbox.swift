@@ -132,34 +132,52 @@ struct TaskInbox:View {
             } else {
                 Button {open(r.id)} label:{
                     HStack(spacing:Design.m) {
-                        Image(systemName:important ? "exclamationmark.circle":r.state=="done" ? "checkmark.circle":"point.3.connected.trianglepath.dotted")
-                            .font(Design.symbol).frame(width:Design.appBadge,height:Design.appBadge)
+                        Image(systemName:important ? "hand.raised.fill":r.state=="done" ? "checkmark":"point.3.connected.trianglepath.dotted")
+                            .font(Design.symbol).frame(width:Design.appBadge+Design.s,height:Design.appBadge+Design.s)
                             .background((important ? amber:mint).opacity(Design.hover),in:Circle())
                             .foregroundStyle(important ? amber:mint)
                         VStack(alignment:.leading,spacing:Design.xs){
-                            Text(verbatim:r.title).font(Design.emphasis).fixedSize(horizontal:false,vertical:true)
-                            if let detail=r.detail,!detail.isEmpty {Text(verbatim:detail).font(Design.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)}
-                            if compact {Text(r.label ?? "查看进度").font(Design.caption).foregroundStyle(important ? amber:mint)}
+                            Text(verbatim:r.title).font(Design.emphasis).lineLimit(2).fixedSize(horizontal:false,vertical:true).help(r.title)
+                            if let detail=r.detail,!detail.isEmpty {Text(verbatim:detail).font(Design.body).foregroundStyle(muted).lineLimit(2).help(detail)}
+                            if compact && r.trashed != true {Text(r.label ?? "查看进度").font(Design.body).foregroundStyle(important ? amber:mint).lineLimit(2).help(r.label ?? "查看进度")}
                         }.frame(maxWidth:.infinity,alignment:.leading)
-                        if !compact {Text(r.label ?? "查看进度").font(Design.caption).fontWeight(.medium).foregroundStyle(important ? amber:mint)}
+                        if !compact && r.trashed != true {Text(r.label ?? "查看进度").font(Design.emphasis).foregroundStyle(important ? amber:mint).lineLimit(2).help(r.label ?? "查看进度")}
                         Image(systemName:"chevron.right").font(Design.caption).foregroundStyle(muted)
                     }.padding(Design.m).contentShape(Rectangle())
                 }.buttonStyle(InteractivePillButtonStyle()).multilineTextAlignment(.leading).disabled(r.trashed == true)
             }
             controls(r).padding(.trailing,r.local ? 0:Design.m)
         }.padding(.horizontal,r.local ? Design.m:0).padding(.vertical,r.local ? Design.s:0)
-         .background(important ? Design.warningSurface:Color.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+         .background(important ? Design.warningSurface:r.local ? Color.clear:Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
     }
     private func groupRows(_ rows:[Row])->some View {
-        VStack(spacing:0){ForEach(rows){card($0)}}
-            .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+        VStack(spacing:Design.s) { ForEach(rows){card($0)} }
     }
     @ViewBuilder private func rows(_ value:ListData)->some View {
         let query=search.trimmingCharacters(in:.whitespacesAndNewlines)
         let hits=value.buckets(matching:query)
         let filtered=hits[filter] ?? []
-        let labels=["当前","已完成","回收站"].enumerated().map{ i,name in "\(name) \(hits[i]?.count ?? 0)" }
-        StripChoices(labels:labels,selection:$filter).frame(maxWidth:compact ? .infinity:332)
+        HStack(spacing:Design.l) {
+            ForEach(0..<3,id:\.self) { i in
+                Button {filter=i} label:{
+                    HStack(spacing:Design.xs) {
+                        Text(["当前","已完成","回收站"][i]).font(Design.emphasis)
+                        Text(String(hits[i]?.count ?? 0)).font(Design.caption)
+                            .padding(.horizontal,Design.s).padding(.vertical,Design.xs)
+                            .background(Design.raised,in:Capsule())
+                    }.foregroundStyle(filter==i ? mint:muted).frame(minHeight:36)
+                    .overlay(alignment:.bottom) {
+                        if filter==i { Capsule().fill(mint).frame(height:2) }
+                    }.contentShape(Rectangle())
+                }.accessibilityAddTraits(filter==i ? .isSelected:[])
+            }
+            Spacer(minLength:0)
+            if !writing {
+                Button {nodeTarget=NodeTarget()} label:{
+                        Label("协作节点",systemImage:"slider.horizontal.3").font(Design.emphasis).fixedSize().padding(.horizontal,Design.s).frame(minHeight:32).foregroundStyle(mint)
+                }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel("默认协作节点与交付插件").help("协作节点与交付插件")
+            }
+        }.overlay(alignment:.bottom){hairline}
         if compact {searchField}
         if value.skipped>0 {Text("有流程未能读取，请刷新或查看原会话。").font(Design.caption).foregroundStyle(amber)}
         if filtered.isEmpty {
@@ -173,8 +191,8 @@ struct TaskInbox:View {
             ForEach(["attention","active","todo"],id:\.self){key in
                 let group=filtered.filter{$0.state==key}
                 if !group.isEmpty {
-                    Text((key=="attention" ? "需要你处理":key=="active" ? "进行中":"待办")+" · "+String(group.count))
-                        .font(Design.emphasis).foregroundStyle(key=="attention" ? amber:muted).padding(.top,Design.s)
+                    Text(key=="attention" ? "需要你处理":key=="active" ? "进行中":"待办")
+                        .font(Design.emphasis).foregroundStyle(key=="attention" ? amber:muted).padding(.top,Design.s).accessibilityAddTraits(.isHeader)
                     groupRows(group)
                 }
             }
@@ -196,11 +214,8 @@ struct TaskInbox:View {
                         .accessibilityLabel("刷新看板").help("刷新看板").foregroundStyle(muted)
                 }
                 if !writing {
-                    Button {nodeTarget=NodeTarget()} label:{
-                        Label("协作节点",systemImage:"point.3.connected.trianglepath.dotted").font(Design.emphasis).fixedSize()
-                    }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel("默认协作节点与交付插件").help("协作节点与交付插件")
                     Button {startEdit()} label:{
-                        Label("新建任务",systemImage:"plus").font(Design.emphasis).fixedSize()
+                        Label("新建待办",systemImage:"plus").font(Design.emphasis).fixedSize()
                     }.buttonStyle(InteractivePillButtonStyle(prominent:true)).help("在本机新建待办").disabled(list==nil)
                 }
             }

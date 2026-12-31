@@ -682,7 +682,7 @@ function Edit-LocalTask($item=$null){
  } $item $true
  [void]$taskField.Focus()
 }
-function Open-Nodes($id='default',$title='本机默认 · 仅用于新协作任务'){
+function Open-Nodes($id='default',$title='新任务默认设置'){
  $script:nodeID=$id;$script:nodeTitle=$title;$script:sub='节点'
  $Body.Children.Clear()
  Add-Action $Body '‹  任务看板' {Show-Page '工作台'}
@@ -725,39 +725,52 @@ function Show-Nodes($plugins=$false){
  if($plugins){
   foreach($key in 'jira','gitlab','paas'){
    $row=Add-Row $card
-   Add-Label $row (@{jira='Jira  ·  建单';gitlab='GitLab  ·  合并';paas='PaaS  ·  发测'}[$key])
-   $bound=if($n.$key){$n.$key}else{'不启用'}
-   Add-Action $row "$bound    ›" {Show-NodeSkills $this.Tag} $key ([bool]$n.$key)
+   $desc=[Windows.Controls.StackPanel]::new()
+   [void]$row.Children.Add($desc)
+   Add-Label $desc (@{jira='Jira';gitlab='GitLab';paas='PaaS'}[$key]) 'Ink' 15
+   Add-Label $desc (@{jira='方案确认后建单';gitlab='复核后提交与合并';paas='合并后发测'}[$key]) 'Muted' 12
+   $missing=$n.$key -and $n.skills -cnotcontains $n.$key
+   $bound=if($missing){"本机未找到 · $($n.$key)"}elseif($n.$key){$n.$key}else{'未绑定'}
+   Add-Action $row "$bound  ›" {Show-NodeSkills $this.Tag} $key ($n.$key -and !$missing)
+   $btn=$row.Children[1];$btn.VerticalAlignment='Center'
+   $btn.ToolTip=$bound
+   $label=[Windows.Controls.TextBlock]::new()
+   $label.Text=$btn.Content;$label.TextTrimming='CharacterEllipsis';$label.MaxWidth=158
+   $btn.Content=$label
   }
-  Add-Label $Body '绑定本机已安装的 Skill。登录和凭据由插件管理，模板只包含执行路线。' 'Muted'
+  Add-Label $Body '插件可选，凭据由各自的 Skill 管理。复制模板不会带上绑定。' 'Muted'
  }else{
-  $first=if($n.review -eq 'claude'){'Claude'}else{'AGY'}
-  $last=if($first -eq 'Claude'){'AGY'}else{'Claude'}
+  $lane=$w.Resources['TeamRoute'].LoadContent()
+  $lane.DataContext=if($n.review -eq 'claude'){@{review='Claude Code';verify='AGY'}}else{@{review='AGY';verify='Claude Code'}}
+  [void]$card.Children.Add($lane)
   $row=Add-Row $card 3
-  foreach($name in 'Codex',$first,$last){Add-Label $row $name 'Mint' 16}
-  $row=Add-Row $card 3
-  foreach($label in '开发与测试  →','独立审查  →','最终复核'){Add-Label $row $label 'Muted' 12}
-  Add-Action $card '⇄  交换审查与复核顺序' {
+  foreach($label in '开发与测试','独立审查','最终复核'){Add-Label $row $label 'Muted';$row.Children[$row.Children.Count-1].TextAlignment='Center'}
+  Add-Label $card $(if($n.fixes){'↶   未通过，返回开发'}else{'未通过，暂停等你确认'}) 'Mint'
+  $card.Children[2].TextAlignment='Center'
+  Add-Action $card '⇄   交换审查与复核' {
    $script:nodeDraft.review=if($nodeDraft.review -eq 'claude'){'antigravity'}else{'claude'}
    Show-Nodes
   }
   $row=Add-Row $Body
-  Add-Label $row '最多自动返修'
+  Add-Label $row '自动返修上限' 'Ink' 15
   $step=Add-Row $row 3
   foreach($delta in -1,0,1){
-   if(!$delta){Add-Label $step "$($n.fixes) 次";continue}
+   if(!$delta){Add-Label $step "$($n.fixes) 次" 'Ink' 15;$step.Children[1].TextAlignment='Center';continue}
    Add-Action $step $(if($delta -lt 0){'−'}else{'＋'}) {
     $script:nodeDraft.fixes+=$this.Tag
     if(!$nodeDraft.fixes){$script:nodeDraft.onFailure='pause'}
     Show-Nodes
    } $delta
-   $step.Children[$step.Children.Count-1].IsEnabled=($n.fixes+$delta -in 0..3)
+   $button=$step.Children[$step.Children.Count-1]
+   $button.IsEnabled=($n.fixes+$delta -in 0..3)
+   $button.SetResourceReference([Windows.Controls.Button]::BackgroundProperty,'Card')
+   [Windows.Automation.AutomationProperties]::SetName($button,$(if($delta -gt 0){'增加次数'}else{'减少次数'}))
   }
-  Add-Preference $Body '发测后确认是代码问题时，交回开发' ($n.onFailure -eq 'repair') $null {
+  Add-Preference $Body '发测后自动返修' ($n.onFailure -eq 'repair') $null {
    $script:nodeDraft.onFailure=if($this.IsChecked){'repair'}else{'pause'}
   }
   $Body.Children[$Body.Children.Count-1].IsEnabled=($n.fixes -gt 0)
-  Add-Label $Body '返修后重新测试和审查。会修改工作树并消耗额度，环境异常暂停，提交与发测仍需确认。' 'Muted' 12
+  Add-Label $Body $(if(!$n.fixes){'返修已关闭。提高次数上限后，才能开启发测后返修。'}else{'审查与发测共用返修次数。只处理代码问题，环境异常会暂停。返修会修改本地代码并消耗额度，提交与发测需分别确认。'}) 'Muted' 12
   $row=Add-Row $Body
   Add-Action $row '复制模板' {
    try{[Windows.Clipboard]::SetText(($nodeDraft|Select-Object review,fixes,onFailure|ConvertTo-Json -Compress));fileNotice '已复制执行路线'}catch{fileNotice '无法访问剪贴板'}
@@ -786,7 +799,7 @@ function Show-Inbox {
  $row=Add-Row $Body 3
  Add-Label $row '任务看板' 'Ink' 15
  Add-Action $row '协作节点' {Open-Nodes}
- Add-Action $row '＋  新建任务' {Edit-LocalTask} $null $true
+ Add-Action $row '＋  新建待办' {Edit-LocalTask} $null $true
  $row.Children[2].HorizontalAlignment='Right'
  if(!$cache.tasks){Add-Label $Body '正在读取本机任务…';return}
  $row=Add-Row $Body 3
@@ -816,8 +829,7 @@ function Show-Matches {
   if($taskFilter -eq '当前' -and $last -ne $t.state){
    $last=$t.state
    $caption=@{'attention'='需要你处理';'active'='进行中';'todo'='待办'}[$last]
-   $count=@($rows|Where-Object{$_.state -eq $last}).Count
-   Add-Label $matchesPanel "$caption  ·  $count" 'Muted'
+   Add-Label $matchesPanel $caption $(if($last -eq 'attention'){'Mint'}else{'Muted'})
   }
   $card=Add-Card $matchesPanel
   if($t.trashed){
@@ -1113,15 +1125,24 @@ if($Check){
  render @{kind='reviews';data=$cache.reviews}
  Capture-Panel 'review-dark'
  Invoke-Click $Nav.Children[4]
- render @{kind='tasks';data=@{items=@(@{id='local';source='local';title='检查重复提交的处理逻辑';state='todo';revision='1'},@{id='active';source='local';title='核对退款回执与订单状态';state='active';revision='1'})}}
+ render @{kind='tasks';data=@{items=@(
+  @{id='demo';source='team';title='支付超时后允许重试';state='attention';label='待确认提交';detail='商城服务 · 已完成复核'},
+  @{id='active';source='local';title='核对退款回执与订单状态';state='active';revision='1'},
+  @{id='local';source='local';title='检查重复提交的处理逻辑';state='todo';revision='1'})}}
  if($Body.Children.Count -lt 4){throw 'Task inbox'}
  Capture-Panel 'tasks'
  Invoke-Click $Body.Children[1].Children[1]
  render @{kind='nodes';data=[pscustomobject]@{target='default';review='claude';fixes=2;onFailure='repair';skills=@('issue-tracker');jira='issue-tracker';gitlab='';paas=''}}
  if($sub -ne '节点' -or $Body.Children.Count -lt 8){throw 'Node editor'}
  Capture-Panel 'nodes'
- Invoke-Click $Body.Children[3].Child.Children[2]
+ if($Body.Children[3].Child.Children[0].Children[1].Children[1].Text -ne 'Claude Code'){throw 'Route label'}
+ Invoke-Click $Body.Children[3].Child.Children[3]
  if($nodeDraft.review -ne 'antigravity'){throw 'Review order'}
+ 1..2|ForEach-Object {Invoke-Click $Body.Children[4].Children[1].Children[0]}
+ if($nodeDraft.fixes -ne 0 -or $nodeDraft.onFailure -ne 'pause' -or $Body.Children[5].IsEnabled){throw 'Zero fix limit'}
+ Capture-Panel 'pause'
+ 1..3|ForEach-Object {Invoke-Click $Body.Children[4].Children[1].Children[2]}
+ if($nodeDraft.fixes -ne 3 -or $Body.Children[4].Children[1].Children[2].IsEnabled){throw 'Max fix limit'}
  Invoke-Click $Body.Children[2].Children[1]
  Capture-Panel 'plugins'
  Invoke-Click $Body.Children[3].Child.Children[2].Children[1]

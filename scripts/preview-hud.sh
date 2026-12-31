@@ -10,6 +10,8 @@ sed -e 's/TaskInbox(compact:true,open:{id in target=id;read("task")})/TaskInbox(
 cat >> "$work/review.swift" <<'SWIFT'
 
 private let previewTasks=TaskInbox.ListData(items:[
+    .init(id:"team-1",title:"支付超时后允许重试",source:"team",state:"attention",revision:"1",detail:"商城服务 · 已完成复核",label:"待确认提交",trashed:nil,updated:0),
+    .init(id:"team-2",title:"整理商品搜索规则",source:"team",state:"active",revision:"1",detail:"商品目录 · Claude Code",label:"审查中",trashed:nil,updated:0),
     .init(id:"draft",title:"核对退款回执与订单状态",source:"local",state:"active",revision:"1",detail:nil,label:"进行中",trashed:nil,updated:0),
     .init(id:"retry",title:"检查重复提交的处理逻辑",source:"local",state:"todo",revision:"1",detail:nil,label:"待办",trashed:nil,updated:0)
 ],skipped:0)
@@ -90,7 +92,23 @@ private extension PanelView {
    m.theme=mode
    let example=NodeSettings(review:"claude",fixes:2,onFailure:"repair",revision:"sample",skills:["issue-tracker","merge-request"],jira:"issue-tracker",gitlab:"merge-request",paas:"")
    for plugins in [false,true] {
-    try capture(TeamNodes(target:NodeTarget(),refresh:{},config:example,plugins:plugins),plugins ? "交付插件":"协作节点",NSSize(width:486,height:464))
+    let nodes=TeamNodes(target:NodeTarget(),refresh:{},config:example,plugins:plugins)
+    let fit=NSHostingView(rootView:nodes).fittingSize
+    precondition(fit.width<=488 && fit.height<=610)
+    try capture(nodes,plugins ? "交付插件":"协作节点",fit)
+   }
+   var paused=example
+   paused.fixes=0;paused.onFailure="pause";paused.review="antigravity"
+   paused.gitlab="archived-source-control-integration-for-long-names"
+   let cases:[(String,TeamNodes)]=[
+    ("暂停返修",TeamNodes(target:NodeTarget(id:"demo",title:"检查订单超时重试与回执，核对重复提交时的处理结果"),refresh:{},config:paused)),
+    ("缺少插件",TeamNodes(target:NodeTarget(),refresh:{},config:paused,plugins:true)),
+    ("选择插件",TeamNodes(target:NodeTarget(),refresh:{},config:example,plugins:true,editing:.jira))
+   ]
+   for (name,view) in cases {
+    let fit=NSHostingView(rootView:view).fittingSize
+    precondition(fit.width<=488 && fit.height<=610)
+    try capture(view,name,fit)
    }
    m.peerPage=2
    m.readings.meter=try JSONDecoder().decode(Meter.self,from:Data(meter.utf8))
@@ -157,11 +175,11 @@ sdk=(-Onone)
 if [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ] && [[ "$(xcrun --show-sdk-version)" = 27.* ]]; then
   sdk=(-Onone -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk -target "$(uname -m)-apple-macosx15.0")
 fi
-/usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift "$work/review.swift" -o "$work/test"
+/usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift macos/RouteSettings.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
+  for tab in 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done
-echo "50 native previews in $out"
+echo "Native previews in $out"

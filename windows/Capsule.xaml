@@ -10,6 +10,40 @@
   <SolidColorBrush x:Key="Mint" Color="#006D61"/>
   <SolidColorBrush x:Key="Wash" Color="#D5ECE7"/>
   <SolidColorBrush x:Key="Hover" Color="#E1E8E9"/>
+  <DataTemplate x:Key="TeamRoute">
+   <Grid Margin="0,6,0,0">
+    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Grid.Resources>
+     <Style TargetType="TextBlock">
+      <Setter Property="TextAlignment" Value="Center"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+     </Style>
+     <Style TargetType="Path">
+      <Setter Property="Stroke" Value="{DynamicResource Mint}"/><Setter Property="StrokeThickness" Value="1.5"/>
+      <Setter Property="StrokeLineJoin" Value="Round"/><Setter Property="StrokeStartLineCap" Value="Round"/><Setter Property="StrokeEndLineCap" Value="Round"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/><Setter Property="VerticalAlignment" Value="Center"/>
+     </Style>
+     <Style TargetType="Border">
+      <Setter Property="Background" Value="{DynamicResource Wash}"/><Setter Property="CornerRadius" Value="18"/>
+      <Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/><Setter Property="Margin" Value="0,0,0,5"/>
+     </Style>
+    </Grid.Resources>
+    <StackPanel>
+     <Border><Path Data="M6,3 L1,8 6,13 M13,3 L18,8 13,13 M11,1 L8,15"/></Border>
+     <TextBlock Text="Codex"/>
+    </StackPanel>
+    <StackPanel Grid.Column="1">
+     <Border><Path Data="M14,7 A6.5,6.5 0 1 1 1,7 A6.5,6.5 0 1 1 14,7 M12,12 L17,17"/></Border>
+     <TextBlock Text="{Binding [review]}"/>
+    </StackPanel>
+    <StackPanel Grid.Column="2">
+     <Border><Path Data="M2,9 L7,14 17,3"/></Border>
+     <TextBlock Text="{Binding [verify]}"/>
+    </StackPanel>
+    <Path Grid.ColumnSpan="2" Margin="0,14,0,0" VerticalAlignment="Top" Stroke="{DynamicResource Muted}" StrokeThickness="1" Data="M0,4 H48 M44,0 L48,4 44,8"/>
+    <Path Grid.Column="1" Grid.ColumnSpan="2" Margin="0,14,0,0" VerticalAlignment="Top" Stroke="{DynamicResource Muted}" StrokeThickness="1" Data="M0,4 H48 M44,0 L48,4 44,8"/>
+   </Grid>
+  </DataTemplate>
   <Style TargetType="Button">
    <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/>
    <Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="32"/>
