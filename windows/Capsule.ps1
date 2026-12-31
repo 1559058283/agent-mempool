@@ -695,6 +695,7 @@ function Show-NodeSkills($key){
  Add-Action $Body '‹  交付插件' {Show-Nodes $true}
  Add-Label $Body "为 $key 选择本机 Skill" 'Ink' 15
  $script:skillSearch=Add-Field $Body '搜索已安装的 Skill' 64
+ $skillSearch.Padding=0
  Add-Action $Body '不启用' {$script:nodeDraft.$bindingKey='';Show-Nodes $true} $null (!$nodeDraft.$key)
  $script:skillRows=Add-Card $Body
  $skillSearch.Add_TextChanged({Show-NodeMatches})
@@ -705,6 +706,10 @@ function Show-NodeMatches {
  foreach($name in $nodeDraft.skills){
   if($name -and $name.IndexOf($skillSearch.Text.Trim(),[StringComparison]::OrdinalIgnoreCase) -ge 0){
    Add-Action $skillRows $name {$script:nodeDraft.$bindingKey=$this.Tag;Show-Nodes $true} $name ($nodeDraft.$bindingKey -eq $name)
+   $btn=$skillRows.Children[$skillRows.Children.Count-1]
+   $label=[Windows.Controls.TextBlock]::new()
+   $label.Text=$name;$label.TextWrapping='Wrap'
+   $btn.Content=$label
   }
  }
  if(!$skillRows.Children.Count){Add-Label $skillRows '没有匹配的 Skill。请检查本机安装后重新打开。' 'Muted'}
@@ -816,6 +821,7 @@ function Show-Inbox {
  if($cache.tasks.skipped){Add-Label $Body '部分流程未能读取，请刷新核对。' 'Muted'}
  $script:inboxItems=$groups[$taskFilter]
  $script:taskSearch=Add-Field $Body '搜索任务或项目'
+ $taskSearch.Padding=0
  $script:matchesPanel=[Windows.Controls.StackPanel]::new()
  [void]$Body.Children.Add($matchesPanel)
  $taskSearch.Add_TextChanged({Show-Matches})
@@ -1161,6 +1167,8 @@ if($Check){
  Capture-Panel 'pause'
  1..3|ForEach-Object {Invoke-Click $Body.Children[4].Children[1].Children[2]}
  if($nodeDraft.fixes -ne 3 -or $Body.Children[4].Children[1].Children[2].IsEnabled){throw 'Max fix limit'}
+ Invoke-Click $Body.Children[6].Children[2]
+ if($lastAction -ne 'saveNodes'){throw 'Save execution route'}
  Invoke-Click $Body.Children[2].Children[1]
  Capture-Panel 'plugins'
  $options.Dark=$false;Set-Theme
@@ -1172,6 +1180,7 @@ if($Check){
  if($Body.Children[3].Child.Children[1].Children[1].ToolTip -notlike '本机未找到*'){throw 'Missing local Skill'}
  $nodeDraft.gitlab=''
  Invoke-Click $Body.Children[3].Child.Children[2].Children[1]
+ Capture-Panel 'skills'
  $skillSearch.Text='tracker'
  Invoke-Click $skillRows.Children[0]
  if($nodeDraft.paas -ne 'issue-tracker'){throw 'Local Skill selection'}
