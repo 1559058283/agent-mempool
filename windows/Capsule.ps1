@@ -335,7 +335,7 @@ function Add-Disclosure($parent,$label,$text){
  $exp.Header=$label;$exp.Margin='0,2'
  $exp.SetResourceReference([Windows.Controls.Control]::ForegroundProperty,'Muted')
  $wrap=[Windows.Controls.StackPanel]::new()
- Add-Label $wrap $text
+ if($text -is [Windows.UIElement]){[void]$wrap.Children.Add($text)}else{Add-Label $wrap $text}
  $exp.Content=$wrap;[void]$parent.Children.Add($exp)
 }
 function Add-ReviewFact($label,$value){
@@ -552,13 +552,15 @@ function Show-People {
   $box=Add-Card $Body
   if($staged){
    $name=[IO.Path]::GetFileName($staged)
-   Add-Label $box $name 'Ink' 15
-   if($transferNote){Add-Label $box $transferNote $(if($sending){'Mint'}else{'Caution'})}
+   $line=[Windows.Controls.DockPanel]::new()
+   [void]$box.Children.Add($line)
    if(!$sending){
-    $actions=Add-Row $box
-    Add-Action $actions '更换文件' {Pick-File}
-    Add-Action $actions '移除' {$script:staged='';$script:transferNote='';Show-Page '同事' '传文件'}
+    Add-Action $line '移除' {$script:staged='';$script:transferNote='';Show-Page '同事' '传文件'}
+    Add-Action $line '更换文件' {Pick-File} $null $true
+    foreach($action in $line.Children){[Windows.Controls.DockPanel]::SetDock($action,'Right')}
    }
+   Add-Label $line $name 'Ink' 15
+   if($transferNote){Add-Label $box $transferNote $(if($sending){'Mint'}else{'Caution'})}
   }else{
    $line=[Windows.Controls.DockPanel]::new()
    [void]$box.Children.Add($line)
@@ -568,10 +570,7 @@ function Show-People {
    Add-Label $line '拖入文件或 Skill 文件夹' 'Ink' 15
    Add-Label $box '每次 1 项 · 最大 16 MiB · 收件后不会自动运行' 'Muted' 12
   }
-  Add-Action $Body '按同事查看文件' {
-   $dir=Join-Path $HOME 'Downloads\Mempool'
-   if(Test-Path -LiteralPath $dir){Invoke-Item -LiteralPath $dir}else{fileNotice '还没有收到文件'}
-  }
+
  }else{
   $head=Add-Row $Body
   Add-Label $head '我的同事' 'Ink' 15
@@ -613,6 +612,13 @@ function Show-People {
  $script:people=[Windows.Controls.StackPanel]::new()
  [void]$Body.Children.Add($people)
  Show-Roster
+ if($sub -eq '传文件'){
+  Add-Action $Body '按同事查看文件' {
+   $dir=Join-Path $HOME 'Downloads\Mempool'
+   if(Test-Path -LiteralPath $dir){Invoke-Item -LiteralPath $dir}else{fileNotice '还没有收到文件'}
+  }
+  $Body.Children[$Body.Children.Count-1].HorizontalAlignment='Left'
+ }
 }
 $scopeNames=[ordered]@{project='项目笔记';personal='个人笔记';hot='任务快照';cold='归档会话'}
 $engineNames=[ordered]@{'local-bm25'='BM25';xerj='Xerj';sag2='SAG2';fts5='FTS5';minisearch='MiniSearch'}
@@ -634,32 +640,37 @@ function Add-Preference($parent,$label,$checked,$data,$handler){
  [void]$parent.Children.Add($c)
 }
 function Show-Share($peer){
+ $expanded=$sub -eq '权限' -and $peerID -eq $peer.id -and $shareEngines.IsExpanded
  $script:sub='权限';$script:peerID=$peer.id
  $Body.Children.Clear()
  Add-Action $Body '‹  返回联系人' {Show-Page '同事'}
- Add-Pair $Body $peer.label $(if($peer.canAsk){'对方已授权查询'}else{'暂不可查询对方'}) 'Muted'
+ $Body.Children[0].HorizontalAlignment='Left'
+ Add-Label $Body "$($peer.label) · 共享设置" 'Ink' 15
  $box=Add-Card $Body
- $all=@($scopeNames.Keys|Where-Object{$peer.layers -notcontains $_}).Count -eq 0
+ $layers=@($scopeNames.Keys|Where-Object{$peer.layers -contains $_})
+ $all=$layers.Count -eq $scopeNames.Count
+ $scope=if($all){'全部知识库'}elseif($layers.Count){"已开放 $($layers.Count) 类"}elseif($peer.selected){'仅指定笔记'}else{'未开放'}
+ Add-Pair $box '对方查我的知识库' $scope $(if($layers.Count -or $peer.selected){'Mint'}else{'Muted'})
  Add-Preference $box '向对方开放全部知识库' $all $peer {
   $open=$this.IsChecked;$this.IsChecked=!$open
   if($open){Save-Share $this.Tag 'scope-layers' $scopeNames.Keys '允许查询全部项目和个人笔记、任务快照及归档会话，包含后续新增内容。确认开放吗？'}
   else{Save-Share $this.Tag 'scope-none' @() '收回所有知识库查询权限，包括已选笔记。保留文件传输。'}
  }
- if($peer.selected){Add-Label $box "另有 $($peer.selected) 条单独授权的笔记" 'Muted'}
  $grid=Add-Row $box
  foreach($key in $scopeNames.Keys){
-  Add-Action $grid $scopeNames[$key] {
+  $title=if($layers -contains $key){"✓  $($scopeNames[$key])"}else{$scopeNames[$key]}
+  Add-Action $grid $title {
    $r=$this.Tag.peer;$k=$this.Tag.key
    $picks=if($r.layers -contains $k){@($r.layers|Where-Object{$_ -ne $k})}else{@($r.layers)+$k}
    $warning=if($r.layers -notcontains $k){"向对方开放「$($scopeNames[$k])」，包含后续新增内容。"}else{"取消共享「$($scopeNames[$k])」？"}
    Save-Share $r 'scope-layers' $picks $warning
   } @{peer=$peer;key=$key} ($peer.layers -contains $key)
  }
+ if($peer.selected){Add-Label $box "单独授权的笔记 · $($peer.selected) 条" 'Muted'}
  if($peer.selected -or $peer.layers.Count){Add-Action $box '收回全部共享' {Save-Share $this.Tag 'scope-none' @() '收回包括单独授权笔记在内的全部共享？'} $peer}
- $box=Add-Card $Body
  $enabled=if($null -eq $peer.engines){$engineNames.Keys}else{$peer.engines}
- Add-Pair $box '允许对方使用的检索引擎' "已选 $($enabled.Count) 项"
- $grid=Add-Row $box
+ $enginePanel=[Windows.Controls.StackPanel]::new()
+ $grid=Add-Row $enginePanel
  foreach($key in $engineNames.Keys){
   $checked=$enabled -contains $key
   $title=if($checked){"✓  $($engineNames[$key])"}else{$engineNames[$key]}
@@ -669,33 +680,44 @@ function Show-Share($peer){
    Save-Share $this.Tag.peer 'engines-set' $picks ''
   } @{peer=$peer;key=$key;enabled=@($enabled)} $checked
  }
+ Add-Label $enginePanel '仅开放已选且本机可用的引擎，关键词检索始终可用。' 'Muted' 12
+ $summary=if($enabled.Count){"已选 $($enabled.Count) 项"}else{'仅关键词'}
+ Add-Disclosure $box "允许对方使用的检索引擎 · $summary" $enginePanel
+ $script:shareEngines=$box.Children[$box.Children.Count-1]
+ $shareEngines.IsExpanded=$expanded
  Add-Preference $box '允许对方使用 Zev 评分' $peer.peerZev $peer {
   $open=$this.IsChecked;$this.IsChecked=!$open
   if($open){Save-Share $this.Tag 'zev-on' @() '问题和授权片段可能发送到云端并产生费用，允许使用 Zev 吗？'}
   else{Save-Share $this.Tag 'zev-off' @() ''}
  }
- $box.Children[$box.Children.Count-1].IsEnabled=$peer.peerZev -or (($enabled -contains 'sag2') -and ($peer.layers.Count -or $peer.selected))
+ $zev=$box.Children[$box.Children.Count-1]
+ $zev.IsEnabled=$peer.peerZev -or (($enabled -contains 'sag2') -and ($layers.Count -or $peer.selected))
+ if(!$zev.IsEnabled){Add-Label $box '需先开放笔记并选择 SAG2。' 'Muted' 12}
+ $box=Add-Card $Body
+ Add-Pair $box '我查对方的知识库' $(if($peer.canAsk){'已授权查询'}else{'对方尚未授权'}) 'Muted'
  Add-Preference $box '允许对方记录我的脱敏提问' $peer.auditQuestion $peer {
   $open=$this.IsChecked;$this.IsChecked=!$open
   if($open){Save-Share $this.Tag 'audit-on' @() '允许对方保存后续脱敏提问？'}
   else{Save-Share $this.Tag 'audit-off' @() ''}
  }
- Add-Preference $box '优先查询这位同事的笔记' $peer.backendDefault $peer {
+ $box.Children[$box.Children.Count-1].IsEnabled=$peer.canAsk -or $peer.auditQuestion
+ Add-Preference $box '后端问题优先查这位同事' $peer.backendDefault $peer {
   $open=$this.IsChecked;$this.IsChecked=!$open
   if($open){Save-Share $this.Tag 'backend-on' @() '向这位同事发送相关的后端知识查询？'}
   else{Save-Share $this.Tag 'backend-off' @() ''}
  }
+ $box.Children[$box.Children.Count-1].IsEnabled=$peer.canAsk -or $peer.backendDefault
 }
 function Show-Roster {
  $people.Children.Clear()
  $files=$sub -eq '传文件'
  $rows=@($cache.list|Where-Object{$_})
+ if($files -and $sending){return}
  if(!$rows.Count){
   if($files){Add-Action $people '先连接一位同事' {Show-Page '同事'} $null $true}
   return
  }
  if($files){
-  if($sending){return}
   $online=@($rows|Where-Object{$_.canSend})
   if(!$staged){
    Add-Pair $people '可接收的同事' "$($online.Count) 人"
@@ -718,6 +740,7 @@ function Show-Roster {
    $person.SetResourceReference([Windows.Controls.Button]::BackgroundProperty,'Card')
    $person.HorizontalContentAlignment='Stretch'
    $person.ToolTip="$($r.label) · $($r.id)"
+   if($number -like '核对*'){$person.SetResourceReference([Windows.Controls.Button]::ForegroundProperty,'Caution')}
    $person.ContentTemplate=$w.Resources['FileRecipient']
    $person.Content=@{initial=[Globalization.StringInfo]::GetNextTextElement([string]$r.label);name=$r.label;number=$number}
   }
@@ -1704,6 +1727,9 @@ if($Check){
  if($sub -ne '记录' -or $Body.Children.Count -lt 5){throw 'Direction receipts'}
  Show-Page '同事'
  Capture-Panel 'contacts'
+ $options.Dark=$true;Set-Theme
+ Capture-Panel 'contacts-dark'
+ $options.Dark=$false;Set-Theme
  Invoke-Click $people.Children[1].Child.Children[4].Children[1]
  render @{kind='list';data=$cache.list}
  if($sub -ne '记录' -or $receiptPeer -ne 'one' -or $receiptDirection -ne 'outgoing' -or $Body.Children.Count -ne 4){throw 'Refresh lost peer or direction'}
@@ -1711,7 +1737,20 @@ if($Check){
  Show-Page '同事'
  Invoke-Click $people.Children[1].Child.Children[4].Children[0]
  if($sub -ne '权限'){throw 'Sharing'}
+ if($shareEngines.IsExpanded -or $Body.Children[2].Child.Children[0].Children[0].Text -ne '已开放 2 类'){throw 'Sharing summary'}
  Capture-Panel 'sharing'
+ $shareEngines.IsExpanded=$true
+ render @{kind='list';data=$cache.list}
+ if(!$shareEngines.IsExpanded){throw 'Lost settings on refresh'}
+ $options.Dark=$true;Set-Theme
+ Capture-Panel 'sharing-dark'
+ $options.Dark=$false;Set-Theme
+ Show-Share $cache.list[1]
+ if($shareEngines.IsExpanded -or $Body.Children[3].Child.Children[1].IsEnabled){throw 'Unbound preferences'}
+ $cache.list[1].auditQuestion=$true
+ Show-Share $cache.list[1]
+ if(!$Body.Children[3].Child.Children[1].IsEnabled){throw 'Revocation disabled'}
+ $cache.list[1].auditQuestion=$false
  Show-Page '同事'
  Invoke-Click $people.Children[1].Child.Children[0]
  render @{kind='ask';data=@{id='two';answer='wrong peer'}}
@@ -1720,6 +1759,7 @@ if($Check){
  Capture-Panel 'files-empty'
  Set-Staged 'sample.txt'
  if($lastAction -eq 'send' -or $people.Children[2].Children.Count -ne 2){throw 'Stage before send'}
+ Capture-Panel 'files-light'
  $options.Dark=$true;Set-Theme
  Capture-Panel 'files'
  $cache.list[1].label=$cache.list[0].label
