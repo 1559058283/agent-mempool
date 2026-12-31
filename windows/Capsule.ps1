@@ -558,16 +558,42 @@ function Show-People {
    if(Test-Path -LiteralPath $dir){Invoke-Item -LiteralPath $dir}else{fileNotice '还没有收到文件'}
   }
  }else{
-  Add-Action $Body '查询记录 · 双向' {$script:sub='记录';Show-Receipts;send 'list'}
-  Add-Action $Body '＋  用连接码添加同事' {
-   $Body.Children.Clear()
-   Add-Action $Body '‹  返回同事' {Show-Page '同事'}
-   Add-Label $Body '粘贴对方发来的连接码'
-   $script:codeBox=[Windows.Controls.PasswordBox]::new();$codeBox.Padding=8;$codeBox.MaxLength=128
-   [void]$Body.Children.Add($codeBox)
-   Add-Action $Body '连接' {send 'connect' $codeBox.Password.Trim();$codeBox.Clear();$Status.Text='等待双方核对…'} $null $true
-   [void]$codeBox.Focus()
+  $head=Add-Row $Body
+  Add-Label $head '我的同事' 'Ink' 15
+  Add-Action $head '双向查询记录' {$script:sub='记录';Show-Receipts;send 'list'}
+  $head.Children[1].HorizontalAlignment='Right'
+  $card=Add-Card $Body
+  $script:invite=[Windows.Controls.Expander]::new()
+  $invite.Header='用连接码添加同事'
+  $invite.SetResourceReference([Windows.Controls.Control]::ForegroundProperty,'Ink')
+  $invite.IsExpanded=!$cache.list.Count -or $connecting
+  $box=[Windows.Controls.StackPanel]::new()
+  $invite.Content=$box
+  [void]$card.Children.Add($invite)
+  Add-Label $box '粘贴对方发来的完整连接码，双方核对校验码后连接。' 'Muted'
+  $line=[Windows.Controls.DockPanel]::new()
+  [void]$box.Children.Add($line)
+  Add-Action $line '连接' {
+   if($connecting -or !$codeBox.Password.Trim()){return}
+   $script:connecting=$true
+   send 'connect' $codeBox.Password.Trim()
+   $codeBox.Clear()
+   $codeBox.IsEnabled=$false
+   $Status.Text='等待双方核对…'
   } $null $true
+  $script:joinButton=$line.Children[0]
+  $joinButton.IsEnabled=$false
+  [Windows.Controls.DockPanel]::SetDock($joinButton,'Right')
+  $script:codeBox=[Windows.Controls.PasswordBox]::new()
+  $codeBox.MaxLength=128;$codeBox.IsEnabled=!$connecting
+  [Windows.Automation.AutomationProperties]::SetName($codeBox,'同事的连接码')
+  $codeBox.Add_PasswordChanged({$joinButton.IsEnabled=!$connecting -and $this.SecurePassword.Length -gt 0})
+  $codeBox.Add_KeyDown({if($_.Key -eq 'Return' -and $joinButton.IsEnabled){
+   $_.Handled=$true
+   $joinButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+  }})
+  [void]$line.Children.Add($codeBox)
+  Add-Label $box '只连接可信同事。绑定后自动接收文件，知识库由双方分别授权。' 'Muted' 12
  }
  $script:people=[Windows.Controls.StackPanel]::new()
  [void]$Body.Children.Add($people)
@@ -649,8 +675,11 @@ function Show-Roster {
  $people.Children.Clear()
  $files=$sub -eq '传文件'
  $rows=@($cache.list|Where-Object{$_})
- if(!$rows.Count){Add-Label $people '暂未连接同事' 'Muted';return}
- Add-Label $people $(if($files){'接收人'}else{'已连接的同事'}) 'Muted' 12
+ if(!$rows.Count){
+  if($files){Add-Action $people '先连接一位同事' {Show-Page '同事'} $null $true}
+  return
+ }
+ Add-Label $people $(if($files){'接收人'}else{"已绑定 · $($rows.Count)"}) 'Muted' 12
  foreach($r in $rows){
   $suffix=$r.id.Substring([Math]::Max(0,$r.id.Length-6))
   $hint=if($files){if(!$r.canSend){'等待连接'}elseif($sending){'发送中…'}elseif(!$staged){'可接收'}else{'发送给这位同事'}}elseif($r.canAsk){'查授权笔记  ›'}else{'未开放查询'}
@@ -1254,17 +1283,27 @@ function Show-Trace($session,$verbose,$limit=20){
  if($rows.Count -gt $limit){Add-Action $Body "查看更多 · 还剩 $($rows.Count-$limit) 条" {Show-Trace $this.Tag.record $this.Tag.details $this.Tag.limit} @{record=$session;details=$verbose;limit=($limit+20)}}
 }
 function Show-Receipts($id='',$key=''){
- $Body.Children.Clear();Add-Action $Body '‹  返回同事' {Show-Page '同事'}
- foreach($peer in $cache.list){
-  if($id -and $id -ne $peer.id){continue}
+ $script:receiptPeer=$id;$script:receiptDirection=$key
+ $Body.Children.Clear()
+ Add-Action $Body '‹  返回同事' {Show-Page '同事'}
+ $Body.Children[0].HorizontalAlignment='Left'
+ $matchesPeer=@($cache.list|Where-Object{$_ -and (!$id -or $_.id -eq $id)})
+ if(!$matchesPeer.Count){Add-Label $Body '暂无可查看的同事记录' 'Muted';return}
+ foreach($peer in $matchesPeer){
   Add-Label $Body $peer.label 'Ink' 15
   foreach($direction in 'outgoing','history'){
    if($key -and $key -ne $direction){continue}
    $label=if($direction -eq 'outgoing'){'我查对方'}else{'对方查我'}
-   Add-Label $Body "$label · $($peer.$direction.Count) 条" 'Mint'
-   foreach($item in $peer.$direction){
+   $entries=@($peer.$direction | Where-Object{$_})
+   Add-Label $Body "$label · $($entries.Count) 条" 'Muted'
+   if(!$entries.Count){continue}
+   $box=Add-Card $Body
+   foreach($item in $entries){
     $stamp=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$item.at).LocalDateTime.ToString('MM-dd HH:mm')
-    Add-Label $Body "$stamp  $($item.query)   $($item.outcome)   $($item.engine)"
+    $outcome=switch($item.outcome){hit {'有结果'} miss {'无结果'} catalog {'查看目录'} default {[string]$item.outcome}}
+    $method=switch([string]$item.engine){basic {'关键词'} auto {'自动检索'} catalog {'目录'} default {if($item.engine -and $engineNames[$item.engine]){$engineNames[$item.engine]}else{[string]$item.engine}}}
+    Add-Pair $box $item.query $outcome $(if($outcome -in '未完成','请稍后重试'){'Caution'}else{'Mint'})
+    Add-Label $box (@($stamp,$method|Where-Object{$_}) -join '   ·   ') 'Muted' 12
    }
   }
  }
@@ -1370,6 +1409,7 @@ function Open-Workbench {
  $deskWindow.Show()
 }
 function Show-Page($name,$mode=''){
+ if($codeBox){$codeBox.Clear();$script:codeBox=$null}
  $script:page=$name;$script:sub=$mode;$script:section='';$script:noteID='';$script:peerID=''
  if($deskWindow){Set-Rail}
  Reset-Inspector
@@ -1460,9 +1500,13 @@ function render($msg){
   list {$cache.list=$v;if($sub -eq '权限'){
    $r=$v|Where-Object{$_.id -eq $peerID}
    if($r){Show-Share $r}else{Show-Page '同事'}
-  }elseif($sub -eq '记录'){Show-Receipts}elseif($page -eq '同事' -and $sub -ne '查询'){Show-Roster}}
+  }elseif($sub -eq '记录'){Show-Receipts $receiptPeer $receiptDirection}elseif($page -eq '同事' -and $sub -ne '查询'){Show-Roster}}
   verify {$Status.Text="请双方核对 $v"}
-  connect {fileNotice '连接成功';Show-Page '同事'}
+  connect {
+   $script:connecting=$false
+   fileNotice '连接成功'
+   if($page -eq '同事' -and $sub -eq '联系人'){$codeBox.IsEnabled=$true;$invite.IsExpanded=$false}
+  }
   engines {if($peerID -eq $v.id){$engine.ItemsSource=@('basic')+@($v.names|Where-Object {$_ -and $_ -ne 'basic'});$engine.SelectedIndex=0}}
   received {
    if($v -is [bool]){fileNotice '已收到文件 · 打开下载目录' $true}
@@ -1490,7 +1534,11 @@ function render($msg){
     send {$script:sending=$false;fileNotice '未确认送达，请检查连接';if($sub -eq '传文件'){Show-Roster}}
     ask {send 'list';$script:askBusy=$false;fileNotice '查询失败，请检查授权与连接';if($peerID){$answer.Text='查询未完成'}}
     engines {fileNotice '无法读取引擎，可尝试关键词'}
-    connect {fileNotice '连接失败，请检查连接码及网络'}
+    connect {
+     $script:connecting=$false
+     if($page -eq '同事' -and $sub -eq '联系人'){$codeBox.IsEnabled=$true;$invite.IsExpanded=$true}
+     fileNotice '未连接，请检查连接码是否完整、过期或网络不通'
+    }
     update {$Status.Text='检查失败，可直接打开发布页'}
     save {fileNotice '未保存，请检查内容或重复笔记'}
     default {fileNotice '读取失败，请刷新重试'}
@@ -1581,12 +1629,29 @@ if($Check){
  if($Topics.Children.Count -ne 1 -or $Approve.Tag -ne 'b'){throw 'Review search'}
  $ReviewFilter.Text='没有该主题'
  if($Decisions.Visibility -ne 'Collapsed' -or $DecisionEffect.Text){throw 'Stale review action'}
- $cache.list=@(@{label='设计组';id='one';layers=@('project','hot');canAsk=$true;canSend=$true;outgoing=@(@{at=123456;query='查询共享笔记';outcome='已收到回复';engine='basic'})},@{label='Lin';id='two';canAsk=$false;canSend=$true})
+ $cache.list=@()
+ Show-Page '同事'
+ if(!$invite.IsExpanded -or $joinButton.IsEnabled){throw 'First connection should be open and empty'}
+ Capture-Panel 'connect'
+ $codeBox.Password='fixture'
+ render @{kind='list';data=@()}
+ if(!$joinButton.IsEnabled -or $codeBox.SecurePassword.Length -ne 7){throw 'Refresh cleared the invitation'}
+ Invoke-Click $joinButton
+ if($lastAction -ne 'connect' -or $codeBox.IsEnabled -or $codeBox.SecurePassword.Length){throw 'Connection must clear and disable input'}
+ render @{kind='error';data='connect'}
+ if(!$codeBox.IsEnabled -or !$invite.IsExpanded){throw 'Connection retry unavailable'}
+ $Receipt.Visibility='Collapsed';$Status.Text='Mempool'
+ $cache.list=@(@{label='设计组';id='one';layers=@('project','hot');canAsk=$true;canSend=$true;outgoing=@(@{at=[DateTimeOffset]::Now.ToUnixTimeMilliseconds();query='查询共享笔记';outcome='已收到回复';engine='basic'})},@{label='Lin';id='two';canAsk=$false;canSend=$true})
  Invoke-Click $Nav.Children[3]
- Invoke-Click $Body.Children[1]
+ Invoke-Click $Body.Children[1].Children[1]
  if($sub -ne '记录' -or $Body.Children.Count -lt 5){throw 'Direction receipts'}
  Show-Page '同事'
  Capture-Panel 'contacts'
+ Invoke-Click $people.Children[1].Child.Children[4].Children[1]
+ render @{kind='list';data=$cache.list}
+ if($sub -ne '记录' -or $receiptPeer -ne 'one' -or $receiptDirection -ne 'outgoing' -or $Body.Children.Count -ne 4){throw 'Refresh lost peer or direction'}
+ Capture-Panel 'receipts'
+ Show-Page '同事'
  Invoke-Click $people.Children[1].Child.Children[4].Children[0]
  if($sub -ne '权限'){throw 'Sharing'}
  Capture-Panel 'sharing'

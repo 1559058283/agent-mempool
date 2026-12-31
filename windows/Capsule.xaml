@@ -135,6 +135,19 @@
     </ControlTemplate>
    </Setter.Value></Setter>
   </Style>
+  <Style TargetType="PasswordBox">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="PasswordBox">
+     <Border x:Name="Code" Background="{DynamicResource Base}" CornerRadius="9" Margin="4,2" BorderBrush="Transparent" BorderThickness="1" Padding="9,6">
+      <ScrollViewer x:Name="PART_ContentHost"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Code" Property="BorderBrush" Value="{DynamicResource Mint}"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
   <Style TargetType="TextBox">
    <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Background" Value="{DynamicResource Card}"/>
    <Setter Property="Template"><Setter.Value>
