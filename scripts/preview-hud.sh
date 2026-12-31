@@ -88,6 +88,26 @@ private extension PanelView {
     host.cacheDisplay(in:host.bounds,to:b)
     try b.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:CommandLine.arguments[1]+"/"+name+"-"+m.theme+".png"))
   }
+  // Exercise hit testing too: the return-for-repair control must not cover the swap button.
+  func checkSwap(_ custom:Bool) {
+    var review="claude"
+    var roles:[String:String]?=custom ? ["develop":"codex","review":"claude","verify":"agy"]:nil
+    let route=RouteSettings(review:Binding(get:{review},set:{review=$0}),fixes:.constant(2),onFailure:.constant("repair"),
+                            assignment:Binding(get:{roles},set:{roles=$0}),includePlan:custom)
+    let view=NSHostingView(rootView:route.frame(width:440))
+    let w=NSWindow(contentRect:NSRect(origin:.zero,size:view.fittingSize),styleMask:.borderless,backing:.buffered,defer:false)
+    w.contentView=view;w.setFrameOrigin(.init(x:-16000,y:0));w.alphaValue=0.01;w.orderFrontRegardless()
+    defer{w.orderOut(nil)}
+    RunLoop.current.run(until:Date().addingTimeInterval(0.25))
+    for kind in [NSEvent.EventType.leftMouseDown,.leftMouseUp]{
+        let point=NSPoint(x:view.bounds.width-64,y:view.bounds.height-14)
+        w.sendEvent(NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
+                                       windowNumber:w.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:kind == .leftMouseDown ? 1:0)!)
+    }
+    precondition(custom ? roles?["review"]=="agy" && roles?["verify"]=="claude" : review=="antigravity","Review order did not change")
+  }
+  checkSwap(false)
+  checkSwap(true)
   for mode in ["dark","light"] {
    m.theme=mode
    let example=NodeSettings(review:"claude",fixes:2,onFailure:"repair",revision:"sample",skills:["issue-tracker","merge-request"],jira:"issue-tracker",gitlab:"merge-request",paas:"")
@@ -101,10 +121,25 @@ private extension PanelView {
    assigned.available=["codex","claude","agy"]
    assigned.suggested=["design":"agy","develop":"codex","review":"claude","verify":"agy"]
    assigned.assignment=["design":"agy","develop":"claude","review":"codex","verify":"agy"]
+   var two=assigned
+   two.assignment=nil;two.available=["codex","claude"]
+   two.suggested=["design":"claude","develop":"codex","review":"claude","verify":"claude"]
+   precondition(two.suggestLocal && !two.needsTools && two.assignment==nil)
+   precondition(!assigned.suggestLocal && example.needsTools)
+   precondition(two.route==two.suggested && two.assignment==nil && assigned.route==assigned.assignment)
+   var revised=two
+   revised.route=assigned.assignment
+   precondition(revised.assignment==assigned.assignment && !revised.suggestLocal && two.assignment==nil)
+   var conflict=assigned
+   conflict.assignment?["develop"]="codex"
    var paused=example
    paused.fixes=0;paused.onFailure="pause";paused.review="antigravity"
    paused.gitlab="archived-source-control-integration-for-long-names"
    let cases:[(String,TeamNodes)]=[
+    ("分工未检测",TeamNodes(target:NodeTarget(),refresh:{},config:example,people:true)),
+    ("分工双人",TeamNodes(target:NodeTarget(),refresh:{},config:two,people:true)),
+    ("路线双人",TeamNodes(target:NodeTarget(),refresh:{},config:two)),
+    ("分工冲突",TeamNodes(target:NodeTarget(),refresh:{},config:conflict,people:true)),
     ("AI分工",TeamNodes(target:NodeTarget(),refresh:{},config:assigned,people:true)),
     ("自选路线",TeamNodes(target:NodeTarget(),refresh:{},config:assigned)),
     ("暂停返修",TeamNodes(target:NodeTarget(id:"demo",title:"检查订单超时重试与回执，核对重复提交时的处理结果"),refresh:{},config:paused)),
@@ -135,22 +170,38 @@ private extension PanelView {
    let proposal:[String:Any]=["id":"charge","repo":"checkout","action":"SUPERSEDE","title":"付款超时后的重试规则","memory_type":"rule","reason":"避免同一订单重复扣款","verified_source":false,"body":"**结论**：网络超时后，先核对首笔付款结果。\n适用条件：订单仍在处理中。\n根因：首次请求可能已扣款。","before":"付款超时后立即重试。","evidence":[["archive_ref":"checkout · L18–25"]]]
    var second=proposal
    second["id"]="verify";second["title"]="核对退款回执";second["body"]="最新消息：先核对原订单；不要把等待确认当作付款失败。"
-   demo["dreams"]=[proposal,second]
+   second["action"]="ADD_RULE";second.removeValue(forKey:"before")
+   second["body"]="最新消息：先核对原订单；不要把等待确认当作付款失败。\n限制：只适用于支付回调。\n不适用：主动撤销的订单。"
+   var retired=proposal
+   retired["action"]="PRUNE";retired["id"]="retire";retired["reason"]="订单系统已改用幂等键去重。";retired["title"]="停用旧版付款重试规则"
+   demo["dreams"]=[proposal,second,retired]
    m.data=try JSONDecoder().decode(PanelData.self,from:JSONSerialization.data(withJSONObject:demo))
    let drafts=m.data!.dreams!
    precondition(drafts[0].reading.headline=="网络超时后，先核对首笔付款结果" && drafts[0].reading.sections.first?.0=="适用条件")
    precondition(drafts[1].reading.headline=="不要把等待确认当作付款失败" && drafts[1].body.hasPrefix("最新消息"))
+   precondition(drafts[1].reading.sections.prefix(2).map{$0.0}==["限制","不适用"])
+   precondition(drafts[2].reading.kind=="停用" && drafts[2].effect.contains("保留"))
    let stamp=Date().timeIntervalSince1970*1000
    let job=DeskReport.Session(client:"Team",session:"支付超时后允许重试",summary:"已完成复核 · 待确认提交",time:stamp,errors:0,handoffs:2,items:[
     .init(id:"1",title:"方案设计 · Antigravity",detail:"明确超时后先核对订单状态，避免重复扣款。",kind:"chat",status:nil,handoff:nil,time:stamp-800000,branch:nil,parallel:nil,actor:"antigravity"),
     .init(id:"2",title:"开发与测试 · Codex",detail:"增加订单幂等检查和超时重试测试。",kind:"chat",status:nil,handoff:nil,time:stamp-440000,branch:nil,parallel:nil,actor:"codex"),
     .init(id:"3",title:"代码审查 · Claude Code",detail:"已核对并发重试与失败回执。",kind:"chat",status:nil,handoff:nil,time:stamp-60000,branch:nil,parallel:nil,actor:"claude")
    ],taskID:"team-1")
+   let testTool=DeskReport.Action(id:"4",title:"执行命令",detail:"运行测试",kind:"tool",status:"ok",handoff:nil,time:stamp-10000,branch:nil,parallel:nil,actor:"codex")
+   let failure=DeskReport.Action(id:"5",title:"开发与测试 · codex · 退回开发",detail:"测试环境没有返回订单状态。本次结果不足以证明代码需要修改，请先检查环境再决定是否再次发布。",kind:"tool",status:"error",handoff:nil,time:stamp-8000,branch:nil,parallel:nil,actor:"codex")
+   let parallel=DeskReport.Action(id:"6",title:"核对订单回执",detail:"分别检查支付与通知逻辑。",kind:"chat",status:nil,handoff:"claude",time:stamp-5000,branch:[testTool],parallel:.init(peak:2,overlap:1500,spans:[.init(start:0,end:2600,agent:"claude",track:0),.init(start:1100,end:3600,agent:"codex",track:1)]))
+   precondition(!testTool.isMilestone && failure.isMilestone && parallel.isMilestone)
+   precondition(failure.heading=="开发与测试 · Codex · 退回开发" && job.items[2].heading=="代码审查 · Claude Code")
+   let mixed=DeskReport.Session(client:"Team",session:"并行审查",summary:"等待处理",time:stamp,errors:1,handoffs:1,items:[testTool,parallel,failure])
+   try capture(DeskTimeline(session:mixed).foregroundStyle(textColor).tint(mint).padding(Design.l).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).background(surface),"并行明细",NSSize(width:374,height:448))
    let demoReport=DeskReport(enabled:true,agents:[],sessions:[job],messages:[])
    for size in [1100,850] {
-    let wide=Workbench(review:AnyView(ReviewBrowser(model:m,selection:nil)),usage:AnyView(EmptyView()),pending:2,settings:{},plugins:{},seed:previewTasks,report:demoReport,task:job)
+    let wide=Workbench(review:AnyView(ReviewBrowser(model:m,selection:nil)),usage:AnyView(EmptyView()),pending:drafts.count,settings:{},plugins:{},seed:previewTasks,report:demoReport,task:job)
     try capture(wide,"大工作台"+String(size),NSSize(width:size,height:size==850 ? 560:700))
    }
+   try capture(ReviewBrowser(model:m,selection:"charge"),"审核窄版",NSSize(width:720,height:540))
+   try capture(ReviewBrowser(model:m,selection:"verify"),"审核新增",NSSize(width:840,height:540))
+   try capture(ReviewBrowser(model:m,selection:"retire"),"审核停用",NSSize(width:840,height:540))
    try capture(ReviewBrowser(model:m,selection:"charge"),"审核",NSSize(width:840,height:540))
    for tab in HUDTab.visible {
     m.tab=tab
@@ -195,7 +246,7 @@ fi
 /usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift macos/RouteSettings.swift macos/Workbench.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
+  for tab in 并行明细 分工未检测 分工双人 路线双人 分工冲突 审核窄版 审核新增 审核停用 AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done

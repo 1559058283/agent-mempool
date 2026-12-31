@@ -9,6 +9,31 @@ struct NodeSettings: Codable {
     var suggested:[String:String]? = nil
     var review:String,fixes:Int,onFailure:String,revision:String
     var skills:[String],jira:String?,gitlab:String?,paas:String?
+    var suggestLocal:Bool {assignment==nil && suggested != nil && (available?.count ?? 0)<3}
+    var route:[String:String]? {
+        get {suggestLocal ? suggested:assignment}
+        set {assignment=newValue}
+    }
+    var needsTools:Bool {assignment==nil && suggested==nil && (available?.count ?? 0)<2}
+}
+
+struct DeskTabs:View {
+    let titles:[String]
+    let selected:Int
+    let select:(Int)->Void
+    var body:some View {
+        HStack(spacing:Design.xs) {
+            ForEach(titles.indices,id:\.self) { index in
+                let active=selected==index
+                Button {if !active {select(index)}} label:{
+                    Text(titles[index]).font(Design.emphasis).foregroundStyle(active ? mint:muted)
+                        .frame(maxWidth:.infinity,minHeight:32)
+                        .background(active ? surface:Color.clear,in:RoundedRectangle(cornerRadius:Design.sm,style:.continuous))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected:[])
+            }
+        }.padding(Design.xs).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+    }
 }
 
 struct TeamNodes:View {
@@ -18,6 +43,7 @@ struct TeamNodes:View {
     @State var plugins=false
     @State var people=false
     @State var editing:Service?
+    @State private var choosing:String?
     @State private var query=""
     @FocusState private var focusSearch:Bool
     @State private var busy=false
@@ -25,11 +51,17 @@ struct TeamNodes:View {
     @State private var templateMessage=""
     @Environment(\.dismiss) private var dismiss
     private var global:Bool {target.id=="default"}
+    private var routeHint:String {
+        guard global,!people,templateMessage.isEmpty,let config else{return templateMessage}
+        if config.suggestLocal {return "按本机可用 AI 推荐"}
+        return config.needsTools ? "预设分工 · 还需配置 AI":""
+    }
     private func sync(_ save:Bool,rescan:Bool=false){
         guard !busy else{return}
-        busy=true;warning=""
+        busy=true;warning="";templateMessage=""
         var input:String?
         if save,var value=config {
+            if global && !plugins {value.assignment=value.route}
             value.skills=[]
             input=(try? JSONEncoder().encode(value)).flatMap{String(data:$0,encoding:.utf8)}
         }
@@ -41,7 +73,8 @@ struct TeamNodes:View {
             }
             if save {refresh();dismiss()}
             else if rescan,config != nil {
-                config?.available=value.available;config?.suggested=value.suggested
+                config?.available=value.available;config?.suggested=value.suggested;config?.skills=value.skills
+                templateMessage="已重新扫描"
             } else {config=value}
         }
     }
@@ -57,20 +90,12 @@ struct TeamNodes:View {
             switch self {case .jira:return "方案确认后建单";case .gitlab:return "复核后提交与合并";case .paas:return "合并后发测"}
         }
     }
-    private func tab(_ title:String,_ value:Bool)->some View {
-        let selected = !people && plugins==value
-        return Button {people=false;plugins=value} label:{
-            Text(title).font(Design.emphasis).foregroundStyle(selected ? mint:muted).frame(height:32)
-                .overlay(alignment:.bottom){if selected {Capsule().fill(mint).frame(height:2)}}
-                .contentShape(Rectangle())
-        }.accessibilityAddTraits(selected ? .isSelected:[])
-    }
     private func binding<T>(_ value:NodeSettings,_ key:WritableKeyPath<NodeSettings,T>)->Binding<T>{
         Binding(get:{config?[keyPath:key] ?? value[keyPath:key]},set:{config?[keyPath:key]=$0;templateMessage=""})
     }
     private func services(_ value:NodeSettings)->some View {
         VStack(alignment:.leading,spacing:Design.s){
-            Text("为每个环节选择本机 Skill").font(Design.emphasis)
+            Text("按需连接本机 Skill").font(Design.emphasis)
             ForEach(Service.allCases,id:\.self){service in
                 let name=value[keyPath:service.key] ?? ""
                 let missing = !name.isEmpty && !value.skills.contains(name)
@@ -94,8 +119,8 @@ struct TeamNodes:View {
                 }.buttonStyle(InteractivePillButtonStyle()).help(name.isEmpty ? "选择 Skill":name)
                  .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
             }
-            Label("插件可选，凭据由各自的 Skill 管理。复制模板不会带上绑定。",systemImage:"lock")
-                .foregroundStyle(muted).font(Design.caption).padding(.top,Design.s).fixedSize(horizontal:false,vertical:true)
+            Label("凭据由各个 Skill 管理。复制模板时会排除插件绑定。",systemImage:"lock")
+                .foregroundStyle(muted).font(Design.body).padding(.top,Design.s).fixedSize(horizontal:false,vertical:true)
         }
     }
     private func skillPicker(_ service:Service,_ value:NodeSettings)->some View {
@@ -111,7 +136,7 @@ struct TeamNodes:View {
                 LazyVStack(alignment:.leading,spacing:Design.xs){
                     ForEach([""]+matches,id:\.self){name in
                         Button {
-                            config?[keyPath:service.key]=name
+                            config?[keyPath:service.key]=name;templateMessage=""
                             editing=nil
                         } label:{
                             HStack(spacing:Design.s){
@@ -151,56 +176,127 @@ struct TeamNodes:View {
         } label:{Label("模板",systemImage:"doc.on.doc")}.menuStyle(.borderlessButton).fixedSize()
     }
     private func issue(_ cfg:NodeSettings)->String? {
-        guard let team=cfg.assignment,global else{return nil}
+        guard global else{return nil}
+        if let missing=Service.allCases.first(where:{let key=cfg[keyPath:$0.key] ?? ""; return !key.isEmpty && !cfg.skills.contains(key)}) {
+            return "请在交付插件中重新选择 "+missing.rawValue
+        }
+        guard let team=cfg.assignment else{return nil}
         if team.values.contains(where:{!(cfg.available ?? []).contains($0)}) {return "有 AI 未找到，请重新分配"}
-        if team["develop"]==team["review"] || team["develop"]==team["verify"] {return "开发与审查、复核需分开"}
+        if team["develop"]=="agy" {return "AGY 只支持只读步骤"}
+        if team["develop"]==team["review"] || team["develop"]==team["verify"] {return "请让其他 AI 审查和复核"}
         return nil
+    }
+    private enum Role:String,CaseIterable {
+        case design, develop, review, verify
+        var title:String {
+            switch self {case .design:return "方案设计";case .develop:return "开发与测试";case .review:return "代码审查";case .verify:return "最终复核"}
+        }
+        var icon:String {
+            switch self {case .design:return "doc.text";case .develop:return "chevron.left.forwardslash.chevron.right";case .review:return "text.magnifyingglass";case .verify:return "checkmark.seal"}
+        }
+        func problem(_ id:String,_ team:[String:String],_ available:[String])->String? {
+            if self == .develop && id == "agy" {return "仅支持只读"}
+            if !available.contains(id) {return "未检测到"}
+            if (self == .review || self == .verify) && team["develop"] == id {return "正在负责开发"}
+            return nil
+        }
+    }
+    private func chooser(_ role:Role,_ team:[String:String],_ available:[String])->some View {
+        VStack(alignment:.leading,spacing:Design.xs){
+            Text(role.title).font(Design.emphasis).foregroundStyle(muted).padding(Design.s)
+            ForEach(["codex","claude","agy"],id:\.self){id in
+                let reason=role.problem(id,team,available)
+                let current=team[role.rawValue]==id
+                Button {
+                    var draft=team
+                    draft[role.rawValue]=id
+                    config?.assignment=draft
+                    choosing=nil;templateMessage=""
+                } label:{
+                    HStack(spacing:Design.s) {
+                        ProviderMark(id:id=="agy" ? "antigravity":id,size:Design.icon,colorLogo:true)
+                        Text(RouteSettings.name(id)).font(current ? Design.emphasis:Design.body)
+                        Spacer()
+                        if let reason {Text(reason).font(Design.caption).foregroundStyle(amber)}
+                        else if current {Image(systemName:"checkmark").foregroundStyle(mint)}
+                    }.frame(minHeight:36).padding(.horizontal,Design.s)
+                     .background(current ? mint.opacity(Design.hover):Color.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                     .contentShape(Rectangle())
+                }.buttonStyle(InteractivePillButtonStyle()).disabled(reason != nil)
+                 .accessibilityAddTraits(current ? .isSelected:[])
+            }
+        }.padding(Design.s).frame(width:260).foregroundStyle(textColor).background(surface)
+    }
+    private func step(_ role:Role,_ team:[String:String],_ available:[String])->some View {
+        let id=team[role.rawValue] ?? ""
+        let problem=role.problem(id,team,available)
+        return Button {choosing=role.rawValue} label:{
+            HStack(spacing:Design.m){
+                Image(systemName:role.icon).font(Design.symbol).foregroundStyle(muted).frame(width:Design.appMenu)
+                Text(role.title).font(Design.emphasis).fixedSize()
+                Spacer(minLength:0)
+                if let problem {Text(problem).foregroundStyle(amber).font(Design.body)}
+                HStack(spacing:Design.s){
+                    ProviderMark(id:id=="agy" ? "antigravity":id,size:Design.icon,colorLogo:true)
+                    Text(RouteSettings.name(id)).lineLimit(1)
+                    Spacer(minLength:0)
+                    Image(systemName:"chevron.up.chevron.down").font(Design.caption).foregroundStyle(muted)
+                }.padding(.horizontal,Design.m).frame(width:166,height:34)
+                 .background(surface,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+            }.padding(.horizontal,Design.m).frame(minHeight:50).contentShape(Rectangle())
+        }.buttonStyle(InteractivePillButtonStyle())
+         .accessibilityLabel(role.title+"，"+RouteSettings.name(id)+(problem.map{"，"+$0} ?? ""))
+         .accessibilityHint("选择此步骤的负责人")
+         .popover(isPresented:Binding(get:{choosing==role.rawValue},set:{if !$0 {choosing=nil}}),arrowEdge:.trailing) {chooser(role,team,available)}
     }
     private func assignmentPage(_ cfg:NodeSettings)->some View {
         let available=cfg.available ?? []
-        let team=cfg.assignment ?? ["design":"agy","develop":"codex","review":cfg.review=="claude" ? "claude":"agy","verify":cfg.review=="claude" ? "agy":"claude"]
+        let team=cfg.route ?? ["design":"agy","develop":"codex","review":cfg.review=="claude" ? "claude":"agy","verify":cfg.review=="claude" ? "agy":"claude"]
+        let recommended=cfg.suggested != nil && team==cfg.suggested
         return VStack(alignment:.leading,spacing:Design.m){
             HStack {
-                Text("找到 \(available.count) 个命令行工具").font(Design.emphasis)
+                Text(available.isEmpty ? "未找到可用的命令行工具":"已找到 \(available.count) 个命令行工具").font(Design.emphasis)
                 Spacer()
-                Button {sync(false,rescan:true)} label:{Label("重新扫描",systemImage:"arrow.clockwise")}.foregroundStyle(mint)
+                Button {sync(false,rescan:true)} label:{Label("重新扫描",systemImage:"arrow.clockwise").padding(.horizontal,Design.s).frame(minHeight:28).foregroundStyle(mint)}.buttonStyle(InteractivePillButtonStyle())
             }
-            VStack(spacing:Design.s){
-                ForEach(["design","develop","review","verify"],id:\.self){role in
-                    HStack(spacing:Design.xs){
-                        Text(["design":"方案","develop":"开发","review":"审查","verify":"复核"][role] ?? "").font(Design.emphasis).frame(width:44,alignment:.leading)
-                        ForEach(["codex","claude","agy"],id:\.self){key in
-                            let supported=key != "agy" || role != "develop"
-                            let enabled=available.contains(key) && supported
-                            let active=team[role]==key
-                            Button {
-                                var route=team
-                                route[role]=key
-                                config?.assignment=route
-                            } label:{
-                                HStack(spacing:Design.xs){
-                                    ProviderMark(id:key=="agy" ? "antigravity":key,size:Design.l,colorLogo:true)
-                                    Text(key=="codex" ? "Codex":key=="claude" ? "Claude":"AGY").font(active ? Design.emphasis:Design.body)
-                                    if active {Image(systemName:enabled ? "checkmark":"exclamationmark.circle").font(Design.caption)}
-                                }.frame(maxWidth:.infinity,minHeight:40).contentShape(Rectangle())
-                                 .foregroundStyle(!enabled && active ? amber:active ? mint:enabled ? textColor:muted)
-                                 .background(active ? mint.opacity(Design.track):Color.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
-                            }.buttonStyle(InteractivePillButtonStyle()).disabled(!enabled)
-                             .accessibilityAddTraits(active ? .isSelected:[])
-                             .help(!supported ? "AGY 接口仅用于方案与只读审查":enabled ? "分配给此 AI":"找不到对应命令行工具")
+            if cfg.needsTools {
+                VStack(alignment:.leading,spacing:Design.m){
+                    Label("协作需要两位 AI",systemImage:"person.2").font(Design.title)
+                    Text("安装并登录至少两个命令行工具，再点重新扫描。未配置前，仍可使用本机记忆和待办。").foregroundStyle(muted).lineSpacing(Design.xs)
+                    ForEach(["codex","claude","agy"],id:\.self){id in
+                        HStack(spacing:Design.m) {
+                            ProviderMark(id:id=="agy" ? "antigravity":id,size:Design.icon,colorLogo:true)
+                            Text(RouteSettings.name(id)).font(Design.emphasis)
+                            Spacer()
+                            Text(available.contains(id) ? "已检测到":"未检测到").foregroundStyle(available.contains(id) ? mint:muted)
+                        }.frame(minHeight:32)
+                    }
+                }.padding(Design.l).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+            } else {
+                VStack(spacing:0){
+                    ForEach(Role.allCases,id:\.rawValue){role in
+                        step(role,team,available)
+                        if role != .verify {hairline.padding(.leading,Design.xl+Design.xl).padding(.trailing,Design.m)}
+                    }
+                }.padding(Design.xs).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+                HStack {
+                    if let suggestion=cfg.suggested,!cfg.suggestLocal {
+                        Button {config?.assignment=suggestion;templateMessage="已选推荐分工，保存后生效"} label:{
+                            Label(recommended && cfg.assignment != nil ? "已选推荐分工":"使用推荐分工",systemImage:recommended && cfg.assignment != nil ? "checkmark.circle.fill":"wand.and.stars")
+                                .foregroundStyle(mint).frame(minHeight:28)
                         }
                     }
+                    if cfg.suggestLocal {
+                        Label("本机推荐 · 保存后生效",systemImage:"wand.and.stars").foregroundStyle(mint).frame(minHeight:28)
+                    }
+                    Spacer()
+                    if cfg.assignment != nil || cfg.review != "claude" {
+                    Button("恢复默认"){config?.assignment=nil;config?.review="claude";templateMessage="已还原，保存后生效"}.foregroundStyle(muted)
+                    }
                 }
-            }.padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
-            HStack {
-                if let suggestion=cfg.suggested {
-                    Button("使用推荐分工"){config?.assignment=suggestion}.foregroundStyle(mint)
-                }
-                Spacer()
-                Button("恢复默认"){config?.assignment=nil;config?.review="claude"}.foregroundStyle(muted)
+                Text(cfg.suggestLocal ? "审查和复核由同一位 AI 分两次完成，开发者不自审。":"仅检测命令行，需自行登录。新会话可临时指定分工。")
+                    .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true).lineSpacing(Design.xs)
             }
-            Text(cfg.suggested==nil ? "自动协作至少需要两个可执行工具。安装并登录后重新扫描。":"仅检查命令行入口，首次使用前请各自登录。只影响新会话，聊天中指定的分工优先。")
-                .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
         }
     }
     var body:some View {
@@ -209,25 +305,20 @@ struct TeamNodes:View {
                 skillPicker(editing,config)
             } else {
                 HStack(spacing:Design.m){
-                    Text("协作节点").font(Design.numeric).fixedSize()
-                    Text(verbatim:target.title).lineLimit(1).foregroundStyle(muted).help(target.title)
+                    Text("协作节点").font(Design.title).fixedSize()
+                    Text(verbatim:target.title).lineLimit(global ? 1:2).foregroundStyle(muted).help(target.title)
                     Spacer(minLength:0)
-                    if let config,!plugins,!people,config.assignment==nil {templates(config)}
+                    if let config,!plugins,!people,config.route==nil {templates(config)}
                 }
                 if global {
-                    HStack(spacing:Design.xl) {
-                        tab("执行路线",false)
-                        Button {people=true;plugins=false} label:{
-                            Text("AI 分工").font(Design.emphasis).foregroundStyle(people ? mint:muted).frame(height:32)
-                                .overlay(alignment:.bottom){if people{Capsule().fill(mint).frame(height:2)}}
-                        }.accessibilityAddTraits(people ? .isSelected:[])
-                        tab("交付插件",true)
-                    }.frame(maxWidth:.infinity,alignment:.leading).overlay(alignment:.bottom){hairline}
+                    DeskTabs(titles:["AI 分工","执行路线","交付插件"],selected:people ? 0:plugins ? 2:1) {
+                        people=$0==0;plugins=$0==2;templateMessage=""
+                    }
                 }
                 if let config {
                     if people {assignmentPage(config)}
                     else if plugins {services(config)}
-                    else {RouteSettings(review:binding(config,\.review),fixes:binding(config,\.fixes),onFailure:binding(config,\.onFailure),assignment:binding(config,\.assignment))}
+                    else {RouteSettings(review:binding(config,\.review),fixes:binding(config,\.fixes),onFailure:binding(config,\.onFailure),assignment:binding(config,\.route),includePlan:global)}
                 } else if busy {ProgressView("读取中…").controlSize(.small)}
                 if !warning.isEmpty {
                     HStack {Text(warning).foregroundStyle(amber);Button("重新载入"){sync(false)}.foregroundStyle(mint)}
@@ -236,12 +327,11 @@ struct TeamNodes:View {
                 hairline
                 HStack(spacing:Design.m) {
                     if busy {ProgressView().controlSize(.small)}
-                    Text(config.flatMap(issue) ?? (plugins ? "仅在本机生效":templateMessage)).foregroundStyle(config.flatMap(issue)==nil ? muted:amber)
+                    Text(config.flatMap(issue) ?? (plugins ? "仅在本机生效":routeHint)).foregroundStyle(config.flatMap(issue)==nil ? muted:amber)
                     Spacer()
-                    Button("取消"){dismiss()}.keyboardShortcut(.cancelAction)
-                        .padding(.horizontal,Design.m).frame(minHeight:32)
-                    Button(global ? "保存设置":"应用到此任务"){sync(true)}
-                        .buttonStyle(InteractivePillButtonStyle(prominent:true)).disabled(config==nil || config.flatMap(issue) != nil)
+                    Button {dismiss()} label:{Text("取消").padding(.horizontal,Design.m).frame(minHeight:32)}.keyboardShortcut(.cancelAction).buttonStyle(InteractivePillButtonStyle())
+                    Button(!global ? "应用到此任务":!plugins && config?.suggestLocal==true ? "采用推荐并保存":!plugins && config?.needsTools==true ? "仅保存偏好":"保存设置"){sync(true)}
+                        .buttonStyle(InteractivePillButtonStyle(prominent:true)).disabled(config==nil || config.flatMap(issue) != nil).keyboardShortcut("s",modifiers:.command)
                 }
             }
         }.buttonStyle(.plain).font(Design.body).tint(mint).foregroundStyle(hudContrast)

@@ -45,6 +45,7 @@ struct TaskInbox:View {
     let open:(String)->Void
     @State var list:ListData?
     var selectedID:String? = nil
+    var deselect:(()->Void)? = nil
     var refreshed:((ListData)->Void)? = nil
     @State private var filter=0
     @State private var edit:Row?
@@ -180,7 +181,9 @@ struct TaskInbox:View {
                 }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel("默认协作节点与交付插件").help("协作节点与交付插件")
             }
         }.overlay(alignment:.bottom){hairline}
-        if compact {searchField}
+        .onChange(of:filtered.map(\.id)) { _,ids in
+            if let selectedID,!ids.contains(selectedID) {deselect?()}
+        }
         if value.skipped>0 {Text("有流程未能读取，请刷新或查看原会话。").font(Design.caption).foregroundStyle(amber)}
         if filtered.isEmpty {
             VStack(spacing:Design.s) {
@@ -205,10 +208,11 @@ struct TaskInbox:View {
     var body:some View {
         VStack(alignment:.leading,spacing:Design.m) {
             HStack(spacing:Design.s) {
-                Text("任务看板").fixedSize().font(Design.title).accessibilityAddTraits(.isHeader)
-                Spacer()
-                if !compact && !writing && list != nil {
-                    searchField.frame(maxWidth:248)
+                if compact && !writing && list != nil {searchField}
+                else {
+                    Text("任务看板").fixedSize().font(Design.title).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if !writing && list != nil {searchField.frame(maxWidth:248)}
                 }
                 if busy {ProgressView().controlSize(.small).frame(width:Design.appBadge,height:Design.appBadge)}
                 else {
@@ -225,7 +229,7 @@ struct TaskInbox:View {
             if writing {composer}
             if let list {rows(list).disabled(writing)}
         }.frame(maxWidth:.infinity,alignment:.topLeading).buttonStyle(.plain).tint(mint).disabled(busy)
-         .sheet(item:$nodeTarget){target in TeamNodes(target:target,refresh:{run()})}
+         .sheet(item:$nodeTarget){target in TeamNodes(target:target,refresh:{run()},people:target.id=="default")}
          .onAppear{if list==nil{run()}}
          .onReceive(NotificationCenter.default.publisher(for:Notification.Name("MempoolDeskOpened"))){_ in if !writing {run()}}
          .alert("移到回收站？",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),presenting:removing){row in

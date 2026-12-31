@@ -9,6 +9,19 @@ struct DeskReport:Decodable {
         let branch:[Action]?
         let parallel:Overlap?
         var actor:String? = nil
+        var isMilestone:Bool {
+            kind=="chat" || handoff != nil || branch?.isEmpty==false || parallel != nil || status=="error" || status=="running"
+        }
+        var heading:String {
+            guard let actor else{return title}
+            let name=RouteSettings.name(actor=="antigravity" ? "agy":actor)
+            let parts=title.components(separatedBy:" · ")
+            let aliases=actor=="antigravity" ? ["agy","antigravity"]:actor=="claude" ? ["claude","claude code"]:[actor.lowercased()]
+            if parts.count>1,aliases.contains(parts[1].lowercased()) {
+                return ([parts[0],name]+parts.dropFirst(2)).joined(separator:" · ")
+            }
+            return title+" · "+name
+        }
         struct Overlap:Decodable {
             struct Span:Decodable { let start,end:Double; let agent:String; let track:Int }
             let peak:Int
@@ -55,77 +68,110 @@ struct DeskTimeline:View {
     let session:DeskReport.Session
     @State private var detail=false
     @State private var limit=20
+
     var body:some View {
+        let highlights=session.items.filter(\.isMilestone)
+        let hidden=highlights.isEmpty ? 0:session.items.count-highlights.count
+        let rows=detail || highlights.isEmpty ? session.items:highlights
         VStack(alignment:.leading,spacing:Design.m){
-                Toggle("展开命令与文件明细",isOn:$detail).toggleStyle(.checkbox)
-                let rows=session.items.filter{detail || $0.kind=="chat" || $0.handoff != nil || $0.branch != nil || $0.parallel != nil || $0.status=="error" || $0.status=="running"}
-                if rows.isEmpty {Text("本段只有执行明细，可在上方展开。").foregroundStyle(muted)}
-                ForEach(rows.prefix(limit)){ item in
-                    if let group=item.parallel {parallel(group)}
-                    event(item)
-                    if let branch=item.branch {
-                        ForEach(branch){child in event(child).padding(.leading,Design.xl)}
+            if rows.isEmpty {
+                Label("还没有执行记录",systemImage:"tray").foregroundStyle(muted)
+            } else {
+                HStack(spacing:Design.s) {
+                    Text(highlights.isEmpty ? "执行明细":"关键进展").font(Design.emphasis).foregroundStyle(muted)
+                    if hidden>0 {
+                        Spacer()
+                        Button {detail.toggle()} label:{
+                            Label(detail ? "收起明细":"展开 \(hidden) 条明细",systemImage:detail ? "chevron.up":"chevron.down")
+                                .frame(minHeight:28).foregroundStyle(mint)
+                        }.buttonStyle(InteractivePillButtonStyle())
                     }
                 }
-                if rows.count>limit {Button("查看更多"){limit+=20}.foregroundStyle(mint)}
-        }
+                LazyVStack(alignment:.leading,spacing:0) {
+                    ForEach(rows.prefix(limit)){item in
+                        event(item,last:item.id==rows.last?.id)
+                    }
+                    if rows.count>limit {
+                        Button("查看更多 · 还剩 \(rows.count-limit) 条"){limit+=20}.foregroundStyle(mint)
+                    }
+                }
+            }
+        }.font(Design.body).frame(maxWidth:.infinity,alignment:.leading)
     }
+
     private func parallel(_ group:DeskReport.Action.Overlap)->some View {
         let rows=Array(group.spans.prefix(6))
+        let start=rows.map(\.start).min() ?? 0
+        let span=max(1,(rows.map(\.end).max() ?? 0)-start)
         return VStack(alignment:.leading,spacing:Design.s) {
             HStack {
-                Label("\(group.peak) 路并行",systemImage:"arrow.triangle.branch").font(Design.emphasis)
+                Text("\(group.peak) 路并行").font(Design.emphasis)
                 Spacer()
-                Text(String(format:"重叠 %.2f 秒",group.overlap/1000)).font(Design.caption).foregroundStyle(mint)
+                Text(String(format:"重叠 %.2f 秒",group.overlap/1000)).monospacedDigit().foregroundStyle(mint)
             }
-            HStack(spacing:Design.s) {
-                Canvas { ctx,size in
-                    for (i,span) in rows.enumerated() {
-                        let x=Design.xs+CGFloat(1+min(span.track,2))*Design.s
-                        let y=(CGFloat(i)+0.5)*Design.xl
-                        let color=span.track==0 ? mint:span.track==1 ? Color.blue:muted
-                        var rail=Path()
-                        rail.move(to:CGPoint(x:Design.xs,y:0))
-                        rail.addCurve(to:CGPoint(x:x,y:y),control1:CGPoint(x:Design.xs,y:Design.s),control2:CGPoint(x:x,y:y-Design.s))
-                        rail.addCurve(to:CGPoint(x:Design.xs,y:size.height),control1:CGPoint(x:x,y:y+Design.s),control2:CGPoint(x:Design.xs,y:size.height-Design.s))
-                        ctx.stroke(rail,with:.color(color),lineWidth:1)
-                        ctx.fill(Path(ellipseIn:CGRect(x:x-3,y:y-3,width:6,height:6)),with:.color(color))
-                    }
-                }.frame(width:Design.xl+Design.s,height:Design.xl*CGFloat(rows.count)).accessibilityHidden(true)
-                VStack(spacing:0) {
-                    ForEach(rows.indices,id:\.self){i in
-                        let span=rows[i]
-                        HStack(spacing:Design.s) {
-                            ProviderMark(id:span.agent,size:Design.l,colorLogo:true)
-                            Text(span.agent=="antigravity" ? "Antigravity":span.agent=="claude" ? "Claude Code":"Codex")
-                            Spacer()
-                            Text(String(format:"%.2f 秒",(span.end-span.start)/1000)).foregroundStyle(muted)
-                        }.font(Design.caption).frame(height:Design.xl)
-                    }
-                }
+            ForEach(rows.indices,id:\.self){i in
+                let item=rows[i]
+                HStack(spacing:Design.s){
+                    ProviderMark(id:item.agent,size:Design.icon,colorLogo:true)
+                    Text(RouteSettings.name(item.agent=="antigravity" ? "agy":item.agent)).frame(width:76,alignment:.leading)
+                    GeometryReader {geo in
+                        let unit=geo.size.width/span
+                        Capsule().fill(mint).frame(width:max(1,min(geo.size.width,(item.end-item.start)*unit)))
+                            .offset(x:max(0,min(geo.size.width-1,(item.start-start)*unit)))
+                    }.frame(height:Design.sm).background(Design.raised,in:Capsule()).accessibilityHidden(true)
+                    Text(String(format:"%.2f 秒",(item.end-item.start)/1000)).monospacedDigit().foregroundStyle(muted)
+                }.font(Design.caption)
             }
             if group.spans.count>rows.count {Text("其余 \(group.spans.count-rows.count) 次调用见时间线").font(Design.caption).foregroundStyle(muted)}
         }.padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
     }
-    private func event(_ item:DeskReport.Action)->some View {
-        HStack(alignment:.top,spacing:Design.s){
-            VStack(spacing:Design.xs){
-                if let id=item.actor ?? item.handoff {
-                    ProviderMark(id:id,size:Design.icon,colorLogo:true).frame(width:20)
-                } else {
-                    Image(systemName:item.kind=="chat" ? "text.bubble":item.kind=="file" ? "doc":"terminal").frame(width:20)
-                }
-                Rectangle().fill(rule).frame(width:1)
-            }.foregroundStyle(item.status=="error" ? amber:mint)
-            VStack(alignment:.leading,spacing:Design.xs){
-                HStack {
-                    Text(verbatim:item.title).font(Design.emphasis)
-                    if item.status=="error"{Text("失败").foregroundStyle(amber)}
-                    Spacer()
-                    Text(Date(timeIntervalSince1970:item.time/1000),style:.time).font(Design.caption)
-                }
-                Text(verbatim:item.detail).foregroundStyle(muted).textSelection(.enabled)
+
+    @ViewBuilder private func marker(_ item:DeskReport.Action)->some View {
+        if let id=item.actor ?? item.handoff {
+            ProviderMark(id:id=="agy" ? "antigravity":id,size:Design.icon,colorLogo:true)
+        } else {
+            Image(systemName:item.title=="你" ? "person":item.kind=="chat" ? "text.bubble":item.kind=="file" ? "doc":"terminal")
+                .font(Design.body).foregroundStyle(muted)
+        }
+    }
+    private func description(_ item:DeskReport.Action)->some View {
+        let date=Date(timeIntervalSince1970:item.time/1000)
+        return VStack(alignment:.leading,spacing:Design.xs) {
+            HStack(alignment:.firstTextBaseline,spacing:Design.s) {
+                Text(verbatim:item.heading).font(Design.emphasis).fixedSize(horizontal:false,vertical:true)
+                Spacer(minLength:0)
+                Text(date.formatted(date:Calendar.current.isDateInToday(date) ? .omitted:.numeric,time:.shortened))
+                    .monospacedDigit().font(Design.caption).foregroundStyle(muted).fixedSize()
+                    .help(date.formatted(date:.abbreviated,time:.standard))
             }
+            if item.status=="error" || item.status=="running" {
+                Label(item.status=="error" ? "执行失败":"执行中",systemImage:item.status=="error" ? "exclamationmark.circle":"clock")
+                    .foregroundStyle(item.status=="error" ? amber:mint).font(Design.emphasis)
+            }
+            if !item.detail.isEmpty {
+                FoldingText(text:item.detail,lines:2).foregroundStyle(muted).id(item.detail)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+    private func event(_ item:DeskReport.Action,last:Bool)->some View {
+        HStack(alignment:.top,spacing:Design.m) {
+            VStack(spacing:0) {
+                marker(item).frame(width:28,height:28)
+                    .background(surface,in:Circle())
+                    .overlay(Circle().strokeBorder(item.status=="error" ? amber:rule,lineWidth:Design.hair))
+                if !last {Rectangle().fill(mint.opacity(Design.track)).frame(width:2)}
+            }.accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:Design.s) {
+                description(item)
+                if let group=item.parallel {parallel(group)}
+                if let children=item.branch,!children.isEmpty {
+                    DisclosureGroup("子会话 · \(children.count) 条记录") {
+                        VStack(alignment:.leading,spacing:Design.m) {
+                            ForEach(children){child in description(child)}
+                        }.padding(.leading,Design.m).padding(.vertical,Design.s)
+                    }.tint(mint)
+                }
+            }.padding(.top,Design.xs).padding(.bottom,last ? Design.xs:Design.xl)
         }.fixedSize(horizontal:false,vertical:true)
     }
 }
@@ -156,6 +202,7 @@ struct Workbench:View {
     @State private var loading=false
     @State private var problem=""
     @State private var taskIssue=""
+    @State private var taskRequest=0
     @State private var query=""
     @State private var sessionIndex=0
     @State private var notes:[Note]?
@@ -177,9 +224,10 @@ struct Workbench:View {
     }
     private func closeTask(){target=nil;task=nil;taskIssue=""}
     private func openTask(_ id:String){
-        closeTask();target=id
+        closeTask();target=id;taskRequest+=1
+        let request=taskRequest
         Mem.load(["desk","task",id],as:DeskReport.self){result in
-            guard target==id else{return}
+            guard target==id,request==taskRequest else{return}
             guard case .success(let data)=result,let row=data.sessions.first,row.taskID==id else {
                 taskIssue="未能读取该任务，请刷新看板";return
             }
@@ -251,7 +299,7 @@ struct Workbench:View {
         GeometryReader {geo in
             HStack(spacing:0) {
                 ScrollView {
-                    TaskInbox(compact:geo.size.width<900,open:openTask,list:seed,selectedID:target ?? task?.taskID,refreshed:{data in
+                    TaskInbox(compact:geo.size.width<900,open:openTask,list:seed,selectedID:target ?? task?.taskID,deselect:closeTask,refreshed:{data in
                         if let id=target {
                             if data.items.contains(where:{$0.id==id && $0.trashed != true}) {openTask(id)}
                             else {closeTask()}
@@ -310,7 +358,10 @@ struct Workbench:View {
         VStack(alignment:.leading,spacing:Design.l){
             VStack(alignment:.leading,spacing:Design.s){
                 Text(verbatim:row.session).font(Design.title).textSelection(.enabled)
-                Text(verbatim:row.summary).foregroundStyle(muted).lineLimit(4)
+                if !row.summary.isEmpty && !row.items.contains(where:{$0.detail==row.summary}) {
+                    Text(verbatim:row.summary).foregroundStyle(row.errors>0 ? amber:muted).lineSpacing(Design.xs)
+                        .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                }
             }
             DeskTimeline(session:row)
         }.frame(maxWidth:.infinity,alignment:.leading)

@@ -153,13 +153,33 @@ private struct DreamDraft: Decodable, Identifiable {
     let before, target: String?
     let verified_source: Bool
     let evidence: [Evidence]
-    var badge: String {
+    var project:String {repo.isEmpty ? "个人知识库":URL(fileURLWithPath:repo).lastPathComponent}
+    var badge:String {
         switch action {
-        case "UPDATE_CARD": return "更新"
-        case "SUPERSEDE": return "替代旧卡"
-        case "PRUNE": return "淘汰旧卡"
-        default: return memory_type == "rule" ? "铁律" : memory_type == "fact" ? "事实" : "经历"
+        case "UPDATE_CARD":return "更新记忆"
+        case "SUPERSEDE":return "替换旧卡"
+        case "PRUNE":return "停用旧卡"
+        default:return memory_type=="rule" ? "新增规则":memory_type=="fact" ? "新增事实":"新增经验"
         }
+    }
+    var effect:String {
+        switch action {
+        case "UPDATE_CARD":return "确认后更新原记忆。"
+        case "SUPERSEDE":return "新记忆将替代旧卡，旧卡保留但不再默认检索。"
+        case "PRUNE":return "停用后保留原文，默认检索将跳过它。"
+        default:return "将新增一条记忆，保留现有内容。"
+        }
+    }
+    var sourceLabel:String {
+        if verified_source {return "已定位源码"}
+        if evidence.contains(where:{$0.code_ref != nil}) {return "源码待核对"}
+        return evidence.isEmpty ? "没有附加证据":"仅有会话记录"
+    }
+    var caution:String? {
+        guard action != "PRUNE" else {return nil}
+        if body.range(of:#"回退|撤回|回滚|废弃|尚未(?:实施|上线|生效)|未落地"#,options:.regularExpression) != nil {return "涉及撤回或未生效内容，请核对当前版本。"}
+        if body.range(of:#"待核实|尚未验证|未经验证|原因待查|不能确认|仅为推测"#,options:.regularExpression) != nil {return "有结论尚未核实，请先查看证据。"}
+        return nil
     }
 }
 private enum MemoryCopy {
@@ -227,7 +247,7 @@ extension DreamDraft {
     }
     private static let labels:Set<String> = [
         "适用条件","适用范围","前提","条件","原因","根因","风险","验证方法","验证","做法","建议","结论","核心结论",
-        "实验","计划","用户","助手","示例","证据","原始证据","依据","例外"
+        "实验","计划","用户","助手","示例","证据","原始证据","依据","例外","注意","限制","风险提示","注意事项","适用场景","不适用","例外情况"
     ]
     // Preview uses excerpts only. No generated claim is written back to the draft.
     var reading:Reading {
@@ -291,10 +311,14 @@ extension DreamDraft {
 
 
 extension DreamDraft.Reading {
-    var sections:[(String,String)] {
+    var sections:[(String,String)] { details(reason:"") }
+    func details(reason:String)->[(String,String)] {
+        let purpose=MemoryCopy.clean(reason)
+        var content=rows
+        if !purpose.isEmpty && !purpose.hasPrefix("本机自动摘录") {content.append(("调整目的",purpose))}
         var seen:Set<String>=[headline.filter{!$0.isWhitespace}]
-        let distinct=rows.filter { !$0.1.isEmpty && seen.insert($0.1.filter{!$0.isWhitespace}).inserted }
-        let priority:Set<String>=["适用条件","适用范围","条件","前提","例外","风险"]
+        let distinct=content.filter { !$0.1.isEmpty && seen.insert($0.1.filter{!$0.isWhitespace}).inserted }
+        let priority:Set<String>=["适用条件","适用范围","条件","前提","例外","风险","限制","适用场景","不适用","例外情况","风险提示","注意事项","注意"]
         return distinct.filter{priority.contains($0.0)}+distinct.filter{!priority.contains($0.0)}
     }
     var summary:(String,String)? {
@@ -922,6 +946,110 @@ private struct DisplayOptions: View {
     }
 }
 
+struct FoldingText:View {
+    let text:String
+    let lines:Int
+    var subject="全文"
+    @State private var expanded=false
+    @State private var clipped=false
+    var body:some View {
+        let value=Text(verbatim:text).font(Design.body).lineSpacing(Design.xs)
+        VStack(alignment:.leading,spacing:Design.xs) {
+            value.lineLimit(expanded ? nil:lines).fixedSize(horizontal:false,vertical:true)
+                .frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+                .background {
+                    if !expanded {
+                        GeometryReader { bounds in
+                            value.lineLimit(lines+1).fixedSize(horizontal:false,vertical:true)
+                                .hidden().accessibilityHidden(true)
+                                .onGeometryChange(for:Bool.self){$0.size.height>bounds.size.height+Design.hair} action:{clipped=$0}
+                        }
+                    }
+                }
+            if clipped || expanded {
+                Button((expanded ? "收起":"展开")+subject){expanded.toggle()}
+                    .buttonStyle(.plain).foregroundStyle(mint)
+            }
+        }
+    }
+}
+
+private struct ReviewLead:View {
+    let draft:DreamDraft
+    let copy:DreamDraft.Reading
+    var embedded=false
+    private var prior:String? {
+        guard ["UPDATE_CARD","SUPERSEDE","PRUNE"].contains(draft.action),let before=draft.before else{return nil}
+        let text=MemoryCopy.clean(before)
+        return text.isEmpty ? nil:text
+    }
+    private var title:String {
+        if draft.action=="PRUNE" {return "拟停用"}
+        if copy.kind=="验证计划" {return "待验证的计划"}
+        if copy.kind=="摘录" {return "会话摘录"}
+        return prior == nil ? copy.kind:"建议改为"
+    }
+    private var statement:some View {
+        VStack(alignment:.leading,spacing:Design.s) {
+            Label(title,systemImage:draft.action=="PRUNE" ? "archivebox":"square.and.pencil")
+                .font(Design.emphasis).foregroundStyle(draft.action=="PRUNE" ? amber:mint)
+            Text(verbatim:copy.headline).font(Design.title).lineSpacing(Design.xs)
+                .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+        }.padding(Design.l).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+         .background((draft.action=="PRUNE" ? amber:mint).opacity(Design.hover),in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+    }
+    private func previous(_ old:String)->some View {
+        return VStack(alignment:.leading,spacing:Design.s) {
+            Label("原记忆",systemImage:"clock.arrow.circlepath").font(Design.emphasis).foregroundStyle(muted)
+            FoldingText(text:old,lines:3,subject:"原记忆").id(old)
+        }.padding(Design.l).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+         .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+    }
+    var body:some View {
+        if let old=prior,draft.action != "PRUNE" {
+            ViewThatFits(in:.horizontal) {
+                HStack(alignment:.top,spacing:Design.m) {
+                    previous(old).frame(minWidth:248)
+                    statement.frame(minWidth:248)
+                }.fixedSize(horizontal:false,vertical:true)
+                VStack(alignment:.leading,spacing:Design.s) {previous(old);statement}
+            }
+        } else {
+            if draft.action=="PRUNE",let old=prior {previous(old)}
+            if !embedded || draft.topic(copy) != copy.headline {statement}
+        }
+    }
+}
+
+private struct ReviewFacts:View {
+    let rows:[(String,String)]
+    private func fact(_ row:(String,String))->some View {
+        let key=row.0
+        let important=["风险","例外","限制","风险提示","注意事项","注意","不适用","例外情况"].contains(key)
+        let label=["条件":"适用条件","前提":"适用条件","背景":"补充说明"][key] ?? key
+        return HStack(alignment:.firstTextBaseline,spacing:Design.m){
+            Text(label).foregroundStyle(important ? amber:muted).font(Design.emphasis).frame(width:72,alignment:.leading)
+            Text(verbatim:row.1).foregroundStyle(textColor).font(Design.body).lineSpacing(Design.xs)
+                .fixedSize(horizontal:false,vertical:true).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+        }
+    }
+    var body:some View {
+        let examples=rows.filter{$0.0=="示例"}
+        let more=examples.count>1 ? examples:[]
+        let facts=more.isEmpty ? rows:rows.filter{$0.0 != "示例"}
+        VStack(alignment:.leading,spacing:Design.m){
+            ForEach(facts.indices,id:\.self){fact(facts[$0])}
+            if !more.isEmpty {
+                DisclosureGroup("更多示例 · \(more.count) 段"){
+                    VStack(alignment:.leading,spacing:Design.s){
+                        ForEach(more.indices,id:\.self){fact(more[$0])}
+                    }.padding(.top,Design.s)
+                }.foregroundStyle(muted)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+}
+
 private struct ReviewLabel:View {
     let draft:DreamDraft
     var preview=false
@@ -930,17 +1058,21 @@ private struct ReviewLabel:View {
         let title=draft.topic(copy)
         return VStack(alignment:.leading,spacing:Design.s) {
             HStack(spacing:Design.s) {
-                Text(draft.badge).font(Design.emphasis).foregroundStyle(mint)
-                Text(URL(fileURLWithPath:draft.repo).lastPathComponent).lineLimit(1).truncationMode(.middle)
+                Text(verbatim:title).font(Design.emphasis).lineLimit(2).lineSpacing(Design.xs).help(copy.headline)
                 Spacer(minLength:0)
-                if preview {Image(systemName:"chevron.right")}
-            }.font(Design.body).foregroundStyle(muted)
-            Text(verbatim:title).font(Design.emphasis).lineLimit(2)
-            if preview && title != copy.headline {
-                Text(verbatim:copy.headline).font(Design.body).foregroundStyle(muted).lineLimit(2)
+                if preview {Image(systemName:"chevron.right").foregroundStyle(muted)}
             }
+            if preview,let note=draft.caution {
+                Text(note).foregroundStyle(amber).lineLimit(2)
+            } else if preview && title != copy.headline {
+                Text(verbatim:copy.headline).foregroundStyle(muted).lineLimit(2)
+            }
+            HStack(spacing:Design.s) {
+                Text(draft.badge).foregroundStyle(draft.action=="PRUNE" ? amber:mint).fixedSize()
+                Text(verbatim:draft.project).lineLimit(1).truncationMode(.middle)
+            }.foregroundStyle(muted)
         }.padding(Design.m).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-         .multilineTextAlignment(.leading)
+         .multilineTextAlignment(.leading).font(Design.body)
     }
 }
 
@@ -949,83 +1081,114 @@ private struct ReviewBrowser:View {
     @State var selection:String?
     @State private var query=""
     @State private var pending:String?
+    @FocusState private var focus:Bool
+
+    private func actions(_ draft:DreamDraft)->some View {
+        let action=["PRUNE","SUPERSEDE","UPDATE_CARD"].contains(draft.action) ? draft.badge:"写入记忆"
+        return VStack(alignment:.leading,spacing:Design.s) {
+            Text(pending=="reject" ? "只丢弃本条建议，不影响已有记忆。":draft.effect)
+                .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+            HStack {
+                if let pending {
+                    if pending=="reject" {
+                        Button("取消"){self.pending=nil}.keyboardShortcut(.cancelAction)
+                        Spacer()
+                    }
+                    Button(pending=="approve" ? "确认"+action:"确认丢弃") {
+                        self.pending=nil
+                        model.update(["dream",pending,draft.id],message:pending=="approve" ? "已采纳建议":"已丢弃建议")
+                    }.buttonStyle(InteractivePillButtonStyle(prominent:pending=="approve"))
+                     .foregroundStyle(pending=="reject" ? amber:textColor)
+                    if pending=="approve" {
+                        Spacer()
+                        Button("取消"){self.pending=nil}.keyboardShortcut(.cancelAction)
+                    }
+                } else {
+                    Button("丢弃"){pending="reject"}.buttonStyle(InteractivePillButtonStyle())
+                    Spacer()
+                    Button(action){pending="approve"}.buttonStyle(InteractivePillButtonStyle(prominent:true))
+                }
+            }
+        }.disabled(model.busy).padding(Design.l)
+    }
+
     private func detail(_ draft:DreamDraft)->some View {
         let copy=draft.reading
-        let action=draft.action=="PRUNE" ? "停用旧卡":draft.action=="SUPERSEDE" ? "替换旧卡":draft.action=="UPDATE_CARD" ? "更新记忆":"写入记忆"
+        let topic=draft.topic(copy)
+        let rows=copy.details(reason:draft.reason)
         return VStack(alignment:.leading,spacing:0) {
-            HStack {
-                Text(URL(fileURLWithPath:draft.repo).lastPathComponent).font(Design.title).lineLimit(1)
-                Spacer()
-                Text(draft.verified_source ? "已定位源码":"仅有会话记录").foregroundStyle(draft.verified_source ? mint:amber)
-            }.padding(Design.l)
-            hairline
             ScrollView {
                 VStack(alignment:.leading,spacing:Design.l) {
-                    VStack(alignment:.leading,spacing:Design.s) {
-                        Label(copy.kind,systemImage:"text.quote").font(Design.emphasis).foregroundStyle(mint)
-                        Text(verbatim:copy.headline).font(Design.title).fixedSize(horizontal:false,vertical:true)
-                    }.padding(Design.l).frame(maxWidth:.infinity,alignment:.leading)
-                     .background(mint.opacity(Design.hover),in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
-                    ForEach(Array(copy.sections.enumerated()),id:\.offset){_,part in
-                        VStack(alignment:.leading,spacing:Design.xs) {
-                            Text(part.0).foregroundStyle(muted)
-                            Text(verbatim:part.1).fixedSize(horizontal:false,vertical:true)
-                        }
+                    HStack {
+                        Label(draft.project,systemImage:"folder").foregroundStyle(muted).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Label(draft.sourceLabel,systemImage:draft.verified_source ? "doc.text.magnifyingglass":"text.bubble")
+                            .foregroundStyle(draft.verified_source ? mint:muted).fixedSize()
                     }
-                    if let old=draft.before {
-                        VStack(alignment:.leading,spacing:Design.xs){Text("原有内容").foregroundStyle(amber);Text(verbatim:MemoryCopy.clean(old))}
+                    if topic != copy.headline && !topic.hasSuffix("…") {
+                        Text(verbatim:topic).font(Design.title).fixedSize(horizontal:false,vertical:true)
                     }
+                    if let caution=draft.caution {
+                        Label(caution,systemImage:"exclamationmark.circle").foregroundStyle(amber).fixedSize(horizontal:false,vertical:true)
+                    }
+                    ReviewLead(draft:draft,copy:copy)
+                    if !rows.isEmpty {ReviewFacts(rows:rows)}
+                    if let old=draft.before,!["UPDATE_CARD","SUPERSEDE","PRUNE"].contains(draft.action) {
+                        DisclosureGroup("相关记忆 · 保留原文"){Text(verbatim:MemoryCopy.clean(old))}
+                    }
+                    hairline
                     if !draft.evidence.isEmpty {
                         DisclosureGroup("查看证据 · \(draft.evidence.count)") {
                             ForEach(Array(draft.evidence.enumerated()),id:\.offset){_,e in
                                 Text(verbatim:[e.archive_ref,e.code_ref,e.symbol].compactMap{$0}.joined(separator:" · "))
+                                    .fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
                             }
                         }
                     }
-                    DisclosureGroup("查看完整建议") {
+                    DisclosureGroup("核对原文") {
                         Text(verbatim:draft.title+"\n\n"+draft.body+"\n\n"+draft.reason)
-                    }
+                            .fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
+                    }.foregroundStyle(muted)
                 }.frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled).padding(Design.xl)
             }.id(draft.id)
             hairline
-            HStack {
-                if let pending {
-                    Button("取消"){self.pending=nil}
-                    Spacer()
-                    Button(pending=="approve" ? "确认"+action:"确认丢弃") {
-                        self.pending=nil
-                        model.update(["dream",pending,draft.id],message:pending=="approve" ? "已采纳建议":"已丢弃建议")
-                    }.buttonStyle(InteractivePillButtonStyle(prominent:true))
-                } else {
-                    Button("丢弃"){pending="reject"}
-                    Spacer()
-                    Button(action){pending="approve"}.buttonStyle(InteractivePillButtonStyle(prominent:true))
-                }
-            }.disabled(model.busy).padding(Design.l)
+            actions(draft)
         }
     }
+
     var body:some View {
         let rows=(model.data?.dreams ?? []).filter{query.isEmpty || ($0.title+$0.repo+$0.body).localizedCaseInsensitiveContains(query)}
         let current=rows.first{$0.id==selection} ?? rows.first
         return HStack(spacing:0) {
             VStack(alignment:.leading,spacing:Design.m) {
-                Text("记忆建议 · \(rows.count)").font(Design.title)
-                TextField("搜索主题或项目",text:$query).textFieldStyle(.roundedBorder)
+                HStack {
+                    Text("记忆建议").font(Design.title)
+                    Spacer()
+                    Text("\(rows.count)").foregroundStyle(muted).monospacedDigit()
+                }.padding(.horizontal,Design.s)
+                DeskSearchField(hint:"搜索主题或项目",query:$query,focused:$focus).buttonStyle(.plain)
                 ScrollView {
                     LazyVStack(spacing:Design.xs) {
                         ForEach(rows){ row in
                             Button {selection=row.id} label:{
                                 ReviewLabel(draft:row).background(row.id==current?.id ? mint.opacity(Design.hover):Color.clear,
                                     in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
-                            }.buttonStyle(InteractivePillButtonStyle())
+                            }.buttonStyle(InteractivePillButtonStyle()).accessibilityAddTraits(row.id==current?.id ? .isSelected:[])
                         }
                     }
                 }
             }.padding(Design.m).frame(width:252).background(Design.raised)
             Divider()
             if let current {detail(current)}
-            else {Text(query.isEmpty ? "建议已处理完":"没有匹配的建议").foregroundStyle(muted).frame(maxWidth:.infinity)}
+            else {
+                VStack(spacing:Design.m) {
+                    Label(query.isEmpty ? "建议已处理完":"没有匹配的建议",systemImage:query.isEmpty ? "checkmark.circle":"magnifyingglass").font(Design.title)
+                    if !query.isEmpty {Button("清空搜索"){query="";focus=true}.buttonStyle(.plain).foregroundStyle(mint)}
+                }.foregroundStyle(muted).frame(maxWidth:.infinity)
+            }
         }.onChange(of:current?.id){_,_ in pending=nil}
+         .onChange(of:current?.body){_,_ in pending=nil}
+         .onChange(of:current?.before){_,_ in pending=nil}
          .font(Design.body).foregroundStyle(textColor).background(surface).tint(mint).preferredColorScheme(model.scheme)
     }
 }
@@ -1034,6 +1197,7 @@ private struct DeskView:View {
     var settings=false
     @State private var assignAgents=false
     var plugins:(()->Void)?
+    var expandDesk:(()->Void)?
     @State var tab=0
     @State private var report:DeskReport?
     @State private var target:String?
@@ -1043,28 +1207,37 @@ private struct DeskView:View {
     private func read(_ action:String){
         guard !busy else {return}
         busy=true;failed=false
-        Mem.load(["desk",action]+(action=="task" ? [target ?? ""]:[]),as:DeskReport.self){ result in
+        let requested=target
+        Mem.load(["desk",action]+(action=="task" ? [requested ?? ""]:[]),as:DeskReport.self){ result in
             busy=false
             guard case .success(let value)=result else {failed=true;return}
+            if action=="task" {
+                guard target==requested,let requested,let row=value.sessions.first,row.taskID==requested else {failed=true;return}
+                session=row
+                return
+            }
             report=value
             if !value.enabled {session=nil}
             if action=="on" && !settings && tab==1 {read("scan")}
-            if action=="task" {
-                session=value.sessions.first
-                if session==nil {failed=true}
-            }
         }
     }
     var body:some View {
         VStack(alignment:.leading,spacing:Design.m){
             if !settings && session==nil {
                 HStack(spacing:Design.m){
-                    Picker("工作台",selection:$tab){
-                        Text("任务").tag(0)
-                        Text("会话与协作").tag(1)
-                    }.labelsHidden().pickerStyle(.segmented).disabled(busy)
-                     .onChange(of:tab){_,_ in target=nil;read(tab==1 ? "scan":"status")}
-                    if let plugins {Button("工具与账号",action:plugins).foregroundStyle(mint)}
+                    DeskTabs(titles:["任务看板","会话与协作"],selected:tab){tab=$0}
+                        .disabled(busy)
+                        .onChange(of:tab){_,_ in target=nil;read(tab==1 ? "scan":"status")}
+                    if let plugins {
+                        Button(action:plugins){Image(systemName:"puzzlepiece.extension").font(Design.symbol).frame(width:32,height:32).contentShape(Rectangle())}
+                            .buttonStyle(InteractivePillButtonStyle()).help("工具与账号").accessibilityLabel("工具与账号")
+                    }
+                    if let expandDesk {
+                        Button(action:expandDesk){
+                            Label("打开大工作台",systemImage:"arrow.up.right.square")
+                                .font(Design.emphasis).foregroundStyle(mint).fixedSize().frame(minHeight:32)
+                        }.buttonStyle(InteractivePillButtonStyle())
+                    }
                 }
             }
             if settings || (tab==1 && session==nil) {
@@ -1078,7 +1251,7 @@ private struct DeskView:View {
                 }
             }
             }
-            if failed {Button("未能读取，请刷新"){target=nil;read(tab==1 ? "scan":"status")}.foregroundStyle(amber)}
+            if failed {Button("未能读取，重试"){read(target != nil ? "task":tab==1 ? "scan":"status")}.foregroundStyle(amber)}
             if !settings && tab==0 && session==nil {
                 TaskInbox(compact:true,open:{id in target=id;read("task")}).disabled(busy)
                 if report?.enabled==false {
@@ -1093,7 +1266,16 @@ private struct DeskView:View {
                     Text("已连接 MCP 的 AI 需重启会话加载协作工具。").font(Design.caption).foregroundStyle(muted)
                 }
             } else if let session {
-                Button {self.session=nil} label:{Label(session.session,systemImage:"chevron.left").lineLimit(1)}.foregroundStyle(mint)
+                HStack {
+                    Button {self.session=nil;target=nil} label:{Label(session.session,systemImage:"chevron.left").lineLimit(1)}.foregroundStyle(mint)
+                    Spacer()
+                    if let expandDesk {
+                        Button(action:expandDesk){Label("打开大工作台",systemImage:"arrow.up.right.square").fixedSize()}.foregroundStyle(mint)
+                    }
+                }
+                if session.taskID != nil {
+                    Text(verbatim:session.summary).foregroundStyle(session.errors>0 ? amber:muted)
+                }
                 DeskTimeline(session:session)
             } else if let report {
                 overview(report)
@@ -1912,7 +2094,7 @@ private struct RemoteLookup: View {
 }
 
 // NSSwitch loses its tint when the floating panel resigns key to an alert.
-private struct ShareSwitchStyle: ToggleStyle {
+struct ShareSwitchStyle: ToggleStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
@@ -3871,8 +4053,7 @@ private struct PanelView: View {
                     }
                     case .collaboration: collaborationView
                     case .desk: scroll {
-                        Button {model.openDesk?()} label:{Label("打开大工作台",systemImage:"rectangle.split.3x1")}.foregroundStyle(mint)
-                        DeskView(plugins:{model.wantsPlugins=true;model.openSettings?()},tab:deskSessions ? 1:0).id(deskRevision) }
+                        DeskView(plugins:{model.wantsPlugins=true;model.openSettings?()},expandDesk:{model.openDesk?()},tab:deskSessions ? 1:0).id(deskRevision) }
                     case .usage: usageView.onAppear { model.checkMuse() }
                     case .favorites: linksView
                     }
@@ -3956,7 +4137,7 @@ private struct PanelView: View {
                     .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
             Spacer(minLength:0)
-            icon("rectangle.split.3x1", "打开大工作台") { model.openDesk?() }
+            if model.tab != .desk {icon("rectangle.split.3x1", "打开大工作台") { model.openDesk?() }}
             icon("arrow.clockwise", model.tab == .usage ? "刷新额度" : model.tab == .memory ? "重新扫描本机 AI" : "刷新") {
                 if model.tab == .usage {
                     model.refreshMeter(force:true)
