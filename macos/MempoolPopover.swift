@@ -1868,18 +1868,30 @@ private struct FileDrop:View {
             panel.makeKeyAndOrderFront(nil)
         }
     }
+    private func needsCheck(_ row:Colleague,_ url:URL)->Bool {
+        url.hasDirectoryPath || model.colleagues.contains{$0.id != row.id && $0.label==row.label}
+    }
     private func send(_ url:URL,to row:Colleague) {
-        guard model.pendingFile == url,!model.sendingFile,model.colleagues.contains(where:{$0.id==row.id && !$0.expired && $0.canSend==true}) else {return}
-        if model.colleagues.filter({$0.label==row.label}).count>1 || url.hasDirectoryPath {
+        func ready()->Bool {
+            guard model.pendingFile==url,!model.sendingFile,!model.pairing else {return false}
+            let now=Date().timeIntervalSince1970*1000
+            guard model.colleagues.contains(where:{$0.id==row.id && $0.label==row.label && !$0.expired &&
+                    ($0.until==0 || $0.until>now) && $0.canSend==true}) else {
+                model.fileState="收件人状态已变，请刷新后重新选择"
+                return false
+            }
+            return true
+        }
+        guard ready() else {return}
+        if needsCheck(row,url) {
             let dialog=NSAlert()
             dialog.messageText="核对收件人"
             dialog.informativeText=row.label+" · "+String(row.id.suffix(6))+"\n"+url.lastPathComponent
             dialog.addButton(withTitle:"确认发送")
             dialog.addButton(withTitle:"取消")
-            guard dialog.runModal() == .alertFirstButtonReturn,model.pendingFile==url,!model.sendingFile,
-                  model.colleagues.contains(where:{$0.id==row.id && !$0.expired && $0.canSend==true}) else {return}
+            guard dialog.runModal() == .alertFirstButtonReturn,ready() else {return}
         }
-        model.sendingFile=true;model.fileState="正在发送给 "+row.label+"…"
+        model.sendingFile=true;model.fileState="正在发送给 "+row.label+"，等待对方保存…"
         Mem.run(["colleague","send-file",row.id],input:url.path) { response in
             model.sendingFile=false
             let code=(try? response.get()).map{String(decoding:$0,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)}
@@ -1897,72 +1909,95 @@ private struct FileDrop:View {
         }
     }
     private var choose:some View {
-        VStack(spacing:Design.l) {
+        VStack(alignment:.leading,spacing:Design.l) {
             Button(action:chooseFile) {
-                VStack(spacing:Design.m) {
-                    Image(systemName:"folder.badge.plus").font(Design.numeric).foregroundStyle(mint)
-                        .frame(width:56,height:56).background(mint.opacity(Design.track),in:Circle())
-                        .accessibilityHidden(true)
-                    VStack(spacing:Design.xs) {
-                        Text("拖到这里，或选择文件").font(Design.title)
-                        Text("单个文件或 Skill 文件夹 · 最大 16 MiB").font(Design.caption).foregroundStyle(muted)
+                HStack(spacing:Design.m) {
+                    Image(systemName:"tray.and.arrow.down").font(Design.title).foregroundStyle(mint)
+                        .frame(width:40,height:40).background(mint.opacity(Design.track),in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                    VStack(alignment:.leading,spacing:Design.xs) {
+                        Text("拖入文件或 Skill 文件夹").font(Design.title)
+                        Text("每次 1 项 · 最大 16 MiB").font(Design.caption).foregroundStyle(muted)
                     }
-                    Label("选择文件",systemImage:"plus").font(Design.emphasis).foregroundStyle(ink)
-                        .padding(.horizontal,Design.l).frame(height:32).background(mint,in:Capsule())
-                }.padding(.vertical,Design.m).frame(maxWidth:.infinity).contentShape(Rectangle())
-            }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel("选择文件或 Skill 文件夹")
+                    Spacer(minLength:0)
+                    Text("选择文件").font(Design.emphasis).foregroundStyle(ink)
+                        .padding(.horizontal,Design.m).frame(height:32).background(mint,in:Capsule()).fixedSize()
+                }.frame(maxWidth:.infinity).contentShape(Rectangle())
+            }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel("选择文件或 Skill 文件夹，最大 16 MiB")
             if !peers.isEmpty {
-                VStack(alignment:.leading,spacing:Design.m) {
-                    HStack {
-                        Text("可接收 · \(peers.count) 人").font(Design.emphasis)
-                        Spacer()
-                        Text("选好文件后再选同事").font(Design.caption).foregroundStyle(muted)
-                    }
-                    ScrollView(.horizontal,showsIndicators:false) {
-                        LazyHStack(spacing:Design.m) {
-                            ForEach(peers) { row in
-                                VStack(spacing:Design.xs) {
-                                    PeerFace(name:row.label,avatar:row.avatar)
-                                    Text(row.label).font(Design.body).lineLimit(1)
-                                    Text(String(row.id.suffix(6))).font(Design.caption).foregroundStyle(muted)
-                                }.frame(width:80).accessibilityElement(children:.combine)
-                            }
+                HStack(spacing:Design.m) {
+                    HStack(spacing: -Design.s) {
+                        ForEach(peers.prefix(3)){row in
+                            PeerFace(name:row.label,avatar:row.avatar)
+                                .background(surface,in:Circle()).accessibilityHidden(true)
                         }
                     }
-                }.padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                    VStack(alignment:.leading,spacing:Design.xs) {
+                        Text("\(peers.count) 人可接收 · 选好文件再选人").font(Design.emphasis)
+                        Text(peers.map(\.label).joined(separator:"、")).font(Design.caption).foregroundStyle(muted).lineLimit(1)
+                    }
+                }.accessibilityElement(children:.combine)
             }
         }
     }
+    private func recipient(_ row:Colleague,url:URL)->some View {
+        let check=needsCheck(row,url)
+        let number=String(row.id.suffix(6))
+        return Button {send(url,to:row)} label:{
+            VStack(spacing:Design.xs) {
+                PeerFace(name:row.label,avatar:row.avatar).accessibilityHidden(true)
+                Text(row.label).font(Design.emphasis).lineLimit(1).truncationMode(.middle).help(row.label)
+                if let alias=row.alias,alias != row.label {Text(alias).font(Design.caption).foregroundStyle(muted).lineLimit(1)}
+                Text(check ? "核对 · "+number:number).font(Design.caption).foregroundStyle(check ? amber:muted)
+            }.padding(Design.s).frame(maxWidth:.infinity)
+                .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                .contentShape(Rectangle())
+        }.buttonStyle(InteractivePillButtonStyle())
+            .accessibilityLabel((check ? "核对收件人":"发送给")+row.label+"，设备 "+number)
+    }
     var body:some View {
-        VStack(alignment:.leading,spacing:Design.m) {
+        VStack(alignment:.leading,spacing:Design.l) {
             if let url=model.pendingFile {
-                HStack {
-                    Button(action:chooseFile) {
-                        OptionLine(title:url.lastPathComponent,icon:"doc.text",detail:"更换")
+                HStack(spacing:Design.s) {
+                    Image(systemName:url.hasDirectoryPath ? "folder":"doc").font(Design.title)
+                        .frame(width:Design.appBadge,height:Design.appBadge).accessibilityHidden(true)
+                    Text(verbatim:url.lastPathComponent).font(Design.emphasis).lineLimit(2).truncationMode(.middle)
+                        .help(url.lastPathComponent)
+                    Spacer(minLength:0)
+                    if !model.sendingFile {
+                        Button("更换",action:chooseFile).buttonStyle(ControlButton()).fixedSize()
+                        Button {model.pendingFile=nil;model.fileState=""} label:{
+                            Image(systemName:"xmark").frame(width:Design.appBadge,height:Design.appBadge)
+                        }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel("移除所选文件")
                     }
-                    Button {model.pendingFile=nil;model.fileState=""} label:{Image(systemName:"xmark.circle")}
-                        .accessibilityLabel("移除所选文件")
-                }.disabled(model.sendingFile)
-                Text("点击头像直接发送原文件，请确认不含敏感内容。").font(Design.caption).foregroundStyle(.secondary)
-                if peers.isEmpty {Text("暂无在线同事，请刷新连接")}
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:90),spacing:Design.s)],spacing:Design.s) {
-                    ForEach(peers) { row in
-                        Button {send(url,to:row)} label:{
-                            VStack(spacing:Design.xs) {
-                                PeerFace(name:row.label,avatar:row.avatar)
-                                Text(row.label).lineLimit(2)
-                                Text(String(row.id.suffix(6))).font(Design.caption).foregroundStyle(muted)
-                                if let alias=row.alias,alias != row.label {Text(alias).font(Design.caption).foregroundStyle(.secondary).lineLimit(1)}
-                            }.frame(maxWidth:.infinity).padding(Design.s).contentShape(Rectangle())
-                        }.buttonStyle(InteractivePillButtonStyle()).disabled(model.sendingFile).help("发送给 "+row.label)
+                }
+                if !model.fileState.isEmpty {
+                    HStack {
+                        if model.sendingFile {ProgressView().controlSize(.small)}
+                        else {Image(systemName:"exclamationmark.triangle").foregroundStyle(amber)}
+                        Text(model.fileState).fixedSize(horizontal:false,vertical:true)
+                    }
+                }
+                if !model.sendingFile && !peers.isEmpty {
+                    VStack(alignment:.leading,spacing:Design.xs) {
+                        Text("选择收件人").font(Design.title)
+                        Text(url.hasDirectoryPath ? "先核对收件人，再确认发送 Skill 文件夹。" :
+                             "点头像直接发送原件，请先移除敏感信息。同名时会核对设备编号。")
+                            .font(Design.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                    }
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:108),spacing:Design.s)],spacing:Design.s) {
+                        ForEach(peers){row in recipient(row,url:url)}
                     }
                 }
             } else {
+                if !model.fileState.isEmpty {Text(model.fileState).fixedSize(horizontal:false,vertical:true)}
                 choose
-                if peers.isEmpty { Button("管理联系人"){model.peerPage=2}.foregroundStyle(mint) }
             }
-            if !model.fileState.isEmpty {
-                HStack { if model.sendingFile {ProgressView().controlSize(.small)};Text(model.fileState) }
+            if peers.isEmpty && !model.sendingFile {
+                HStack {
+                    Text(model.pendingFile==nil ? "暂无在线收件人":"文件已保留，连接后再选收件人。").foregroundStyle(muted)
+                    Spacer(minLength:0)
+                    Button("管理联系人"){model.peerPage=2}.buttonStyle(ControlButton()).fixedSize()
+                }
             }
         }.padding(Design.l)
     }
@@ -2460,7 +2495,7 @@ private final class PanelModel: ObservableObject {
         } catch {notice("链接文件准备失败",success:false)}
     }
     func stageFile(_ url:URL){
-        guard !sendingFile,url.isFileURL else{return}
+        guard !sendingFile,!pairing,url.isFileURL else{return}
         pendingFile=url;fileState="";peerPage=1;tab = .collaboration
         endShareDialog()
         refreshColleagues()
@@ -2470,7 +2505,7 @@ private final class PanelModel: ObservableObject {
     private var receipt:NSPanel?
     private var dismissReceipt:DispatchWorkItem?
     func fileResult(_ message:String,success:Bool,received:Bool=false,item:ReceivedItem?=nil) {
-        fileState=message
+        if !received {fileState=message}
         dismissReceipt?.cancel()
         receipt?.orderOut(nil)
         let panel=NSPanel(contentRect:NSRect(x:0,y:0,width:360,height:64),
@@ -2488,7 +2523,7 @@ private final class PanelModel: ObservableObject {
                 if received && success { Text(item?.url.lastPathComponent ?? "下载 / Mempool").font(Design.body).lineLimit(1).truncationMode(.middle).foregroundStyle(muted) }
             }
             Spacer(minLength:0)
-            if received {
+            if received && success {
                 Button("查看") { [weak panel] in
                     ReceivedItem.reveal(item)
                     panel?.orderOut(nil)
@@ -2568,7 +2603,7 @@ private final class PanelModel: ObservableObject {
             do {
                 for try await line in PeerLines.stream(out) where listeners[id]===p {
                     if line=="READY" { serving.insert(id); connectionIssue[id]=nil }
-                    if line=="FILE_FAILED" {fileResult("文件接收失败，请让对方重发",success:false)}
+                    if line=="FILE_FAILED" {fileResult("文件接收失败，请让对方重发",success:false,received:true)}
                     if line.hasPrefix("RECEIVED ") {
                         let sender=colleagues.first{$0.id==id}?.label ?? "同事"
                         fileResult(sender+" 发来文件",success:true,received:true,item:ReceivedItem.parse(line,sender:sender))

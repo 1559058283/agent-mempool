@@ -6,7 +6,7 @@ out=${1:-macos/.build/preview}
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -f "$work/review.swift" "$work/test"; rmdir "$work"' EXIT
-sed -e 's/TaskInbox(compact:true,open:{id in target=id;read("task")})/TaskInbox(compact:true,open:{_ in},list:previewTasks)/' -e 's/private func read(_ action:String){/private func read(_ action:String){ if CommandLine.arguments.count > 0 {report=DeskReport(enabled:true,agents:[.init(client:"codex",name:"Codex",connected:true)],sessions:[.init(client:"codex",session:"支付超时重试",summary:"重试已加上，正在验证重复请求。",time:Date().timeIntervalSince1970*1000,errors:0,handoffs:1,items:[])],messages:[]);return}/' -e 's/func checkAntigravity(force: Bool = false) {/func checkAntigravity(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshColleagues() {/func refreshColleagues() { if CommandLine.arguments.count > 0 { return }/' -e 's@private func loadOptions() {@private func loadOptions() { if CommandLine.arguments.count > 0 { status="已连接";return }@' -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
+sed -e 's/panel.orderFrontRegardless()/panel.orderOut(nil)/g' -e 's/TaskInbox(compact:true,open:{id in target=id;read("task")})/TaskInbox(compact:true,open:{_ in},list:previewTasks)/' -e 's/private func read(_ action:String){/private func read(_ action:String){ if CommandLine.arguments.count > 0 {report=DeskReport(enabled:true,agents:[.init(client:"codex",name:"Codex",connected:true)],sessions:[.init(client:"codex",session:"支付超时重试",summary:"重试已加上，正在验证重复请求。",time:Date().timeIntervalSince1970*1000,errors:0,handoffs:1,items:[])],messages:[]);return}/' -e 's/func checkAntigravity(force: Bool = false) {/func checkAntigravity(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshColleagues() {/func refreshColleagues() { if CommandLine.arguments.count > 0 { return }/' -e 's@private func loadOptions() {@private func loadOptions() { if CommandLine.arguments.count > 0 { status="已连接";return }@' -e 's/@main private enum MempoolPopover/private enum MempoolPopover/' -e 's/private let readings = LiveReadings()/let readings = LiveReadings()/' -e 's/org.mempool.community.hud/org.mempool.test.preview/g' -e 's/func checkMuse(force: Bool = false) {/func checkMuse(force: Bool = false) { if CommandLine.arguments.count > 0 { return }/' -e 's/func refreshPeers() {/func refreshPeers() { if CommandLine.arguments.count > 0 { return }/' macos/MempoolPopover.swift > "$work/review.swift"
 cat >> "$work/review.swift" <<'SWIFT'
 
 private let previewTasks=TaskInbox.ListData(items:[
@@ -222,7 +222,20 @@ private extension MempoolSettings {
    m.pendingFile=URL(fileURLWithPath:"/Demo/产品原型.pdf")
    try capture(PanelView.peerSample(m,page:1),"选择同事",expandedHUDSize)
    precondition(!m.sendingFile && m.pendingFile != nil)
-   m.pendingFile=nil
+   let known=m.colleagues
+   let nameCollision=try JSONDecoder().decode(Colleague.self,from:Data(#"{"id":"sample-2","label":"设计组","side":"guest","until":0,"canSend":true,"notes":[],"expired":false}"#.utf8))
+   m.colleagues.append(nameCollision)
+   try capture(PanelView.peerSample(m,page:1),"同名收件人",expandedHUDSize)
+   m.sendingFile=true
+   m.fileState="正在发送给设计组，等待对方保存…"
+   m.fileResult("收到文件",success:true,received:true)
+   m.fileResult("接收失败",success:false,received:true)
+   precondition(m.fileState.hasPrefix("正在发送给") && m.pendingFile != nil)
+   try capture(PanelView.peerSample(m,page:1),"等待保存",expandedHUDSize)
+   m.sendingFile=false
+   m.fileState="未收到保存回执，请对方先检查已收文件"
+   try capture(PanelView.peerSample(m,page:1),"文件未确认",expandedHUDSize)
+   m.fileState="";m.pendingFile=nil;m.colleagues=known
    try capture(PanelView.peerSample(m,page:2),"管理",expandedHUDSize)
    m.pairState="连接超时，请确认同事的胶囊仍在运行。"
    try capture(PanelView.peerSample(m,page:2),"连接提示",expandedHUDSize)
@@ -259,7 +272,7 @@ fi
 /usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift macos/RouteSettings.swift macos/Workbench.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 并行明细 分工未检测 分工双人 路线双人 分工冲突 审核窄版 审核新增 审核停用 AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 连接提示 待确认申请 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 个人知识库 插件与扩展 分类 专题 外观; do
+  for tab in 并行明细 分工未检测 分工双人 路线双人 分工冲突 审核窄版 审核新增 审核停用 AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 同名收件人 等待保存 文件未确认 管理 连接提示 待确认申请 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 个人知识库 插件与扩展 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done
