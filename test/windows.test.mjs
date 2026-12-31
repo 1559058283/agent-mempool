@@ -120,3 +120,25 @@ test('Windows node editor reads, saves and rejects stale revisions over the brid
  assert.equal(run().data.fixes,1)
  assert.equal(run(data).kind,'error')
 })
+
+test('rapid Windows selection returns the latest task or note even when an earlier read fails',t=>{
+ const tmp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'win-selection-')))
+ t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+ const env={...process.env,HOME:tmp,USERPROFILE:tmp,MEMPOOL_HOME:tmp,MEMPOOL_DISCOVERY_HOME:tmp,CODEX_HOME:path.join(tmp,'.codex')}
+ const send=(...rows)=>execFileSync(process.execPath,['windows/bridge.mjs'],{
+  input:rows.map(row=>JSON.stringify(row)).join('\n')+'\n',env,encoding:'utf8',timeout:15000
+ }).trim().split('\n').map(line=>JSON.parse(line))
+ const sid='b'.repeat(32),id=sid+'-'+crypto.randomUUID()
+ fs.mkdirSync(path.join(tmp,'team-routes'))
+ fs.writeFileSync(path.join(tmp,'team-routes',sid+'.json'),JSON.stringify({job:{id,title:'回执测试',created:Date.now(),log:[],stage:'done',route:{}}}))
+ send({op:'desk',text:'on'})
+ send({op:'save',text:'selected note'})
+ const [note]=send({op:'notes'})[0].data
+ for(const [op,key,field] of [['tasktrace',id,'taskID'],['detail',note.id,'id']]){
+  const replies=send({op,id:'missing',request:1},{op,id:key,request:2},{op,id:key,request:3})
+  assert.equal(replies.at(-1).request,3)
+  assert.equal(replies.at(-1).data[field],key)
+  const stale=send({op,id:key,request:4},{op,id:'missing',request:5})
+  assert.deepEqual(stale.at(-1),{kind:'error',data:op,request:5})
+ }
+})

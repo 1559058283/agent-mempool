@@ -6,7 +6,7 @@ import {antigravityQuota} from '../dist/antigravity-quota.js'
 import {peerTools,sendFile,colleague} from '../dist/colleagues.js'
 import {usage} from '../dist/usage.js'
 import {redact} from '../dist/store.js'
-const emit=(kind,data)=>console.log(JSON.stringify({kind,data}))
+const emit=(kind,data,request)=>console.log(JSON.stringify({kind,data,request}))
 const peers=peerTools()
 let pair,closing=false
 const listeners=new Map()
@@ -56,15 +56,11 @@ async function handle({op,id,text,engine}) {
     const {deskTasks}=await import('../dist/desk-tasks.js')
     const args=text?JSON.parse(text):{}
     emit(op,await deskTasks([args.action??'list',args.id,args.revision],args.title??''))
-  }else if(op==='tasktrace'){
-    const result=await (await import('../dist/workbench.js')).desk('task',id)
-    if(!result.sessions.length)throw Error('任务不可用')
-    emit(op,result.sessions[0])
   }else if(op==='desk'){
     const {desk}=await import('../dist/workbench.js')
     if(text==='on')await desk('on')
     emit(op,await desk(text==='off'?'off':'scan'))
-  } else if(['links','suggest','add','notes','detail','save','scan','archive'].includes(op)){
+  } else if(['links','suggest','add','notes','save','scan','archive'].includes(op)){
     const {library}=await import('./library.mjs')
     emit(op,await library(op,id,text))
   } else if(op==='update'){
@@ -113,12 +109,39 @@ async function handle({op,id,text,engine}) {
     await handle({op:'list'})
   }
 }
+// A rapid selection replaces the pending read only. Never coalesce mutations.
+const selected=new Map()
+async function readSelection(msg){
+  const op=msg.op
+  const running=selected.has(op)
+  selected.set(op,msg)
+  if(running)return
+  while(selected.has(op)){
+    const current=selected.get(op)
+    let result
+    try{
+      if(op==='tasktrace'){
+        const {desk}=await import('../dist/workbench.js')
+        result=(await desk('task',current.id)).sessions[0]
+      }else{
+        const {library}=await import('./library.mjs')
+        result=await library('detail',current.id,current.text)
+      }
+    }catch{ /* No local paths or session data in errors. */ }
+    if(selected.get(op)!==current)continue
+    selected.delete(op)
+    const token=Number.isSafeInteger(current.request)?current.request:undefined
+    if(result)emit(op,result,token)
+    else emit('error',op,token)
+  }
+}
 const busy=new Set()
 for await(const line of createInterface({input:process.stdin})){
   let msg
   try {msg=JSON.parse(line)} catch {continue}
   if(!msg)continue
   if(msg.op==='engines'){handle(msg).catch(()=>emit('error',msg.op));continue}
+  if(msg.op==='tasktrace'||msg.op==='detail'){readSelection(msg);continue}
   if(busy.has(msg.op))continue
   busy.add(msg.op)
   handle(msg).catch(()=>emit('error',msg.op)).finally(()=>busy.delete(msg.op))

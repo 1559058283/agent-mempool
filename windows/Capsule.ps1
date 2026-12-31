@@ -68,9 +68,12 @@ $p.StartInfo.StandardOutputEncoding=[Text.Encoding]::UTF8
 $writer=[IO.StreamWriter]::new($p.StandardInput.BaseStream,[Text.UTF8Encoding]::new($false))
 $writer.AutoFlush=$true
 }
+$readRequest=0
 function send($op,$text='',$id='',$engine='basic'){
+ $msg=@{op=$op;text=$text;id=$id;engine=$engine}
+ if($op -in 'tasktrace','detail'){$script:readRequest++;$msg.request=$readRequest}
  if($Check){$script:lastAction=$op;return;}
- if(!$p.HasExited){$writer.WriteLine((@{op=$op;text=$text;id=$id;engine=$engine}|ConvertTo-Json -Compress))}
+ if(!$p.HasExited){$writer.WriteLine(($msg|ConvertTo-Json -Compress))}
 }
 function quotaText($rows){
  $parts=foreach($win in $rows){if($null -ne $win -and (!$win.resets_at -or $win.resets_at -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())){ $label=if($win.minutes -eq 300){'5h'}elseif($win.minutes -eq 10080){'7d'}else{"$($win.minutes)m"}; "$label $([math]::Round($win.remaining))%" }}
@@ -380,7 +383,7 @@ function Show-Topics {
   }else{$supplement+=$part}
  }
  $why=Read-Copy $d.reason
- if($why -and !$why.StartsWith('本机自动摘录') -and $why -ne $lead -and !$copy.Contains($why)){Add-Label $Reading '提议原因' 'Muted';Add-Label $Reading $why}
+ if($why -and !$why.StartsWith('本机自动摘录') -and $why -ne $lead -and !$copy.Contains($why)){Add-Label $Reading '调整目的' 'Muted';Add-Label $Reading $why}
  if($supplement.Count){Add-Label $Reading ($supplement -join '。')}
  if($d.before -and !$change){
   if($d.action -eq 'PRUNE'){Add-Label $Reading '原记忆' 'Muted';Add-Label $Reading (Read-Copy $d.before)}
@@ -982,31 +985,30 @@ function Show-Nodes($plugins=$false,$people=$false){
  $saveRow.Children[$saveRow.Children.Count-1].Style=$w.Resources['PrimaryAction']
  $saveRow.Children[$saveRow.Children.Count-1].IsEnabled=!(Node-Problem)
 }
-function Show-Inbox {
+function Show-Inbox($query='') {
  $Body.Children.Clear()
  if(!$deskWindow){
-  $row=Add-Row $Body
-  Add-Action $row '任务' {Show-Inbox} $null $true
+  $row=Add-Row $Body 3
+  Add-Action $row '任务看板' {Show-Inbox} $null $true
   Add-Action $row '会话与协作' {Show-Sessions}
+  Add-Action $row '打开大工作台' {Open-Workbench}
+  $row.Children[2].SetResourceReference([Windows.Controls.Button]::ForegroundProperty,'Mint')
  }else{Reset-Inspector}
  $row=Add-Row $Body 3
- Add-Label $row '任务看板' 'Ink' 15
+ if($deskWindow){Add-Label $row '任务看板' 'Ink' 15}
+ else{$script:taskSearch=Add-Field $row '搜索任务或项目'}
  Add-Action $row '协作节点' {Open-Nodes -people $true}
  Add-Action $row '＋  新建待办' {Edit-LocalTask} $null $true
  $row.Children[2].HorizontalAlignment='Right'
+ $row.Children[2].Style=$w.Resources['PrimaryAction']
  if(!$cache.tasks){Add-Label $Body '正在读取本机任务…';return}
- $row=Add-Row $Body 3
- $groups=@{'当前'=@();'已完成'=@();'回收站'=@()}
- foreach($t in $cache.tasks.items){
-  $key=if($t.trashed){'回收站'}elseif($t.state -eq 'done'){'已完成'}else{'当前'}
-  $groups[$key]+=$t
- }
+ $script:filterRow=Add-Row $Body 3
  foreach($key in '当前','已完成','回收站'){
-  Add-Action $row "$key  $($groups[$key].Count)" {$script:taskFilter=$this.Tag;Show-Inbox} $key ($key -eq $taskFilter)
+  Add-Action $filterRow $key {$script:taskFilter=$this.Tag;Show-Inbox $taskSearch.Text} $key ($key -eq $taskFilter)
  }
  if($cache.tasks.skipped){Add-Label $Body '部分流程未能读取，请刷新核对。' 'Muted'}
- $script:inboxItems=$groups[$taskFilter]
- $script:taskSearch=Add-Field $Body '搜索任务或项目'
+ if($deskWindow){$script:taskSearch=Add-Field $Body '搜索任务或项目'}
+ $taskSearch.Text=$query
  $taskSearch.Padding=0
  $script:matchesPanel=[Windows.Controls.StackPanel]::new()
  [void]$Body.Children.Add($matchesPanel)
@@ -1016,7 +1018,14 @@ function Show-Inbox {
 function Show-Matches {
  $matchesPanel.Children.Clear()
  $term=$taskSearch.Text.Trim()
- $rows=@($inboxItems|Where-Object{("$($_.title) $($_.label) $($_.detail)").IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -ge 0})
+ $groups=@{'当前'=[Collections.ArrayList]::new();'已完成'=[Collections.ArrayList]::new();'回收站'=[Collections.ArrayList]::new()}
+ foreach($t in $cache.tasks.items){
+  if(("$($t.title) $($t.label) $($t.detail)").IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -lt 0){continue}
+  $key=if($t.trashed){'回收站'}elseif($t.state -eq 'done'){'已完成'}else{'当前'}
+  [void]$groups[$key].Add($t)
+ }
+ foreach($btn in $filterRow.Children){$btn.Content="$($btn.Tag)  $($groups[$btn.Tag].Count)"}
+ $rows=$groups[$taskFilter]
  if($deskWindow -and $traceID -and $rows.id -notcontains $traceID){Reset-Inspector}
  if(!$rows.Count){Add-Label $matchesPanel $(if($term){'没有匹配的任务'}elseif($taskFilter -eq '当前'){'新建第一条待办，无需项目或账号。'}else{'这里还没有任务。'}) 'Muted'}
  $last=''
@@ -1350,6 +1359,7 @@ function Show-Page($name,$mode=''){
  }
 }
 function render($msg){
+ if($null -ne $msg.request -and $msg.request -ne $readRequest){return}
  $v=$msg.data
  switch($msg.kind){
   reviewCount {$cache.reviewCount=[int]$v;Show-Meter}
@@ -1435,7 +1445,7 @@ function render($msg){
     reviews {$ReviewTitle.Text='读取失败，请刷新';$Decisions.Visibility='Collapsed';$DecisionEffect.Text=''}
     tasks {$script:taskBusy=$false;fileNotice '未确认操作结果，请刷新任务后再试'}
     {$_ -in 'nodes','saveNodes'} {fileNotice '请核对任务阶段、自定义分工与本机插件后重试';if($sub -eq '节点'){Show-Page '工作台'}}
-    tasktrace {if($deskWindow -and $traceID){Reset-Inspector};fileNotice '任务无法读取，请刷新看板'}
+    tasktrace {if($traceID -and $page -eq '工作台' -and $sub -eq '任务'){if($deskWindow){Reset-Inspector};fileNotice '任务无法读取，请刷新看板'}}
     desk {if($page -eq '工作台' -and $sub -notin '任务','节点'){$Body.Children.Clear();Add-Action $Body '未能读取工作台 · 重试' {send 'desk' 'scan'}}}
     receive {fileNotice '文件接收未完成'}
     send {$script:sending=$false;fileNotice '未确认送达，请检查连接';if($sub -eq '传文件'){Show-Roster}}
@@ -1640,6 +1650,9 @@ if($Check){
  Show-Page '工作台'
  $taskSearch.Text='核对'
  if($matchesPanel.Children.Count -ne 2){throw 'Search tasks'}
+ Invoke-Click $filterRow.Children[1]
+ if($taskSearch.Text -ne '核对' -or $filterRow.Children[0].Content -notmatch '1$' -or $matchesPanel.Children.Count -ne 1){throw 'Keep search when switching filters'}
+ Invoke-Click $filterRow.Children[0]
  $taskSearch.Text='无匹配'
  if($matchesPanel.Children.Count -ne 1){throw 'Search empty'}
  Invoke-Click $Body.Children[0].Children[1]
@@ -1669,6 +1682,12 @@ if($Check){
  $firstTask=$matchesPanel.Children[1].Child.Children[0].Children[1]
  Invoke-Click $firstTask
  if($lastAction -ne 'tasktrace' -or $traceID -ne 'demo'){throw 'Task selection'}
+ $priorRequest=$readRequest
+ Invoke-Click $matchesPanel.Children[1].Child.Children[0].Children[1]
+ if($readRequest -le $priorRequest){throw 'Selection should start a fresh request'}
+ render @{kind='error';data='tasktrace';request=$priorRequest}
+ render @{kind='tasktrace';data=@{taskID='demo';session='Old selection'};request=$priorRequest}
+ if($traceID -ne 'demo' -or $inspector.Children.Count -ne 1){throw 'Ignore superseded success and error'}
  render @{kind='tasktrace';data=@{taskID='wrong';session='Wrong'}}
  if($inspector.Children.Count -ne 1){throw 'Stale trace'}
  $tick=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
