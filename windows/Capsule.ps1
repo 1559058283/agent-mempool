@@ -189,6 +189,7 @@ $cache=@{}
 $page='概览'
 $sub=''
 $staged=''
+$transferNote=''
 $holding=$false
 $askBusy=$false
 $sending=$false
@@ -535,6 +536,14 @@ function Show-LinkDetail($link){
  $topic.Text=$options['topic'+$link.key]
  Add-Action $results '保存专题' {$options['topic'+$this.Tag.key]=$topic.Text.Trim();Save-Options;$script:section='';Show-Results} $link $true
 }
+function Pick-File {
+ if($sending){return}
+ $script:choosing=$true
+ try{
+  $dlg=New-Object Microsoft.Win32.OpenFileDialog
+  if($dlg.ShowDialog($w)){Set-Staged $dlg.FileName}
+ }finally{$script:choosing=$false}
+}
 function Show-People {
  if(!$sub){$script:sub='联系人'}
  $row=Add-Row $Body
@@ -542,16 +551,22 @@ function Show-People {
  if($sub -eq '传文件'){
   $box=Add-Card $Body
   if($staged){
-   Add-Label $box ([IO.Path]::GetFileName($staged)) 'Ink' 15
-   Add-Label $box '选择下方同事，确认后发送' 'Muted'
-   if(!$sending){Add-Action $box '移除' {$script:staged='';Show-Page '同事' '传文件'}}
+   $name=[IO.Path]::GetFileName($staged)
+   Add-Label $box $name 'Ink' 15
+   if($transferNote){Add-Label $box $transferNote $(if($sending){'Mint'}else{'Caution'})}
+   if(!$sending){
+    $actions=Add-Row $box
+    Add-Action $actions '更换文件' {Pick-File}
+    Add-Action $actions '移除' {$script:staged='';$script:transferNote='';Show-Page '同事' '传文件'}
+   }
   }else{
-   Add-Label $box '拖入文件或 Skill 文件夹' 'Ink' 15
-   Add-Label $box '每次一项，最多 16 MiB。收到的文件不会自动运行。' 'Muted'
-   Add-Action $box '选择文件' {
-    $script:choosing=$true
-    try{$dlg=New-Object Microsoft.Win32.OpenFileDialog;if($dlg.ShowDialog($w)){Set-Staged $dlg.FileName}}finally{$script:choosing=$false}
-   } $null $true
+   $line=[Windows.Controls.DockPanel]::new()
+   [void]$box.Children.Add($line)
+   Add-Action $line '选择文件' {Pick-File}
+   $line.Children[0].Style=$w.Resources['PrimaryAction']
+   [Windows.Controls.DockPanel]::SetDock($line.Children[0],'Right')
+   Add-Label $line '拖入文件或 Skill 文件夹' 'Ink' 15
+   Add-Label $box '每次 1 项 · 最大 16 MiB · 收件后不会自动运行' 'Muted' 12
   }
   Add-Action $Body '按同事查看文件' {
    $dir=Join-Path $HOME 'Downloads\Mempool'
@@ -679,14 +694,41 @@ function Show-Roster {
   if($files){Add-Action $people '先连接一位同事' {Show-Page '同事'} $null $true}
   return
  }
- Add-Label $people $(if($files){'接收人'}else{"已绑定 · $($rows.Count)"}) 'Muted' 12
+ if($files){
+  if($sending){return}
+  $online=@($rows|Where-Object{$_.canSend})
+  if(!$staged){
+   Add-Pair $people '可接收的同事' "$($online.Count) 人"
+   if($online.Count){Add-Label $people (($online.label) -join '、') 'Muted'}
+   return
+  }
+  if(!$online.Count){
+   Add-Label $people '文件已保留。等对方打开胶囊，刷新后再选收件人。' 'Muted'
+   Add-Action $people '刷新连接' {send 'list'} $null $true
+   return
+  }
+  Add-Label $people '选择收件人' 'Ink' 15
+  Add-Label $people '核对设备编号，确认后发送原件。请先移除敏感内容。' 'Muted' 12
+  $grid=Add-Row $people 3
+  foreach($r in $online){
+   $suffix=$r.id.Substring([Math]::Max(0,$r.id.Length-6))
+   $number=if(@($rows|Where-Object{$_.label -eq $r.label}).Count -gt 1){"核对 · $suffix"}else{$suffix}
+   Add-Action $grid "$($r.label) · $number" {Send-Staged $this.Tag} $r
+   $person=$grid.Children[$grid.Children.Count-1]
+   $person.SetResourceReference([Windows.Controls.Button]::BackgroundProperty,'Card')
+   $person.HorizontalContentAlignment='Stretch'
+   $person.ToolTip="$($r.label) · $($r.id)"
+   $person.ContentTemplate=$w.Resources['FileRecipient']
+   $person.Content=@{initial=[Globalization.StringInfo]::GetNextTextElement([string]$r.label);name=$r.label;number=$number}
+  }
+  return
+ }
+ Add-Label $people "已绑定 · $($rows.Count)" 'Muted' 12
  foreach($r in $rows){
   $suffix=$r.id.Substring([Math]::Max(0,$r.id.Length-6))
-  $hint=if($files){if(!$r.canSend){'等待连接'}elseif($sending){'发送中…'}elseif(!$staged){'可接收'}else{'发送给这位同事'}}elseif($r.canAsk){'查授权笔记  ›'}else{'未开放查询'}
-  $parent=if($files){$people}else{Add-Card $people}
-  Add-Action $parent $r.label {
-   if($sub -eq '传文件'){Send-Staged $this.Tag}else{Show-Query $this.Tag}
-  } $r $false "$suffix   ·   $hint"
+  $hint=if($r.canAsk){'查授权笔记  ›'}else{'未开放查询'}
+  $parent=Add-Card $people
+  Add-Action $parent $r.label {Show-Query $this.Tag} $r $false "$suffix   ·   $hint"
   $person=$parent.Children[$parent.Children.Count-1]
   $avatar=[Windows.Controls.Border]::new()
   $avatar.Width=36;$avatar.Height=36;$avatar.CornerRadius=18;$avatar.Margin='4,0,8,0'
@@ -700,37 +742,58 @@ function Show-Roster {
   $desc=$person.Content;$person.Content=$null
   [void]$tile.Children.Add($avatar);[void]$tile.Children.Add($desc)
   $person.Content=$tile
-  $person.IsEnabled=if($files){$r.canSend -and $staged -and !$sending}else{[bool]$r.canAsk}
-  if(!$files){
-   $row=Add-Row $parent
-   Add-Action $row '查共享笔记' {Show-Query $this.Tag} $r $true
-   $row.Children[0].IsEnabled=[bool]$r.canAsk
-   Add-Action $row '传文件' {Show-Page '同事' '传文件'}
-   $scope=if($r.layers.Count -eq 4){'全部知识库'}elseif($r.layers.Count -or $r.selected){'部分知识库'}else{'未开放'}
-   Add-Pair $parent '我共享给对方' $scope
-   Add-Pair $parent '对方共享给我' $(if($r.canAsk){'已授权查询'}else{'暂不可查询'}) 'Muted'
-   $row=Add-Row $parent 3
-   Add-Action $row '共享设置' {Show-Share $this.Tag} $r
-   foreach($key in 'outgoing','history'){
-    $title=if($key -eq 'outgoing'){'我查对方'}else{'对方查我'}
-    Add-Action $row "$title $($r.$key.Count)" { $script:sub='记录';Show-Receipts $this.Tag.id $this.Tag.key } @{id=$r.id;key=$key}
-   }
+  $person.IsEnabled=[bool]$r.canAsk
+  $row=Add-Row $parent
+  Add-Action $row '查共享笔记' {Show-Query $this.Tag} $r $true
+  $row.Children[0].IsEnabled=[bool]$r.canAsk
+  Add-Action $row '传文件' {Show-Page '同事' '传文件'}
+  $scope=if($r.layers.Count -eq 4){'全部知识库'}elseif($r.layers.Count -or $r.selected){'部分知识库'}else{'未开放'}
+  Add-Pair $parent '我共享给对方' $scope
+  Add-Pair $parent '对方共享给我' $(if($r.canAsk){'已授权查询'}else{'暂不可查询'}) 'Muted'
+  $row=Add-Row $parent 3
+  Add-Action $row '共享设置' {Show-Share $this.Tag} $r
+  foreach($key in 'outgoing','history'){
+   $title=if($key -eq 'outgoing'){'我查对方'}else{'对方查我'}
+   Add-Action $row "$title $($r.$key.Count)" { $script:sub='记录';Show-Receipts $this.Tag.id $this.Tag.key } @{id=$r.id;key=$key}
   }
  }
 }
 function Set-Staged($path){
  if($sending){return}
- $script:staged=$path
+ $script:staged=$path;$script:transferNote=''
  Set-Open $true
  Show-Page '同事' '传文件'
  send 'list'
+}
+function Finish-Transfer($code){
+ $script:sending=$false
+ if($code -ceq 'SAVED'){
+  $script:staged='';$script:transferNote='';fileNotice '对方已保存文件'
+ }else{
+  $script:transferNote=switch($code){
+   BUSY {'对方忙，请稍后重试'}
+   OFFLINE {'对方离线，请刷新连接'}
+   REFUSED {'连接被拒绝，请双方更新并重启胶囊'}
+   INVALID {'请选择非空、16 MiB 内的普通文件或安全的 Skill 目录'}
+   DECLINED {'对方未接收或邀请已过期'}
+   default {'未确认送达，请先让对方检查已收文件'}
+  }
+  fileNotice $transferNote
+ }
+ if($sub -eq '传文件'){Show-Page '同事' '传文件'}
 }
 function Send-Staged($peer){
  if($sending -or !$staged -or !$peer.canSend){return}
  $script:choosing=$true
  try{
-  if([Windows.MessageBox]::Show($w,"原样发送 $staged 给 $($peer.label) · $($peer.id)？请检查敏感信息。",'确认发送','YesNo','Question','No') -eq 'Yes'){
-   $script:sending=$true;send 'send' $staged $peer.id;Show-Page '同事' '传文件'
+  $path=$staged
+  $name=[IO.Path]::GetFileName($path)
+  if([Windows.MessageBox]::Show($w,"将 $name 原样发送给 $($peer.label) · $($peer.id)？请检查敏感信息。",'确认发送','YesNo','Question','No') -eq 'Yes'){
+   if($sending -or $path -cne $staged -or !($cache.list|Where-Object{$_.id -ceq $peer.id -and $_.label -ceq $peer.label -and $_.canSend})){
+    fileNotice '文件或收件人已变化，请重新选择';return
+   }
+   $script:transferNote="正在发送给 $($peer.label)，等待对方保存…"
+   $script:sending=$true;send 'send' $path $peer.id;Show-Page '同事' '传文件'
   }
  }finally{$script:choosing=$false}
 }
@@ -1512,13 +1575,7 @@ function render($msg){
    if($v -is [bool]){fileNotice '已收到文件 · 打开下载目录' $true}
    else{fileNotice "$($v.sender) 发来文件`n$($v.file)" $v.folder}
   }
-  send {
-   $script:sending=$false
-   if($v -eq 'SAVED'){$script:staged='';fileNotice '对方已保存文件'}
-   elseif($v -eq 'BUSY'){fileNotice '对方忙，请稍后重试'}
-   else{fileNotice '未确认送达，请先核对收件情况'}
-   if($sub -eq '传文件'){Show-Page '同事' '传文件'}
-  }
+  send {Finish-Transfer $v}
   ask {send 'list';$script:askBusy=$false;if($peerID -eq $v.id){$answer.Text=$v.answer}}
   update {$Status.Text=if([version]$v -gt [version]$version){"可更新至 $v · 打开发布页"}else{"已是最新版 $version"}}
   error {
@@ -1531,7 +1588,7 @@ function render($msg){
     tasktrace {if($traceID -and $page -eq '工作台' -and $sub -eq '任务'){if($deskWindow){Reset-Inspector};fileNotice '任务无法读取，请刷新看板'}}
     desk {if($page -eq '工作台' -and $sub -notin '任务','节点'){$Body.Children.Clear();Add-Action $Body '未能读取工作台 · 重试' {send 'desk' 'scan'}}}
     receive {fileNotice '文件接收未完成'}
-    send {$script:sending=$false;fileNotice '未确认送达，请检查连接';if($sub -eq '传文件'){Show-Roster}}
+    send {Finish-Transfer 'UNCONFIRMED'}
     ask {send 'list';$script:askBusy=$false;fileNotice '查询失败，请检查授权与连接';if($peerID){$answer.Text='查询未完成'}}
     engines {fileNotice '无法读取引擎，可尝试关键词'}
     connect {
@@ -1659,10 +1716,30 @@ if($Check){
  Invoke-Click $people.Children[1].Child.Children[0]
  render @{kind='ask';data=@{id='two';answer='wrong peer'}}
  if($answer.Text){throw 'Peer isolation'}
+ Show-Page '同事' '传文件'
+ Capture-Panel 'files-empty'
  Set-Staged 'sample.txt'
- if($lastAction -eq 'send' -or !$people.Children[2].IsEnabled){throw 'Stage before send'}
+ if($lastAction -eq 'send' -or $people.Children[2].Children.Count -ne 2){throw 'Stage before send'}
  $options.Dark=$true;Set-Theme
  Capture-Panel 'files'
+ $cache.list[1].label=$cache.list[0].label
+ Show-Roster
+ if($people.Children[2].Children[1].Content.number -notlike '核对*'){throw 'Duplicate receiver'}
+ Capture-Panel 'files-same'
+ $script:sending=$true;$script:transferNote='正在发送给设计组，等待对方保存…'
+ Show-Page '同事' '传文件'
+ render @{kind='received';data=$true}
+ if(!$sending -or $people.Children.Count -or !$staged){throw 'Incoming interrupted outgoing'}
+ render @{kind='send';data='INVALID'}
+ if(!$staged -or $sending -or $transferNote -notmatch '16 MiB'){throw 'Missing invalid file reason'}
+ render @{kind='send';data='UNCONFIRMED'}
+ if(!$staged -or $transferNote -notmatch '未确认'){throw 'Unconfirmed file cleared'}
+ $Receipt.Visibility='Collapsed'
+ Capture-Panel 'files-failure'
+ render @{kind='send';data='SAVED'}
+ if($staged -or $transferNote){throw 'Stale status after delivery'}
+ $cache.list[1].label='Lin'
+ $Receipt.Visibility='Collapsed';$Status.Text='Mempool'
  Show-Page '概览'
  Capture-Panel 'overview-dark'
  Show-Page '记忆' '审核'

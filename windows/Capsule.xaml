@@ -64,6 +64,15 @@
     <Path Grid.Column="2" Grid.ColumnSpan="2" Margin="0,14,0,0" VerticalAlignment="Top" Stroke="{DynamicResource Muted}" StrokeThickness="1" Data="M0,4 H32 M28,0 L32,4 28,8"/>
    </Grid>
   </DataTemplate>
+  <DataTemplate x:Key="FileRecipient">
+   <StackPanel Margin="0,4">
+    <Border HorizontalAlignment="Center" Width="36" Height="36" CornerRadius="18" Background="{DynamicResource Wash}">
+     <TextBlock Text="{Binding [initial]}" FontSize="16" Foreground="{DynamicResource Mint}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <TextBlock Text="{Binding [name]}" TextAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,5,0,2"/>
+    <TextBlock Text="{Binding [number]}" TextAlignment="Center" Foreground="{DynamicResource Muted}" FontSize="12"/>
+   </StackPanel>
+  </DataTemplate>
   <DataTemplate x:Key="RoleLine">
    <DockPanel LastChildFill="True" Margin="4,0">
     <Border DockPanel.Dock="Right" CornerRadius="8" Width="148" Background="{DynamicResource Base}" Padding="12,6">
