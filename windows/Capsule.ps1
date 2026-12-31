@@ -755,7 +755,11 @@ function Show-NodeMatches {
  }
  if(!$skillRows.Children.Count){Add-Label $skillRows '没有匹配的 Skill。请检查本机安装后重新打开。' 'Muted'}
 }
+function Test-LocalSuggestion {
+ return $nodeID -eq 'default' -and !$nodeDraft.assignment -and $nodeDraft.suggested -and $nodeDraft.available.Count -lt 3
+}
 function Current-Route {
+ if(Test-LocalSuggestion){return $nodeDraft.suggested.PSObject.Copy()}
  if($nodeDraft.assignment){return $nodeDraft.assignment}
  $cr=$nodeDraft.review -eq 'claude'
  return [pscustomobject]@{design='agy';develop='codex';review=$(if($cr){'claude'}else{'agy'});verify=$(if($cr){'agy'}else{'claude'})}
@@ -792,9 +796,9 @@ function Role-Problem($role,$agent,$route){
 }
 function Show-Assignments($card){
  $n=$nodeDraft
- $localSuggestion=!$n.assignment -and $n.suggested -and $n.available.Count -lt 3
+ $localSuggestion=Test-LocalSuggestion
  $needsTools=!$n.assignment -and !$n.suggested -and $n.available.Count -lt 2
- $r=if($localSuggestion){$n.suggested}else{Current-Route}
+ $r=Current-Route
  $row=Add-Row $card
  Add-Label $row "已找到 $($n.available.Count) 个命令行工具" 'Ink'
  $row.Children[0].VerticalAlignment='Center'
@@ -833,7 +837,7 @@ function Show-Assignments($card){
    $reason=Role-Problem $role $key $r
    $mark=if($current -eq $key){'✓  '}else{''}
    Add-Action $list ($mark+$aiLabels[$key]) {
-    $route=if(!$nodeDraft.assignment -and $nodeDraft.suggested -and $nodeDraft.available.Count -lt 3){$nodeDraft.suggested.PSObject.Copy()}else{Current-Route}
+    $route=Current-Route
     $field=$this.Tag.role
     if(Role-Problem $field $this.Tag.agent $route){return}
     $route.$field=$this.Tag.agent
@@ -871,6 +875,8 @@ function Show-Nodes($plugins=$false,$people=$false){
  $n=$nodeDraft
  $saveRow=$Body
  $globalNodes=$nodeID -eq 'default'
+ $recommend=!$plugins -and (Test-LocalSuggestion)
+ $incomplete=!$plugins -and $globalNodes -and !$n.assignment -and !$n.suggested -and $n.available.Count -lt 2
  $row=Add-Row $Body $(if($globalNodes){3}else{2})
  Add-Action $row '‹  任务看板' {Show-Page '工作台'}
  Add-Label $row '协作节点' 'Ink' 16
@@ -948,7 +954,9 @@ function Show-Nodes($plugins=$false,$people=$false){
   }
   $Body.Children[$Body.Children.Count-1].IsEnabled=($n.fixes -gt 0)
   Add-Label $Body $(if(!$n.fixes){'返修已关闭。提高次数上限后，才能开启发测后返修。'}else{'审查与发测共用次数，环境异常会暂停。返修会修改本地代码并消耗额度，提交和发测需分别确认。'}) 'Muted' 12
-  if(!$n.assignment){
+  if($recommend){Add-Label $Body '按本机可用的 AI 推荐，保存后生效。' 'Muted'}
+  if($incomplete){Add-Label $Body '预设分工 · 还需配置 AI' 'Caution'}
+  if(!$n.assignment -and !$recommend){
   $saveRow=Add-Row $Body 3
   Add-Action $saveRow '复制模板' {
    try{[Windows.Clipboard]::SetText(($nodeDraft|Select-Object review,fixes,onFailure|ConvertTo-Json -Compress));fileNotice '已复制执行路线'}catch{fileNotice '无法访问剪贴板'}
@@ -966,10 +974,11 @@ function Show-Nodes($plugins=$false,$people=$false){
   }
  }
  if(Node-Problem){Add-Label $Body "AI 分工 · $(Node-Problem)" 'Ink'}
- Add-Action $saveRow $(if($nodeID -eq 'default'){'保存设置'}else{'应用到此任务'}) {
+ Add-Action $saveRow $(if($recommend){'采用推荐并保存'}elseif($incomplete){'仅保存偏好'}elseif($globalNodes){'保存设置'}else{'应用到此任务'}) {
+  if($this.Tag){$script:nodeDraft.assignment=$nodeDraft.suggested.PSObject.Copy()}
   $this.IsEnabled=$false
   Save-NodeConfig
- }
+ } $recommend
  $saveRow.Children[$saveRow.Children.Count-1].Style=$w.Resources['PrimaryAction']
  $saveRow.Children[$saveRow.Children.Count-1].IsEnabled=!(Node-Problem)
 }
@@ -1145,7 +1154,7 @@ function Show-Trace($session,$verbose,$limit=20){
   if($item.actor){
    $key=if($item.actor -eq 'antigravity'){'agy'}else{$item.actor}
    $actor=$aiLabels[$key]
-   if($actor -and $title -notlike "*$actor*"){
+   if($actor -and $title -cnotlike "*$actor*"){
     $title=$title -replace (' · '+[regex]::Escape($key)+'(?= · |$)'),''
     $title+=" · $actor"
    }
@@ -1611,7 +1620,15 @@ if($Check){
  $confirm=$Body.Children[$Body.Children.Count-1]
  if($nodeDraft.assignment -or $confirm.Content -ne '采用推荐并保存'){throw 'Do not apply a suggestion without a click'}
  Capture-Panel 'roles-two'
- Invoke-Click $confirm
+ Show-Nodes
+ $confirm=$Body.Children[$Body.Children.Count-1]
+ $lane=$Body.Children[2].Child.Children[0]
+ if($nodeDraft.assignment -or $confirm.Content -ne '采用推荐并保存' -or $lane.DataContext.verify -ne 'Claude Code'){throw 'Keep the two-provider route in preview'}
+ Capture-Panel 'route-two'
+ Show-Nodes $true
+ if($nodeDraft.assignment -or $Body.Children[$Body.Children.Count-1].Content -ne '保存设置'){throw 'Plugin save must not silently adopt a route'}
+ Show-Nodes
+ Invoke-Click $Body.Children[$Body.Children.Count-1]
  if((Node-Problem) -or $nodeDraft.assignment.verify -ne 'claude'){throw 'Two-provider route'}
  $nodeDraft.available=@()
  Show-Nodes -people $true
@@ -1654,11 +1671,12 @@ if($Check){
  if($lastAction -ne 'tasktrace' -or $traceID -ne 'demo'){throw 'Task selection'}
  render @{kind='tasktrace';data=@{taskID='wrong';session='Wrong'}}
  if($inspector.Children.Count -ne 1){throw 'Stale trace'}
+ $tick=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
  render @{kind='tasktrace';data=@{taskID='demo';session='支付超时后允许重试';summary='已完成复核 · 待确认提交';items=@(
-  @{time=1000;actor='antigravity';title='方案设计 · agy';kind='chat';detail='明确超时后先核对订单状态，避免重复扣款。'},
-  @{time=20000;actor='codex';title='开发与测试 · Codex';kind='chat';detail='增加订单幂等检查和超时重试测试。'},
-  @{time=90000;actor='claude';title='代码审查 · claude';kind='chat';detail='已核对并发重试与失败回执。'})}}
- if($inspector.Children.Count -lt 7 -or $inspector.Children[6].DataContext.title -ne '代码审查 · Claude Code' -or $matchesPanel.Children.Count -lt 2){throw 'Missing inspector'}
+  @{time=($tick-260000);actor='antigravity';title='方案设计 · agy';kind='chat';detail='明确超时后先核对订单状态，避免重复扣款。'},
+  @{time=($tick-190000);actor='codex';title='开发与测试 · Codex';kind='chat';detail='增加订单幂等检查和超时重试测试。'},
+  @{time=($tick-50000);actor='claude';title='代码审查 · claude';kind='chat';detail='已核对并发重试与失败回执。'})}}
+ if($inspector.Children.Count -lt 7 -or $inspector.Children[4].DataContext.title -cne '方案设计 · AGY' -or $inspector.Children[6].DataContext.title -ne '代码审查 · Claude Code' -or $matchesPanel.Children.Count -lt 2){throw 'Missing inspector'}
  Capture-Panel 'workbench-dark' $deskWindow
  $options.Dark=$false;Set-Theme
  Capture-Panel 'workbench-light' $deskWindow
