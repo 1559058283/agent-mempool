@@ -1167,8 +1167,11 @@ if($Check){
  Capture-Panel 'pause'
  1..3|ForEach-Object {Invoke-Click $Body.Children[4].Children[1].Children[2]}
  if($nodeDraft.fixes -ne 3 -or $Body.Children[4].Children[1].Children[2].IsEnabled){throw 'Max fix limit'}
- Invoke-Click $Body.Children[6].Children[2]
+ $actions=$Body.Children[$Body.Children.Count-1]
+ $saveButton=$actions.Children|Where-Object {$_.Content -eq '保存设置'}
+ Invoke-Click $saveButton
  if($lastAction -ne 'saveNodes'){throw 'Save execution route'}
+ $script:lastAction=''
  Invoke-Click $Body.Children[2].Children[1]
  Capture-Panel 'plugins'
  $options.Dark=$false;Set-Theme
