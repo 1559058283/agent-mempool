@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName PresentationFramework
 [xml]$layout=Get-Content (Join-Path $PSScriptRoot 'Capsule.xaml') -Raw -Encoding UTF8
 $w=[Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($layout))
-foreach($n in 'Panel Bar Body OpenDesk Nav Status Summary Receipt Reload Fold Pin ExitButton Scroller Review ReviewTitle ReviewFilter Topics Reading Decisions Approve Reject ReviewScroll'.Split(' ')){
+foreach($n in 'Panel Bar Body OpenDesk Nav Status Summary Receipt Reload Fold Pin ExitButton Scroller Review ReviewTitle ReviewFilter Topics Reading Decisions Approve Reject ReviewScroll DecisionEffect'.Split(' ')){
  Set-Variable -Name $n -Value $w.FindName($n)
 }
 $version=(Get-Content (Join-Path $PSScriptRoot 'version.txt') -Raw).Trim()
@@ -312,7 +312,7 @@ function Show-Settings {
  Add-Action $Body '打开 Windows 发布页' {Start-Process 'https://github.com/1559058283/agent-mempool/releases/latest'}
 }
 function Read-Copy($value){
- return (([string]$value -replace '(?m)^\s*(?:#{1,6}\s+|[-*]\s+|\d+\.\s+)','' -replace '\*\*|`|</?(USER_REQUEST|ADDITIONAL_METADATA)>','' -replace '\[([^\]]+)\]\([^)]+\)','$1').Trim())
+ return (([string]$value -replace '(?is)<ADDITIONAL_METADATA\b.*$','' -replace '(?m)^\s*(?:#{1,6}\s+|[-*]\s+|\d+\.\s+)','' -replace '\*\*|`|</?(USER_REQUEST|ADDITIONAL_METADATA)>','' -replace '\[([^\]]+)\]\([^)]+\)','$1').Trim())
 }
 function Add-Disclosure($parent,$label,$text){
  $exp=[Windows.Controls.Expander]::new()
@@ -324,9 +324,9 @@ function Add-Disclosure($parent,$label,$text){
 }
 function Show-Topics {
  $Topics.Children.Clear();$Reading.Children.Clear();$ReviewScroll.ScrollToTop()
- $items=@($cache.reviews|Where-Object{$_ -and ("$($_.title) $($_.repo)").IndexOf($ReviewFilter.Text.Trim(),[StringComparison]::OrdinalIgnoreCase) -ge 0})
+ $items=@($cache.reviews|Where-Object{$_ -and ("$($_.title) $($_.repo) $($_.body)").IndexOf($ReviewFilter.Text.Trim(),[StringComparison]::OrdinalIgnoreCase) -ge 0})
  $ReviewTitle.Text="记忆建议  ·  $($items.Count)"
- $Decisions.Visibility='Collapsed'
+ $Decisions.Visibility='Collapsed';$DecisionEffect.Text=''
  if(!$items.Count){
   Add-Label $Reading $(if($ReviewFilter.Text){'没有匹配的建议'}else{'暂无待审核建议'}) 'Muted'
   return
@@ -340,23 +340,60 @@ function Show-Topics {
   Add-Action $Topics $topic {$script:selectedDraft=$this.Tag;Show-Topics} $item.id $selected "$($labels[$item.action])  ·  $($item.repo)"
   if($selected){$d=$item}
  }
- Add-Pair $Reading $d.repo $(if($d.verified){'来源已核验'}else{'来源待核实'}) 'Muted'
- $content=Read-Copy $d.body
- $lead=($content -split '[。\r\n]'|Where-Object{$_.Trim()}|Select-Object -First 1)
- if(!$lead -or $lead.Length -gt 120){$lead=Read-Copy $d.title}
- $box=Add-Card $Reading
- $box.Parent.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Wash')
- Add-Label $box '结论' 'Mint'
- Add-Label $box ($lead -replace '^(核心)?结论[：:]\s*','') 'Ink' 15
- $rest=if($content.StartsWith($lead)){$content.Substring($lead.Length).TrimStart([char[]]"。 `r`n")}else{$content}
- if($rest){
-  Add-Label $Reading '适用条件与说明' 'Muted'
-  Add-Label $Reading $(if($rest.Length -gt 180){$rest.Substring(0,180)+'…'}else{$rest})
+ $meta=if($d.verified){'已定位源码'}elseif($d.evidence.Count){'请核对证据'}else{'无附加证据'}
+ Add-Pair $Reading $(if($d.repo){$d.repo}else{'个人知识库'}) $meta 'Muted'
+ $copy=Read-Copy $d.body
+ $title=Read-Copy $d.title
+ $parts=@($copy -split '[。\r\n]'|ForEach-Object{$_.Trim()}|Where-Object{$_})
+ $lead=$null
+ $kind='会话摘录'
+ if($d.action -eq 'PRUNE'){$lead=$title;$kind='拟停用'}
+ else{
+  $match=[regex]::Match($copy,'(?:^|[。\r\n])\s*(?:核心)?结论(?:[：:]|\s*\r?\n)\s*([^。\r\n]+)')
+  if($match.Success){$lead=$match.Groups[1].Value.Trim();$kind='结论'}
+  elseif($parts.Count){$lead=$parts[0]}
+  else{$lead=$title;$kind='主题'}
  }
- if($d.reason){Add-Label $Reading '原因' 'Muted';Add-Label $Reading (Read-Copy $d.reason)}
- if($d.before){Add-Disclosure $Reading $(if($d.action -eq 'ADD_RULE'){'相关旧卡 · 将保留'}else{'原有内容'}) (Read-Copy $d.before)}
+ if($title -and $title -ne $lead -and $title.Length -le 42){Add-Label $Reading $title 'Ink' 15}
+ $change=$d.before -and $d.action -in 'SUPERSEDE','UPDATE_CARD'
+ if($change){
+  $pair=Add-Row $Reading
+  $old=Add-Card $pair
+  $old.Parent.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Base')
+  $old.Parent.Margin='0,0,4,0'
+  Add-Label $old '原记忆' 'Muted'
+  $before=Read-Copy $d.before
+  Add-Label $old $before
+  $box=Add-Card $pair
+  $box.Parent.Margin='4,0,0,0'
+ }else{$box=Add-Card $Reading}
+ $box.Parent.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Wash')
+ Add-Label $box $(if($change){'建议改为'}else{$kind}) 'Mint'
+ Add-Label $box $lead 'Ink' 15
+ $supplement=@()
+ foreach($part in $parts){
+  if(($part -replace '^(核心)?结论[：:]\s*','') -eq $lead -or $part -match '^(核心)?结论[：:]?$'){continue}
+  if($part -match '^(适用条件|适用范围|条件|限制|不适用|例外|风险|注意事项|原因|根因|依据|验证)[：:]\s*(.+)$'){
+   $name=$Matches[1];$value=$Matches[2]
+   Add-Label $Reading $name $(if($name -in '风险','不适用','例外','限制','注意事项'){'Caution'}else{'Muted'})
+   Add-Label $Reading $value
+  }else{$supplement+=$part}
+ }
+ $why=Read-Copy $d.reason
+ if($why -and !$why.StartsWith('本机自动摘录') -and $why -ne $lead -and !$copy.Contains($why)){Add-Label $Reading '提议原因' 'Muted';Add-Label $Reading $why}
+ if($supplement.Count){Add-Label $Reading ($supplement -join '。')}
+ if($d.before -and !$change){
+  if($d.action -eq 'PRUNE'){Add-Label $Reading '原记忆' 'Muted';Add-Label $Reading (Read-Copy $d.before)}
+  else{Add-Disclosure $Reading '相关记忆 · 保留原文' (Read-Copy $d.before)}
+ }
  if($d.evidence.Count){Add-Disclosure $Reading "查看证据 · $($d.evidence.Count)" ($d.evidence -join "`n")}
- Add-Disclosure $Reading '查看完整建议' "$($d.title)`n$($d.body)"
+ Add-Disclosure $Reading '核对原文' "$($d.title)`n$($d.body)`n$($d.reason)"
+ $DecisionEffect.Text=switch($d.action){
+  'SUPERSEDE' {'新记忆将替代旧卡，旧卡保留但不再默认检索。'}
+  'PRUNE' {'停用后保留原文，默认检索将跳过它。'}
+  'UPDATE_CARD' {'确认后更新原记忆。'}
+  default {'新增一条记忆，保留现有内容。'}
+ }
  $Approve.Content=$labels[$d.action];$Approve.Tag=$d.id;$Reject.Tag=$d.id
  $Decisions.Visibility='Visible';$Decisions.IsEnabled=!$deciding
 }
@@ -792,7 +829,7 @@ function Show-Assignments($card){
     $script:nodeDraft.assignment=$route
     Show-Nodes -people $true
     $i=[array]::IndexOf(@($roleNames.Keys),$field)
-    if($i -ge 0){[void]$Body.Children[3].Child.Children[$i+1].Children[0].Focus()}
+    if($i -ge 0){[void]$Body.Children[2].Child.Children[$i+1].Children[0].Focus()}
    } @{role=$role;agent=$key} ($current -eq $key)
    $item=$list.Children[$list.Children.Count-1];$item.Padding='1,4'
    if($reason){$item.IsEnabled=$false;$item.ToolTip=$reason;[Windows.Controls.ToolTipService]::SetShowOnDisabled($item,$true)}
@@ -808,7 +845,7 @@ function Show-Assignments($card){
  $issue=Node-Problem
  if($issue){Add-Label $Body $issue 'Caution'}
  elseif(!$n.suggested){Add-Label $Body '自动协作至少需要两个命令行工具。安装并登录后重新扫描。' 'Muted'}
- else{Add-Label $Body '只检查命令行入口，请先登录。设置用于新会话，对话中指定的分工优先。' 'Muted'}
+ else{Add-Label $Body '仅检测命令行，需自行登录。新会话可临时指定分工。' 'Muted'}
  Add-Action $Body '保存设置' {$this.IsEnabled=$false;Save-NodeConfig}
  $btn=$Body.Children[$Body.Children.Count-1]
  $btn.Style=$w.Resources['PrimaryAction'];$btn.IsEnabled=!$issue
@@ -817,11 +854,15 @@ function Show-Nodes($plugins=$false,$people=$false){
  $Body.Children.Clear()
  $n=$nodeDraft
  $saveRow=$Body
- $row=Add-Row $Body
+ $globalNodes=$nodeID -eq 'default'
+ $row=Add-Row $Body $(if($globalNodes){3}else{2})
  Add-Action $row '‹  任务看板' {Show-Page '工作台'}
  Add-Label $row '协作节点' 'Ink' 16
- Add-Label $Body $nodeTitle 'Muted'
- if($nodeID -eq 'default'){
+ $row.Children[1].TextAlignment='Center'
+ if(!$globalNodes){Add-Label $Body $nodeTitle 'Muted'}
+ if($globalNodes){
+  Add-Label $row $nodeTitle 'Muted'
+  $row.Children[2].TextAlignment='Right';$row.Children[2].VerticalAlignment='Center'
   $row=Add-Row $Body 3
   Add-Action $row 'AI 分工' {Show-Nodes -people $true} $null $people
   Add-Action $row '执行路线' {Show-Nodes} $null (!$plugins -and !$people)
@@ -850,10 +891,16 @@ function Show-Nodes($plugins=$false,$people=$false){
   $lane=$w.Resources['TeamRoute'].LoadContent()
   $route=Current-Route
   $names=@{codex='Codex';claude='Claude Code';agy='AGY'}
-  $lane.DataContext=@{develop=$names[$route.develop];review=$names[$route.review];verify=$names[$route.verify]}
+  $lane.DataContext=@{design=$names[$route.design];develop=$names[$route.develop];review=$names[$route.review];verify=$names[$route.verify]}
+  $steps=@('方案设计','开发与测试','独立审查','最终复核')
+  if(!$globalNodes){
+   $lane.ColumnDefinitions[0].Width=0
+   $lane.Children[0].Visibility='Collapsed';$lane.Children[4].Visibility='Collapsed'
+   $steps=$steps[1..3]
+  }
   [void]$card.Children.Add($lane)
-  $row=Add-Row $card 3
-  foreach($label in '开发与测试','独立审查','最终复核'){Add-Label $row $label 'Muted';$row.Children[$row.Children.Count-1].TextAlignment='Center'}
+  $row=Add-Row $card $steps.Count
+  foreach($label in $steps){Add-Label $row $label 'Muted';$row.Children[$row.Children.Count-1].TextAlignment='Center'}
   $row=Add-Row $card
   Add-Label $row $(if($n.fixes){"未通过交回 $($names[$route.develop])"}else{'未通过时暂停'}) 'Mint'
   $row.Children[0].VerticalAlignment='Center'
@@ -1294,7 +1341,7 @@ function render($msg){
    switch($v){
     sharing {$script:sharing=$false;fileNotice '未确认权限变更，请检查连接后重试';send 'list'}
     decide {$script:deciding=$false;fileNotice '未确认写入，请重新核对建议与来源';send 'reviews'}
-    reviews {$ReviewTitle.Text='读取失败，请刷新';$Decisions.Visibility='Collapsed'}
+    reviews {$ReviewTitle.Text='读取失败，请刷新';$Decisions.Visibility='Collapsed';$DecisionEffect.Text=''}
     tasks {$script:taskBusy=$false;fileNotice '未确认操作结果，请刷新任务后再试'}
     {$_ -in 'nodes','saveNodes'} {fileNotice '请核对任务阶段、自定义分工与本机插件后重试';if($sub -eq '节点'){Show-Page '工作台'}}
     tasktrace {if($deskWindow -and $traceID){Reset-Inspector};fileNotice '任务无法读取，请刷新看板'}
@@ -1365,14 +1412,19 @@ if($Check){
  if($lastAction -ne 'detail'){throw 'Note selection'}
  Show-Page '记忆' '审核'
  render @{kind='reviews';data=@(
-  @{id='a';repo='checkout';title='付款超时后的重试规则';action='SUPERSEDE';body="**网络超时后，先核对首笔付款结果**。`n订单仍在处理中";reason='首次请求可能已扣款';before='付款超时后立即重试。';evidence=@('支付流程说明')},
+  @{id='a';repo='checkout';title='付款超时后的重试规则';action='SUPERSEDE';body="适用条件：订单仍在处理中。`n**结论**：网络超时后，先核对首笔付款结果。`n风险：首次请求可能已扣款。";reason='首次请求可能已扣款';before='付款超时后立即重试。';evidence=@('支付流程说明')},
   @{id='b';repo='checkout';title='核对退款回执';action='ADD_RULE';body='核对当前退款进度。';evidence=@()})}
  if($selectedDraft -ne 'a' -or $Approve.Content -ne '替换旧卡'){throw 'Review detail'}
+ if((Read-Copy '<USER_REQUEST>order_id</USER_REQUEST><ADDITIONAL_METADATA>hidden') -ne 'order_id'){throw 'Metadata exposed'}
+ if($Reading.Children[2].Children[1].Child.Children[1].Text -ne '网络超时后，先核对首笔付款结果' -or $DecisionEffect.Text -notlike '*旧卡保留*'){throw 'Review must prioritize explicit conclusion'}
  Capture-Panel 'review'
+ $options.Dark=$true;Set-Theme
+ Capture-Panel 'review-dark'
+ $options.Dark=$false;Set-Theme
  $ReviewFilter.Text='退款'
  if($Topics.Children.Count -ne 1 -or $Approve.Tag -ne 'b'){throw 'Review search'}
  $ReviewFilter.Text='没有该主题'
- if($Decisions.Visibility -ne 'Collapsed'){throw 'Stale review action'}
+ if($Decisions.Visibility -ne 'Collapsed' -or $DecisionEffect.Text){throw 'Stale review action'}
  $cache.list=@(@{label='设计组';id='one';layers=@('project','hot');canAsk=$true;canSend=$true;outgoing=@(@{at=123456;query='查询共享笔记';outcome='已收到回复';engine='basic'})},@{label='Lin';id='two';canAsk=$false;canSend=$true})
  Invoke-Click $Nav.Children[3]
  Invoke-Click $Body.Children[1]
@@ -1407,35 +1459,35 @@ if($Check){
  $options.Dark=$true;Set-Theme
  Invoke-Click $Body.Children[1].Children[1]
  render @{kind='nodes';data=[pscustomobject]@{target='default';available=@('codex','claude','agy');suggested=[pscustomobject]@{design='agy';develop='codex';review='claude';verify='agy'};review='claude';fixes=2;onFailure='repair';skills=@('issue-tracker');jira='issue-tracker';gitlab='';paas=''}}
- if($sub -ne '节点' -or $Body.Children.Count -lt 7 -or !$openPeople){throw 'Agent editor should open first'}
- Invoke-Click $Body.Children[2].Children[1]
+ if($sub -ne '节点' -or $Body.Children.Count -lt 6 -or !$openPeople){throw 'Agent editor should open first'}
+ Invoke-Click $Body.Children[1].Children[1]
  Capture-Panel 'nodes'
  $options.Dark=$false;Set-Theme
  Capture-Panel 'nodes-light'
  $options.Dark=$true;Set-Theme
- if($Body.Children[3].Child.Children[0].Children[1].Children[1].Text -ne 'Claude Code'){throw 'Route label'}
+ if($Body.Children[2].Child.Children[0].Children[2].Children[1].Text -ne 'Claude Code'){throw 'Route label'}
  if($Scroller.ScrollableHeight -gt 1){throw "Save below fold $($Scroller.ScrollableHeight)"}
- Invoke-Click $Body.Children[3].Child.Children[2].Children[1]
+ Invoke-Click $Body.Children[2].Child.Children[2].Children[1]
  if($nodeDraft.review -ne 'antigravity'){throw 'Review order'}
- 1..2|ForEach-Object {Invoke-Click $Body.Children[4].Children[1].Children[0]}
- if($nodeDraft.fixes -ne 0 -or $nodeDraft.onFailure -ne 'pause' -or $Body.Children[5].IsEnabled){throw 'Zero fix limit'}
+ 1..2|ForEach-Object {Invoke-Click $Body.Children[3].Children[1].Children[0]}
+ if($nodeDraft.fixes -ne 0 -or $nodeDraft.onFailure -ne 'pause' -or $Body.Children[4].IsEnabled){throw 'Zero fix limit'}
  Capture-Panel 'pause'
- 1..3|ForEach-Object {Invoke-Click $Body.Children[4].Children[1].Children[2]}
- if($nodeDraft.fixes -ne 3 -or $Body.Children[4].Children[1].Children[2].IsEnabled){throw 'Max fix limit'}
+ 1..3|ForEach-Object {Invoke-Click $Body.Children[3].Children[1].Children[2]}
+ if($nodeDraft.fixes -ne 3 -or $Body.Children[3].Children[1].Children[2].IsEnabled){throw 'Max fix limit'}
  $actions=$Body.Children[$Body.Children.Count-1]
  $saveButton=$actions.Children|Where-Object {$_.Content -eq '保存设置'}
  Invoke-Click $saveButton
  if($lastAction -ne 'saveNodes'){throw 'Save execution route'}
  $script:lastAction=''
- Invoke-Click $Body.Children[2].Children[0]
- Invoke-Click $Body.Children[4].Children[0]
- $rolesCard=$Body.Children[3].Child
+ Invoke-Click $Body.Children[1].Children[0]
+ Invoke-Click $Body.Children[3].Children[0]
+ $rolesCard=$Body.Children[2].Child
  Invoke-Click $rolesCard.Children[2].Children[0]
  if($rolesCard.Children[2].Children[1].Visibility -ne 'Visible' -or $rolesCard.Children[2].Children[1].Children[2].IsEnabled){throw 'Read-only roles'}
  Capture-Panel 'roles-chooser'
  Invoke-Click $rolesCard.Children[2].Children[1].Children[1]
  if($Body.Children[$Body.Children.Count-1].IsEnabled){throw 'Self review'}
- $rolesCard=$Body.Children[3].Child
+ $rolesCard=$Body.Children[2].Child
  Invoke-Click $rolesCard.Children[3].Children[0]
  if($rolesCard.Children[3].Children[1].Children[1].IsEnabled){throw 'Developer cannot review'}
  Invoke-Click $rolesCard.Children[3].Children[1].Children[0]
@@ -1443,11 +1495,12 @@ if($Check){
  Capture-Panel 'roles-dark'
  $options.Dark=$false;Set-Theme
  Capture-Panel 'roles-light'
+ if($Scroller.ScrollableHeight -gt 1){throw "AI settings exceed available space $($Scroller.ScrollableHeight)"}
  $options.Dark=$true;Set-Theme
  Invoke-Click $Body.Children[$Body.Children.Count-1]
  if($lastAction -ne 'saveNodes'){throw 'Save route'}
- Invoke-Click $Body.Children[4].Children[1]
- Invoke-Click $Body.Children[2].Children[2]
+ Invoke-Click $Body.Children[3].Children[1]
+ Invoke-Click $Body.Children[1].Children[2]
  Capture-Panel 'plugins'
  $options.Dark=$false;Set-Theme
  Capture-Panel 'plugins-light'
@@ -1455,15 +1508,30 @@ if($Check){
  $nodeDraft.gitlab='archived-source-control-integration-for-long-names'
  Show-Nodes $true
  Capture-Panel 'missing-plugin'
- if($Body.Children[3].Child.Children[1].Children[1].ToolTip -notlike '本机未找到*'){throw 'Missing local Skill'}
+ if($Body.Children[2].Child.Children[1].Children[1].ToolTip -notlike '本机未找到*'){throw 'Missing local Skill'}
  $nodeDraft.gitlab=''
- Invoke-Click $Body.Children[3].Child.Children[2].Children[1]
+ Invoke-Click $Body.Children[2].Child.Children[2].Children[1]
  Capture-Panel 'skills'
  $skillSearch.Text='tracker'
  Invoke-Click $skillRows.Children[0]
  if($nodeDraft.paas -ne 'issue-tracker'){throw 'Local Skill selection'}
  Invoke-Click $Body.Children[$Body.Children.Count-1]
  if($lastAction -ne 'saveNodes'){throw 'Save nodes'}
+ $script:nodeID='demo';$script:nodeTitle='核对订单回执'
+ Show-Nodes
+ Capture-Panel 'route-task'
+ if($Body.Children[2].Child.Children[0].Children[0].Visibility -ne 'Collapsed'){throw 'Design is not editable for existing tasks'}
+ $script:nodeID='default';$script:nodeTitle='新任务默认设置'
+ $nodeDraft.available=@('codex','claude')
+ $nodeDraft.suggested=[pscustomobject]@{design='claude';develop='codex';review='claude';verify='claude'}
+ $nodeDraft.assignment=$null
+ Show-Nodes -people $true
+ Invoke-Click $Body.Children[3].Children[0]
+ if((Node-Problem) -or $nodeDraft.assignment.verify -ne 'claude'){throw 'Two-provider route'}
+ Capture-Panel 'roles-two'
+ $nodeDraft.available=@()
+ Show-Nodes -people $true
+ if($Body.Children[$Body.Children.Count-1].IsEnabled){throw 'Missing providers must block explicit role saving'}
  Show-Page '工作台'
  $taskSearch.Text='核对'
  if($matchesPanel.Children.Count -ne 2){throw 'Search tasks'}

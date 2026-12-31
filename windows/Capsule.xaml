@@ -12,7 +12,7 @@
   <SolidColorBrush x:Key="Hover" Color="#E1E8E9"/>
   <DataTemplate x:Key="TeamRoute">
    <Grid Margin="0,6,0,0">
-    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
     <Grid.Resources>
      <Style TargetType="TextBlock">
       <Setter Property="TextAlignment" Value="Center"/><Setter Property="FontWeight" Value="SemiBold"/>
@@ -29,19 +29,24 @@
      </Style>
     </Grid.Resources>
     <StackPanel>
+     <Border><Path Data="M2,1 H11 L16,6 V19 H2 Z M11,1 V6 H16 M5,10 H13 M5,14 H10"/></Border>
+     <TextBlock Text="{Binding [design]}"/>
+    </StackPanel>
+    <StackPanel Grid.Column="1">
      <Border><Path Data="M6,3 L1,8 6,13 M13,3 L18,8 13,13 M11,1 L8,15"/></Border>
      <TextBlock Text="{Binding [develop]}"/>
     </StackPanel>
-    <StackPanel Grid.Column="1">
+    <StackPanel Grid.Column="2">
      <Border><Path Data="M14,7 A6.5,6.5 0 1 1 1,7 A6.5,6.5 0 1 1 14,7 M12,12 L17,17"/></Border>
      <TextBlock Text="{Binding [review]}"/>
     </StackPanel>
-    <StackPanel Grid.Column="2">
+    <StackPanel Grid.Column="3">
      <Border><Path Data="M2,9 L7,14 17,3"/></Border>
      <TextBlock Text="{Binding [verify]}"/>
     </StackPanel>
-    <Path Grid.ColumnSpan="2" Margin="0,14,0,0" VerticalAlignment="Top" Stroke="{DynamicResource Muted}" StrokeThickness="1" Data="M0,4 H48 M44,0 L48,4 44,8"/>
-    <Path Grid.Column="1" Grid.ColumnSpan="2" Margin="0,14,0,0" VerticalAlignment="Top" Stroke="{DynamicResource Muted}" StrokeThickness="1" Data="M0,4 H48 M44,0 L48,4 44,8"/>
+    <Path Grid.ColumnSpan="2" Margin="0,14,0,0" VerticalAlignment="Top" Stroke="{DynamicResource Muted}" StrokeThickness="1" Data="M0,4 H32 M28,0 L32,4 28,8"/>
+    <Path Grid.Column="1" Grid.ColumnSpan="2" Margin="0,14,0,0" VerticalAlignment="Top" Stroke="{DynamicResource Muted}" StrokeThickness="1" Data="M0,4 H32 M28,0 L32,4 28,8"/>
+    <Path Grid.Column="2" Grid.ColumnSpan="2" Margin="0,14,0,0" VerticalAlignment="Top" Stroke="{DynamicResource Muted}" StrokeThickness="1" Data="M0,4 H32 M28,0 L32,4 28,8"/>
    </Grid>
   </DataTemplate>
   <DataTemplate x:Key="RoleLine">
@@ -153,6 +158,7 @@
         <Button Name="Approve" DockPanel.Dock="Right" Background="{DynamicResource Mint}" Foreground="{DynamicResource Base}" FontWeight="SemiBold" Padding="16,8"/>
         <Button Name="Reject" Content="丢弃" HorizontalAlignment="Left" Background="{DynamicResource Base}"/>
        </DockPanel>
+       <TextBlock Name="DecisionEffect" DockPanel.Dock="Bottom" Margin="6,6,6,0" TextWrapping="Wrap" Foreground="{DynamicResource Muted}"/>
        <ScrollViewer Name="ReviewScroll" VerticalScrollBarVisibility="Auto"><StackPanel Name="Reading"/></ScrollViewer>
       </DockPanel>
      </Border>
