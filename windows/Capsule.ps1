@@ -300,7 +300,19 @@ function Show-Meter {
  if($cache.reviewCount){Add-Action $Body "$($cache.reviewCount) 条记忆建议待审核  ›" {Show-Page '记忆' '审核'} $null $true}
 }
 function Show-Settings {
- Add-Action $Body '‹  管理显示' {Show-Page '概览'}
+ $head=Add-Row $Body
+ Add-Action $head '‹  返回概览' {Show-Page '概览'}
+ $head.Children[0].HorizontalAlignment='Left'
+ Add-Label $head "Windows 预览版  $version" 'Muted' 12
+ $head.Children[1].HorizontalAlignment='Right'
+ $box=Add-Card $Body
+ Add-Label $box '多 AI 协作' 'Ink' 15
+ Add-Label $box '先看任务，或为每一步分配本机 AI。扫描不会启动模型。' 'Muted'
+ $row=Add-Row $box
+ Add-Action $row $(if($deskWindow){'查看任务看板'}else{'打开大工作台'}) {if($deskWindow){Show-Page '工作台'}else{Open-Workbench}}
+ $row.Children[0].Style=$w.Resources['PrimaryAction']
+ Add-Action $row '扫描与分配 AI' {Show-Page '工作台';Open-Nodes -people $true} $null $true
+ Add-Label $Body '显示与外观' 'Ink' 15
  $box=Add-Card $Body
  foreach($k in 'Codex','Claude','Antigravity','Total','Dark'){
   $c=[Windows.Controls.CheckBox]::new()
@@ -309,10 +321,10 @@ function Show-Settings {
   $c.Add_Click({$options[$this.Tag]=$this.IsChecked;Set-Theme;Save-Options;Show-Meter})
   [void]$box.Children.Add($c)
  }
- Add-Action $Body '扫描与分配 AI' {Show-Page '工作台';Open-Nodes -people $true} $null $true
- Add-Label $Body "Windows 预览版  $version" 'Muted' 12
- Add-Action $Body '检查更新' {$Status.Text='正在检查…';send 'update'} $null $true
- Add-Action $Body '打开 Windows 发布页' {Start-Process 'https://github.com/1559058283/agent-mempool/releases/latest'}
+ $row=Add-Row $Body
+ Add-Action $row '检查更新' {$Status.Text='正在检查…';send 'update'}
+ Add-Action $row '打开 Windows 发布页' {Start-Process 'https://github.com/1559058283/agent-mempool/releases/latest'}
+ $row.Children[1].SetResourceReference([Windows.Controls.Button]::ForegroundProperty,'Mint')
 }
 function Read-Copy($value){
  return (([string]$value -replace '(?is)<ADDITIONAL_METADATA\b.*$','' -replace '(?m)^\s*(?:#{1,6}\s+|[-*]\s+|\d+\.\s+)','' -replace '\*\*|`|</?(USER_REQUEST|ADDITIONAL_METADATA)>','' -replace '\[([^\]]+)\]\([^)]+\)','$1').Trim())
@@ -1529,6 +1541,15 @@ if($Check){
  Invoke-Click $Body.Children[4].Children[1]
  if($sub -ne '管理显示'){throw 'Settings'}
  Capture-Panel 'settings'
+ $appearance=$Body.Children[3].Child.Children[4]
+ $appearance.IsChecked=$true
+ Invoke-Click $appearance
+ if(!$options.Dark -or $sub -ne '管理显示' -or $appearance -ne $Body.Children[3].Child.Children[4]){throw 'Changing theme must preserve settings'}
+ Capture-Panel 'settings-dark'
+ $appearance.IsChecked=$false
+ Invoke-Click $appearance
+ Invoke-Click $Body.Children[1].Child.Children[2].Children[1]
+ if($page -ne '工作台' -or $sub -ne '节点' -or !$openPeople){throw 'Open AI assignment from settings'}
  $cache.links=@(@{title='文档';group='需求与文档';site='example.org';key='one'},@{title='后台';group='业务后台';site='example.org';key='two'})
  Invoke-Click $Nav.Children[1]
  Capture-Panel 'links'
