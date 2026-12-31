@@ -278,7 +278,9 @@ export function teamActivity(board=false){
       if(!job||!job.created)return []
       const time=Math.max(job.receipt?.checked??0,job.log.at(-1)?.at??0,job.cycle?.at??0,job.created)
       if(!board&&Date.now()-time>7*86400000)return []
-      const items=job.log.map((e,i)=>({id:job.id+'-'+i,time:e.at,kind:'chat',title:(e.label??stageNames[e.stage])+' · '+e.by+(e.revise?' · 退回开发':''),detail:redactLocal(e.evidence)}))
+      const items:{id:string,time:number,kind:string,actor?:string,title:string,detail:string}[]=job.log.map((e,i)=>({id:job.id+'-'+i,time:e.at,kind:'chat',
+        actor:e.by==='agy'?'antigravity':['codex','claude','antigravity'].includes(e.by)?e.by:undefined,
+        title:(e.label??stageNames[e.stage])+' · '+e.by+(e.revise?' · 退回开发':''),detail:redactLocal(e.evidence)}))
       if(job.receipt)items.push({id:job.id+'-receipt',time:job.receipt.at,kind:'chat',title:'测试发布 · '+job.receipt.title,
         detail:'运行 #'+job.receipt.run+' · '+job.receipt.sha.slice(0,8)+' · 本机回执，不代表业务验收'})
       const active=job.cycle&&job.cycle.state!=='ready'?job.cycle:undefined

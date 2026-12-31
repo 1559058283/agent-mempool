@@ -50,6 +50,7 @@
 !/macos/TaskInbox.swift
 !/macos/TeamNodes.swift
 !/macos/RouteSettings.swift
+!/macos/Workbench.swift
 !/windows/Capsule.xaml
 !/windows/version.txt
 !/windows/library.mjs

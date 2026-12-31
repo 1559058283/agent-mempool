@@ -922,34 +922,6 @@ private struct DisplayOptions: View {
     }
 }
 
-private struct DeskReport:Decodable {
-    struct Agent:Decodable {let client,name:String;let connected:Bool}
-    struct Action:Decodable,Identifiable {
-        let id,title,detail,kind:String
-        let status,handoff:String?
-        let time:Double
-        let branch:[Action]?
-        let parallel:Overlap?
-        struct Overlap:Decodable {
-            struct Span:Decodable { let start,end:Double; let agent:String; let track:Int }
-            let peak:Int
-            let overlap:Double
-            let spans:[Span]
-        }
-    }
-    struct Session:Decodable {
-        let client,session,summary:String
-        let time:Double
-        let errors,handoffs:Int
-        let items:[Action]
-    }
-    struct Message:Decodable {let from,to,text,state:String;let time:Double}
-    let enabled:Bool
-    let agents:[Agent]
-    let sessions:[Session]
-    let messages:[Message]
-}
-
 private struct ReviewLabel:View {
     let draft:DreamDraft
     var preview=false
@@ -1067,8 +1039,6 @@ private struct DeskView:View {
     @State private var busy=false
     @State private var failed=false
     @State private var session:DeskReport.Session?
-    @State private var detail=false
-    @State private var limit=20
     private func read(_ action:String){
         guard !busy else {return}
         busy=true;failed=false
@@ -1080,7 +1050,6 @@ private struct DeskView:View {
             if action=="on" && !settings && tab==1 {read("scan")}
             if action=="task" {
                 session=value.sessions.first
-                detail=false;limit=20
                 if session==nil {failed=true}
             }
         }
@@ -1120,97 +1089,15 @@ private struct DeskView:View {
                 if settings {Text("开启后，从顶部工作台进入。已连接 MCP 的 AI 需重启会话加载协作工具。").font(Design.caption).foregroundStyle(muted)}
             } else if let session {
                 Button {self.session=nil} label:{Label(session.session,systemImage:"chevron.left").lineLimit(1)}.foregroundStyle(mint)
-                Toggle("展开命令与文件明细",isOn:$detail).toggleStyle(.checkbox)
-                let rows=session.items.filter{detail || $0.kind=="chat" || $0.handoff != nil || $0.status=="error" || $0.status=="running"}
-                if rows.isEmpty {Text("本段只有执行明细，可在上方展开。").foregroundStyle(muted)}
-                ForEach(rows.prefix(limit)){ item in
-                    if let group=item.parallel {parallel(group)}
-                    event(item)
-                    if let branch=item.branch {
-                        ForEach(branch){child in event(child).padding(.leading,Design.xl)}
-                    }
-                }
-                if rows.count>limit {Button("查看更多"){limit+=20}.foregroundStyle(mint)}
+                DeskTimeline(session:session)
             } else if let report {
                 overview(report)
             }
         }.font(Design.body).frame(maxWidth:.infinity,alignment:.leading)
         .onAppear{read(tab==1 && !settings ? "scan":"status")}
     }
-    private func parallel(_ group:DeskReport.Action.Overlap)->some View {
-        let rows=Array(group.spans.prefix(6))
-        return VStack(alignment:.leading,spacing:Design.s) {
-            HStack {
-                Label("\(group.peak) 路并行",systemImage:"arrow.triangle.branch").font(Design.emphasis)
-                Spacer()
-                Text(String(format:"重叠 %.2f 秒",group.overlap/1000)).font(Design.caption).foregroundStyle(mint)
-            }
-            HStack(spacing:Design.s) {
-                Canvas { ctx,size in
-                    for (i,span) in rows.enumerated() {
-                        let x=Design.xs+CGFloat(1+min(span.track,2))*Design.s
-                        let y=(CGFloat(i)+0.5)*Design.xl
-                        let color=span.track==0 ? mint:span.track==1 ? Color.blue:muted
-                        var rail=Path()
-                        rail.move(to:CGPoint(x:Design.xs,y:0))
-                        rail.addCurve(to:CGPoint(x:x,y:y),control1:CGPoint(x:Design.xs,y:Design.s),control2:CGPoint(x:x,y:y-Design.s))
-                        rail.addCurve(to:CGPoint(x:Design.xs,y:size.height),control1:CGPoint(x:x,y:y+Design.s),control2:CGPoint(x:Design.xs,y:size.height-Design.s))
-                        ctx.stroke(rail,with:.color(color),lineWidth:1)
-                        ctx.fill(Path(ellipseIn:CGRect(x:x-3,y:y-3,width:6,height:6)),with:.color(color))
-                    }
-                }.frame(width:Design.xl+Design.s,height:Design.xl*CGFloat(rows.count)).accessibilityHidden(true)
-                VStack(spacing:0) {
-                    ForEach(rows.indices,id:\.self){i in
-                        let span=rows[i]
-                        HStack(spacing:Design.s) {
-                            ProviderMark(id:span.agent,size:Design.l,colorLogo:true)
-                            Text(span.agent=="antigravity" ? "Antigravity":span.agent=="claude" ? "Claude Code":"Codex")
-                            Spacer()
-                            Text(String(format:"%.2f 秒",(span.end-span.start)/1000)).foregroundStyle(muted)
-                        }.font(Design.caption).frame(height:Design.xl)
-                    }
-                }
-            }
-            if group.spans.count>rows.count {Text("其余 \(group.spans.count-rows.count) 次调用见时间线").font(Design.caption).foregroundStyle(muted)}
-        }.padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
-    }
-    private func event(_ item:DeskReport.Action)->some View {
-        HStack(alignment:.top,spacing:Design.s){
-            VStack(spacing:Design.xs){
-                if let id=item.handoff {
-                    ProviderMark(id:id,size:Design.icon,colorLogo:true).frame(width:20)
-                } else {
-                    Image(systemName:item.kind=="chat" ? "text.bubble":item.kind=="file" ? "doc":"terminal").frame(width:20)
-                }
-                Rectangle().fill(rule).frame(width:1)
-            }.foregroundStyle(item.status=="error" ? amber:mint)
-            VStack(alignment:.leading,spacing:Design.xs){
-                HStack {
-                    Text(verbatim:item.title).font(Design.emphasis)
-                    if item.status=="error"{Text("失败").foregroundStyle(amber)}
-                    Spacer()
-                    Text(Date(timeIntervalSince1970:item.time/1000),style:.time).font(Design.caption)
-                }
-                Text(verbatim:item.detail).foregroundStyle(muted).textSelection(.enabled)
-            }
-        }.fixedSize(horizontal:false,vertical:true)
-    }
     @ViewBuilder private func overview(_ data:DeskReport)->some View {
-        DisclosureGroup("本机 AI · \(data.agents.count)") {
-            ForEach(data.agents,id:\.client){ a in
-                HStack {ProviderMark(id:a.client,size:Design.icon);Text(a.name);Spacer();Text(a.connected ? "已配置 MCP":"已识别").foregroundStyle(muted)}
-            }
-        }
-        DisclosureGroup("会话交接 · \(data.messages.count)") {
-            Text("在两个支持本机 MCP 的会话中分别说「用 agent_sessions 登记我」，再指定对方发送。接收方用 agent_inbox 查看。").foregroundStyle(muted)
-            ForEach(data.messages.indices,id:\.self){ i in
-                let m=data.messages[i]
-                VStack(alignment:.leading,spacing:Design.xs){
-                    Text(m.from+" → "+m.to+" · "+m.state).font(Design.emphasis)
-                    Text(verbatim:m.text).lineLimit(3)
-                }.frame(maxWidth:.infinity,alignment:.leading)
-            }
-        }
+        DeskConnections(data:data)
         HStack {
             Text("最近 7 天 · 近期会话").font(Design.emphasis)
             Spacer()
@@ -1219,7 +1106,7 @@ private struct DeskView:View {
         if data.sessions.isEmpty {Text("没有可读取的 Codex、Claude Code 或 Antigravity 近期记录。").foregroundStyle(muted)}
         ForEach(data.sessions.indices,id:\.self){i in
             let row=data.sessions[i]
-            Button {session=row;detail=false;limit=20} label:{
+            Button {session=row} label:{
                 HStack(alignment:.top,spacing:Design.m){
                     ProviderMark(id:row.client,size:Design.appBadge,colorLogo:true)
                     VStack(alignment:.leading,spacing:Design.s){
@@ -2220,6 +2107,7 @@ private final class PanelModel: ObservableObject {
 
     var restorePlacement: (() -> Void)?
     var openReview: ((String?) -> Void)?
+    var openDesk: (() -> Void)?
     var openSettings: (() -> Void)?
     @Published var settingsDestination: Int?
     @Published var wantsPlugins=false
@@ -3757,6 +3645,18 @@ private struct BalanceLine: View {
     }
 }
 
+private struct DesktopRoot:View {
+    @ObservedObject var model:PanelModel
+    var body:some View {
+        Workbench(review:AnyView(ReviewBrowser(model:model,selection:nil)),
+                  usage:AnyView(SearchUsage(model:model,expanded:true)),
+                  pending:model.data?.dreams?.count ?? 0,
+                  settings:{model.openSettings?()},
+                  plugins:{model.wantsPlugins=true;model.openSettings?()})
+        .preferredColorScheme(model.scheme)
+    }
+}
+
 private struct SearchUsage: View {
     struct Report: Decodable {
         let caption, metric: String
@@ -3773,6 +3673,7 @@ private struct SearchUsage: View {
         }
     }
     let model: PanelModel
+    @State var expanded=false
     @State private var report: Report?
     @State private var error = false
     @State private var limit = 5
@@ -3819,7 +3720,7 @@ private struct SearchUsage: View {
         }
     }
     var body: some View {
-        DisclosureGroup {
+        DisclosureGroup(isExpanded:$expanded) {
             VStack(alignment:.leading,spacing:Design.m) {
                 HStack {
                     Text(error ? "读取或保存失败" : report?.caption ?? "读取中…")
@@ -3964,7 +3865,9 @@ private struct PanelView: View {
                         DispatchQueue.main.async { model.settingsDestination = nil }
                     }
                     case .collaboration: collaborationView
-                    case .desk: scroll { DeskView(plugins:{model.wantsPlugins=true;model.openSettings?()},tab:deskSessions ? 1:0).id(deskRevision) }
+                    case .desk: scroll {
+                        Button {model.openDesk?()} label:{Label("打开大工作台",systemImage:"rectangle.split.3x1")}.foregroundStyle(mint)
+                        DeskView(plugins:{model.wantsPlugins=true;model.openSettings?()},tab:deskSessions ? 1:0).id(deskRevision) }
                     case .usage: usageView.onAppear { model.checkMuse() }
                     case .favorites: linksView
                     }
@@ -4048,6 +3951,7 @@ private struct PanelView: View {
                     .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
             Spacer(minLength:0)
+            icon("rectangle.split.3x1", "打开大工作台") { model.openDesk?() }
             icon("arrow.clockwise", model.tab == .usage ? "刷新额度" : model.tab == .memory ? "重新扫描本机 AI" : "刷新") {
                 if model.tab == .usage {
                     model.refreshMeter(force:true)
@@ -6264,6 +6168,30 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }()
 
     private var reviewWindow: NSWindow?
+    private var deskWindow:NSWindow?
+    @objc private func openLargeDesk() {
+        if deskWindow==nil {
+            let window=NSWindow(contentViewController:NSHostingController(rootView:DesktopRoot(model:model)))
+            window.title="Mempool · 工作台"
+            window.styleMask=[.titled,.closable,.miniaturizable,.resizable]
+            window.isReleasedWhenClosed=false
+            window.contentMinSize=NSSize(width:850,height:560)
+            window.setContentSize(NSSize(width:1100,height:700))
+            window.center()
+            window.setFrameAutosaveName("MempoolWorkbench")
+            deskWindow=window
+            NotificationCenter.default.addObserver(self,selector:#selector(closeDesk(_:)),name:NSWindow.willCloseNotification,object:window)
+        }
+        if deskWindow?.isMiniaturized==true {deskWindow?.deminiaturize(nil)}
+        NSApp.activate(ignoringOtherApps:true)
+        deskWindow?.makeKeyAndOrderFront(nil)
+        model.refresh()
+        NotificationCenter.default.post(name:Notification.Name("MempoolDeskOpened"),object:nil)
+    }
+    @objc private func closeDesk(_ note:Notification) {
+        NotificationCenter.default.removeObserver(self,name:NSWindow.willCloseNotification,object:note.object)
+        deskWindow=nil
+    }
     private var preferencesWindow: NSWindow?
     private let clock = DreamClock()
     private func settings(_ welcome:Bool = false) {
@@ -6422,6 +6350,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             NSApp.activate(ignoringOtherApps:true)
             window.makeKeyAndOrderFront(nil)
         }
+        model.openDesk = { [weak self] in self?.openLargeDesk() }
         model.openSettings = { [weak self] in self?.settings() }
         model.refreshMeter()
         openHUD()
@@ -6652,6 +6581,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         toggleItem.target = self
         menu.addItem(toggleItem)
 
+        let deskItem=NSMenuItem(title:"打开大工作台",action:#selector(openLargeDesk),keyEquivalent:"")
+        deskItem.target=self
+        menu.addItem(deskItem)
         let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettingsFromMenu), keyEquivalent: "")
         settingsItem.target = self
         menu.addItem(settingsItem)

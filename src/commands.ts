@@ -7,6 +7,7 @@ import {choose,searchReport,wakeup} from './recall.js'
 import {stringify} from 'yaml'
 const help = `mem init
 mem desk-tasks list | add | rename|active|todo|done|trash|restore <id> <revision>  （新增或改名时从标准输入读标题）
+mem desk-library notes | detail <id>
 mem desk receipt <task> <run> <pipeline> <sha>  （从标准输入读取发布回执）
 mem new <任务号> "<共享目标>"
 mem bind <任务号> [--attach]   将已有任务关联到另一个项目时使用 --attach
@@ -35,6 +36,7 @@ mem checkpoint --done "已验证" --open "待确认" --next "下一步"
 mem boot [--query <关键词>] | mem search <关键词> [--engine <名称>] [--strict] [--cold] [--json] | mem search-engines [--check] [--json] | mem status`
 async function run() {
   const [cmd,...args] = process.argv.slice(2)
+  if(cmd==='desk-library')return JSON.stringify((await import('./desk-library.js')).deskLibrary(args[0],args[1]))
   if(cmd==='desk-tasks'){
     const input=['add','rename'].includes(args[0])&&!process.stdin.isTTY?fs.readFileSync(0,'utf8'):''
     return JSON.stringify(await (await import('./desk-tasks.js')).deskTasks(args,input))

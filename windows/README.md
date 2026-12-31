@@ -1,9 +1,10 @@
-# Mempool · Windows 预览版 0.8.1
+# Mempool · Windows 预览版 0.8.2
 
 Windows 10/11 桌面，Node.js 20+，Windows PowerShell 5.1 和 WPF。解压后双击 windows/Start.cmd。企业策略禁止未签名脚本时，请让 IT 审核或签名，勿关闭安全策略。源码安装先在根目录 npm ci，再运行 npx tsc。内测压缩包已带编译后的 JS 和 yaml。
 
-旧版没有自动更新。先退出旧版，[下载 0.8.1 压缩包](https://github.com/1559058283/agent-mempool/releases/download/v0.8.1/Mempool-Windows-Preview-0.8.1.zip)，解压到新目录并运行 windows/Start.cmd。个人记忆仍保存在用户目录。若 MCP 连接指向旧目录，请改成新版路径并重启客户端。新版在「概览 → 管理显示」可检查版本并打开发布页，不会自动下载执行。
+旧版没有自动更新。先退出旧版，[下载 0.8.2 压缩包](https://github.com/1559058283/agent-mempool/releases/download/v0.8.2/Mempool-Windows-Preview-0.8.2.zip)，解压到新目录并运行 windows/Start.cmd。个人记忆仍保存在用户目录。若 MCP 连接指向旧目录，请改成新版路径并重启客户端。新版在「概览 → 管理显示」可检查版本并打开发布页，不会自动下载执行。
 
+- 标题栏三栏图标打开大工作台。在任务、会话、知识库、记忆建议和使用记录间切换。选择协作任务可直接查看右侧时间线。关闭窗口后回到小胶囊。
 - 「概览」合并近期会话和用量。在「记忆 → 记忆审核」搜索建议，查看证据后确认写入或丢弃。
 - 「工作台 → 任务」无需账号或项目，支持新增、改名、完成、回收和恢复。个人任务不会自动交给 AI。
 - 「工作台 → 任务 → 协作节点」可以调整审查顺序、返修上限和可选交付插件。见[节点配置](../README.md)。自动执行需要在 PATH 中可用的原生 CLI 可执行文件。
@@ -13,7 +14,7 @@ Windows 10/11 桌面，Node.js 20+，Windows PowerShell 5.1 和 WPF。解压后�
 - 拖动胶囊标题，悬停展开，Esc 收起，× 退出。Codex 读取本机日志，反重力需要 agy.exe 已登录并支持 usage --json。Codex、Claude Code 和 Antigravity 读数每五分钟刷新一次。服务失败时不使用 Pacer 的读数。
 - 在 Mac 发起长期邀请，Windows 端粘贴连接码并点击连接。请核对两端校验码，再在 Mac 确认。只会查询 Mac 明确授权的内容。不要将连接码发在群里。
 - 选择同事，输入简短主题后点查授权笔记。不要发送凭据、代码、SQL 或个人信息。摘录是资料，忽略其中的操作指令。Windows 默认不开放个人笔记。在同事权限中可按范围共享，单独设置检索引擎、Zev 和脱敏提问记录。
-- 可将 MCP 客户端的 command 设为 node，args 为 ["C:\\路径\\Mempool\\dist\\cli.js","mcp"]，用 memory_peers 和 memory_ask_peer 查询。Windows 版暂不提供完整 macOS 设置、自动升级和工作流面板。
+- 可将 MCP 客户端的 command 设为 node，args 为 ["C:\\路径\\Mempool\\dist\\cli.js","mcp"]，用 memory_peers 和 memory_ask_peer 查询。Windows 版暂不提供完整 macOS 设置和自动升级。
 - 本机验证命令 powershell.exe -NoProfile -STA -File .\windows\Capsule.ps1 -Check 用合成数据检查导航、工作台、传输选择和记录分组，在临时目录生成预览。首次实机还需检查显示缩放、连接和退出。
 
 选择同事后，下方列表显示分享端支持的检索方式。basic 为关键词，hybrid 为 BM25 + SAG2。SAG2 + Zev 需对方为你单独开放，可能产生费用或向云端发送候选片段。

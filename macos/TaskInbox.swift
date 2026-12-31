@@ -44,6 +44,8 @@ struct TaskInbox:View {
     let compact:Bool
     let open:(String)->Void
     @State var list:ListData?
+    var selectedID:String? = nil
+    var refreshed:((ListData)->Void)? = nil
     @State private var filter=0
     @State private var edit:Row?
     @State private var draft=""
@@ -68,7 +70,7 @@ struct TaskInbox:View {
                 failure=action=="list" ? (list==nil ? "暂时无法读取任务看板，请刷新重试。":"刷新失败，仍显示上次的任务。") : "未确认操作结果，请刷新核对后再试。"
                 return
             }
-            list=value
+            list=value; refreshed?(value)
             if save {writing=false;draft="";edit=nil;search=""}
             if action=="add" || action=="todo" {filter=0}
             if action=="restore" {filter=row?.state=="done" ? 1:0}
@@ -148,7 +150,7 @@ struct TaskInbox:View {
             }
             controls(r).padding(.trailing,r.local ? 0:Design.m)
         }.padding(.horizontal,r.local ? Design.m:0).padding(.vertical,r.local ? Design.s:0)
-         .background(important ? Design.warningSurface:r.local ? Color.clear:Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+         .background(selectedID==r.id ? mint.opacity(Design.track):important ? Design.warningSurface:r.local ? Color.clear:Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
     }
     private func groupRows(_ rows:[Row])->some View {
         VStack(spacing:Design.s) { ForEach(rows){card($0)} }

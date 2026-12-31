@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName PresentationFramework
 [xml]$layout=Get-Content (Join-Path $PSScriptRoot 'Capsule.xaml') -Raw -Encoding UTF8
 $w=[Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($layout))
-foreach($n in 'Panel Bar Body Nav Status Summary Receipt Reload Fold Pin ExitButton Scroller Review ReviewTitle ReviewFilter Topics Reading Decisions Approve Reject ReviewScroll'.Split(' ')){
+foreach($n in 'Panel Bar Body OpenDesk Nav Status Summary Receipt Reload Fold Pin ExitButton Scroller Review ReviewTitle ReviewFilter Topics Reading Decisions Approve Reject ReviewScroll'.Split(' ')){
  Set-Variable -Name $n -Value $w.FindName($n)
 }
 $version=(Get-Content (Join-Path $PSScriptRoot 'version.txt') -Raw).Trim()
@@ -30,6 +30,7 @@ $w.Left=$area.Right-$w.Width-20
 $w.Top=$area.Top+20
 $Panel.Height=[Math]::Min(552.0,$area.Height-110)
 function Set-Open($open){
+ if($deskWindow){return}
  if(!$Check -and [Windows.SystemParameters]::ClientAreaAnimation){
   $Panel.BeginAnimation([Windows.UIElement]::OpacityProperty,$null)
   $Panel.BeginAnimation([Windows.FrameworkElement]::HeightProperty,$null)
@@ -441,7 +442,7 @@ function Show-Results {
     } $r $false $r.site
    }
    suggest {Add-Action $results $r.title {send 'add' $this.Tag.url $this.Tag.title} $r $false "$($r.site)  ·  点击收录"}
-   notes {Add-Action $results $r.title {$script:noteID=$this.Tag.id;send 'detail' '' $noteID} $r $false $r.repo}
+   notes {Add-Action $results $r.title {$script:noteID=$this.Tag.id;if($deskWindow){$inspector.Children.Clear();Add-Label $inspector $this.Tag.title 'Ink' 15};send 'detail' '' $noteID} $r $false $r.repo}
    scan {Add-Action $results $r.title {
     if([Windows.MessageBox]::Show($w,'仅将选中的会话归档到本机，不调用模型。','确认归档','YesNo','Question','No') -eq 'Yes'){send 'archive' '' $this.Tag.id}
    } $r $false "$($r.client)  ·  $($r.day)  ·  归档到本机"}
@@ -800,9 +801,11 @@ function Show-Nodes($plugins=$false){
 }
 function Show-Inbox {
  $Body.Children.Clear()
- $row=Add-Row $Body
- Add-Action $row '任务' {Show-Inbox} $null $true
- Add-Action $row '会话与协作' {Show-Sessions}
+ if(!$deskWindow){
+  $row=Add-Row $Body
+  Add-Action $row '任务' {Show-Inbox} $null $true
+  Add-Action $row '会话与协作' {Show-Sessions}
+ }else{Reset-Inspector}
  $row=Add-Row $Body 3
  Add-Label $row '任务看板' 'Ink' 15
  Add-Action $row '协作节点' {Open-Nodes}
@@ -865,7 +868,11 @@ function Show-Matches {
     [Windows.Controls.DockPanel]::SetDock($line.Children[0],'Right')
     $line.Children[0].VerticalAlignment='Center'
    }
-   Add-Action $line $t.title {send 'tasktrace' '' $this.Tag} $t.id $false "$($t.label) · $($t.detail)"
+   Add-Action $line $t.title {
+    $script:traceID=$this.Tag
+    if($deskWindow){$inspector.Children.Clear();Add-Label $inspector '读取时间线…'}
+    send 'tasktrace' '' $this.Tag
+   } $t.id $false "$($t.label) · $($t.detail)"
    $main=$line.Children[$line.Children.Count-1]
    $main.Content.Children[0].FontWeight='SemiBold'
    if($t.state -eq 'attention'){$main.Content.Children[1].SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,'Mint')}
@@ -876,7 +883,7 @@ function Show-Matches {
 function Show-Desk {
  if($sub -eq '任务'){Show-Inbox;return}
  $Body.Children.Clear()
- Add-Action $Body '‹  任务看板' {$script:sub='任务';Show-Inbox;Invoke-LocalTask}
+ if(!$deskWindow){Add-Action $Body '‹  任务看板' {$script:sub='任务';Show-Inbox;Invoke-LocalTask}}else{Reset-Inspector}
  $d=$cache.desk
  if(!$d){Add-Label $Body '正在读取工作台…';return}
  $row=Add-Row $Body
@@ -924,13 +931,18 @@ function Show-Desk {
  }
 }
 function Show-Trace($session,$verbose,$limit=20){
+ if($deskWindow){
+  $Body=$inspector;$Scroller=$sideScroll
+ }
  $Body.Children.Clear();$Scroller.ScrollToTop()
- Add-Action $Body $(if($sub -eq '任务'){'‹  任务看板'}else{'‹  会话列表'}) {Show-Desk}
+ if($deskWindow){
+  Add-Action $Body $(if($session.taskID){'任务时间线     ×'}else{'会话时间线     ×'}) {Reset-Inspector}
+ }else{Add-Action $Body $(if($sub -eq '任务'){'‹  任务看板'}else{'‹  会话列表'}) {Show-Desk}}
  Add-Label $Body $session.session 'Ink' 15
  Add-Action $Body $(if($verbose){'收起执行明细'}else{'展开命令与文件明细'}) {
   Show-Trace $this.Tag.record (!$this.Tag.details)
  } @{record=$session;details=$verbose} $true
- $rows=@($session.items|Where-Object{$verbose -or $_.kind -eq 'chat' -or $_.handoff -or $_.status -in 'error','running'})
+ $rows=@($session.items|Where-Object{$verbose -or $_.kind -eq 'chat' -or $_.handoff -or $_.parallel -or $_.branch -or $_.status -in 'error','running'})
  foreach($item in ($rows|Select-Object -First $limit)){
   $box=Add-Card $Body
   if($item.parallel){
@@ -967,8 +979,109 @@ function Show-Receipts($id='',$key=''){
  }
 }
 
+function Reset-Inspector {
+ $script:traceID=''
+ if(!$deskWindow){return}
+ $inspector.Children.Clear()
+ $hasSide=$page -eq '工作台' -or ($page -eq '记忆' -and $sub -eq '我的笔记')
+ $side.Visibility=if($hasSide){'Visible'}else{'Collapsed'}
+ if(!$hasSide){return}
+ if($page -eq '记忆'){Add-Label $inspector '选择笔记查看正文' 'Muted';return}
+ if($sub -and $sub -ne '任务'){
+  Add-Label $inspector '会话时间线' 'Ink' 15
+  Add-Label $inspector '选择左侧会话，查看 AI 分工和执行记录。' 'Muted'
+  return
+ }
+ Add-Label $inspector '记忆与工具' 'Ink' 15
+ Add-Action $inspector "记忆审核  ·  $([int]$cache.reviewCount) 条待审" {Show-Page '记忆' '审核'} $null $true
+ Add-Action $inspector '配置协作节点与交付插件' {Open-Nodes}
+ Add-Label $inspector '最近会话' 'Ink' 15
+ foreach($item in ($cache.desk.sessions|Where-Object{$_ -and !$_.taskID}|Select-Object -First 5)){
+  Add-Action $inspector $item.session {Show-Trace $this.Tag $false} $item $false $item.client
+ }
+ Add-Action $inspector '查看本机会话   ›' {Show-Sessions}
+}
+function Set-Rail {
+ $rail.Children.Clear()
+ $routes=@(
+  @{title='任务';icon='E8FD';key='工作台';mode='任务'},
+  @{title='会话';icon='E8F2';key='工作台';mode='时间线'},
+  @{title='知识库';icon='E8F1';key='记忆';mode='我的笔记'},
+  @{title='记忆建议';icon='E823';key='记忆';mode='审核'},
+  @{title='使用记录';icon='E9D9';key='使用记录';mode=''}
+ )
+ foreach($entry in $routes){
+  $picked=switch($entry.title){
+   '任务' {$page -eq '工作台' -and $sub -in '任务','节点',''}
+   '会话' {$page -eq '工作台' -and $sub -notin '任务','节点',''}
+   '知识库' {$page -eq '记忆' -and $sub -ne '审核'}
+   '记忆建议' {$page -eq '记忆' -and $sub -eq '审核'}
+   default {$page -eq $entry.key}
+  }
+  Add-Action $rail $entry.title {Show-Page $this.Tag.key $this.Tag.mode} $entry $picked
+  $button=$rail.Children[$rail.Children.Count-1]
+  $button.Padding='2,9'
+  $stack=[Windows.Controls.StackPanel]::new()
+  $logo=[Windows.Controls.TextBlock]::new()
+  $logo.FontFamily='Segoe MDL2 Assets';$logo.FontSize=17
+  $logo.Text=[char][Convert]::ToInt32($entry.icon,16);$logo.HorizontalAlignment='Center';$logo.Margin='0,0,0,5'
+  [void]$stack.Children.Add($logo)
+  $caption=[Windows.Controls.TextBlock]::new()
+  $caption.FontSize=12;$caption.Text=$entry.title;$caption.HorizontalAlignment='Center'
+  [void]$stack.Children.Add($caption)
+  $button.Content=$stack
+ }
+}
+function Open-Workbench {
+ if($deskWindow){
+  if($deskWindow.WindowState -eq 'Minimized'){$deskWindow.WindowState='Normal'}
+  [void]$deskWindow.Activate();return
+ }
+ [xml]$shell=@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Mempool · 工作台" Width="1100" Height="700" MinWidth="850" MinHeight="560" WindowStartupLocation="CenterScreen" UseLayoutRounding="True" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="{DynamicResource Ink}" Background="{DynamicResource Base}">
+ <DockPanel>
+  <DockPanel DockPanel.Dock="Left" Width="82" Background="{DynamicResource Card}" Margin="0,0,10,0">
+   <Button Name="Manage" DockPanel.Dock="Bottom" Content="设置" Margin="6,12"/>
+   <StackPanel Name="Rail" Margin="4,12"/>
+  </DockPanel>
+  <Border DockPanel.Dock="Right" Width="336" Name="Side" Background="{DynamicResource Card}" Padding="14">
+   <ScrollViewer Name="SideScroll" VerticalScrollBarVisibility="Auto"><StackPanel Name="Inspector"/></ScrollViewer>
+  </Border>
+  <Border Name="HostPanel" Padding="4,12"/>
+ </DockPanel>
+</Window>
+'@
+ $script:deskWindow=[Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($shell))
+ $deskWindow.Resources.MergedDictionaries.Add($w.Resources)
+ foreach($key in 'Rail Side SideScroll Inspector HostPanel'.Split(' ')){Set-Variable -Scope Script -Name $key -Value $deskWindow.FindName($key)}
+ $deskWindow.FindName('Manage').Add_Click({Show-Page '概览' '管理显示'})
+ # Move the live panel, keeping one bridge, one polling loop and one set of actions.
+ $Panel.BeginAnimation([Windows.UIElement]::OpacityProperty,$null)
+ $Panel.BeginAnimation([Windows.FrameworkElement]::HeightProperty,$null)
+ $script:compactHost=$Panel.Parent
+ $script:priorHeight=$Panel.Height
+ $script:previousPage=$page
+ $compactHost.Children.Remove($Panel)
+ $hostPanel.Child=$Panel;$Panel.Height=[double]::NaN;$Panel.Visibility='Visible'
+ $Nav.Parent.Visibility='Collapsed';$Pin.Visibility='Collapsed'
+ $w.Left=$w.Left+$w.Width-292;$w.Width=292;$Fold.Content='⌄'
+ $deskWindow.Add_Closed({
+  $hostPanel.Child=$null;$Panel.Height=$priorHeight
+  $Panel.Visibility='Collapsed';$Nav.Parent.Visibility='Visible';$Pin.Visibility='Visible'
+  [void]$compactHost.Children.Add($Panel)
+  $script:deskWindow=$null
+  foreach($key in 'Rail Side SideScroll Inspector HostPanel'.Split(' ')){Remove-Variable -Scope Script -Name $key}
+  Show-Page $previousPage
+  if($holding){Set-Open $true}
+ })
+ Show-Page '工作台' '任务'
+ if(!$cache.desk){send 'desk' 'scan'}
+ $deskWindow.Show()
+}
 function Show-Page($name,$mode=''){
  $script:page=$name;$script:sub=$mode;$script:section='';$script:noteID='';$script:peerID=''
+ if($deskWindow){Set-Rail}
+ Reset-Inspector
  $Nav.Children.Clear();$Body.Children.Clear();$Scroller.ScrollToTop()
  $isReview=$name -eq '记忆' -and $mode -eq '审核'
  $Review.Visibility=if($isReview){'Visible'}else{'Collapsed'}
@@ -980,6 +1093,7 @@ function Show-Page($name,$mode=''){
   $ReviewTitle.Text='读取建议中…';send 'reviews';return
  }
  switch($name){
+  使用记录 {Add-Label $Body '知识库使用记录' 'Ink' 15;send 'history'}
   概览 {if($mode){Show-Settings}else{Show-Meter}}
   同事 {Show-People}
   工作台 {if($mode -eq '时间线'){Show-Desk;send 'desk' 'scan'}else{$script:sub='任务';Show-Inbox;Invoke-LocalTask}}
@@ -998,9 +1112,26 @@ function render($msg){
   nodes {if($page -eq '工作台' -and $sub -eq '节点' -and $v.target -eq $nodeID){$script:nodeDraft=$v;Show-Nodes}}
   saveNodes {fileNotice '协作节点已保存';if($page -eq '工作台' -and $sub -eq '节点' -and $v.target -eq $nodeID){Show-Page '工作台'}}
   tasks {$script:taskBusy=$false;$cache.tasks=$v;if($page -eq '工作台' -and $sub -eq '任务'){Show-Inbox}}
-  tasktrace {if($page -eq '工作台' -and $sub -eq '任务'){Show-Trace $v $false}}
-  desk {$cache.desk=$v;if($page -eq '工作台' -and $sub -notin '任务','节点'){Show-Desk}}
-  history {showHistory $v}
+  tasktrace {if($page -eq '工作台' -and $sub -eq '任务' -and $traceID -and $traceID -eq $v.taskID){Show-Trace $v $false}}
+  desk {$cache.desk=$v;if($deskWindow -and $page -eq '工作台' -and $sub -eq '任务' -and !$traceID){Reset-Inspector};if($page -eq '工作台' -and $sub -notin '任务','节点'){Show-Desk}}
+  history {
+   if(!$deskWindow){showHistory $v}
+   elseif($page -eq '使用记录'){
+    $Body.Children.Clear()
+    Add-Label $Body '知识库使用记录' 'Ink' 15
+    Add-Label $Body "$($v.caption)     $($v.metric)" 'Muted'
+    if(!$v.rows.Count){Add-Label $Body '还没有本机检索记录。'}
+    else{Add-Action $Body '查看命中详情与标注' {showHistory $this.Tag} $v $true}
+    foreach($result in $v.rows){
+     $stamp=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$result.at).LocalDateTime.ToString('MM-dd HH:mm')
+     $box=Add-Card $Body
+     Add-Label $box "$stamp   $($result.agent) · $($result.scope)" 'Muted'
+     Add-Label $box $result.query 'Ink' 15
+     Add-Label $box $(if($result.failed){'未成功'}else{"返回 $($result.hits.Count) 条 · $($result.ms) ms"}) 'Mint'
+     foreach($hit in $result.hits){Add-Label $box $hit.title}
+    }
+   }
+  }
   {$_ -in 'quota','meter'} {$cache[$msg.kind]=$v;Show-Meter}
   {$_ -in 'links','notes','scan','suggest'} {
    $cache[$msg.kind]=$v
@@ -1008,6 +1139,7 @@ function render($msg){
   }
   detail {
    if($v.id -eq $noteID){
+    if($deskWindow){Add-Label $inspector $v.body;return}
     $results.Children.Clear()
     Add-Action $results '‹  返回笔记' {$script:noteID='';Show-Results}
     Add-Label $results $v.body
@@ -1044,7 +1176,7 @@ function render($msg){
     reviews {$ReviewTitle.Text='读取失败，请刷新';$Decisions.Visibility='Collapsed'}
     tasks {$script:taskBusy=$false;fileNotice '未确认操作结果，请刷新任务后再试'}
     {$_ -in 'nodes','saveNodes'} {fileNotice '请核对任务阶段、自定义分工与本机插件后重试';if($sub -eq '节点'){Show-Page '工作台'}}
-    tasktrace {fileNotice '任务无法读取，请刷新看板'}
+    tasktrace {if($deskWindow -and $traceID){Reset-Inspector};fileNotice '任务无法读取，请刷新看板'}
     desk {if($page -eq '工作台' -and $sub -notin '任务','节点'){$Body.Children.Clear();Add-Action $Body '未能读取工作台 · 重试' {send 'desk' 'scan'}}}
     receive {fileNotice '文件接收未完成'}
     send {$script:sending=$false;fileNotice '未确认送达，请检查连接';if($sub -eq '传文件'){Show-Roster}}
@@ -1060,7 +1192,8 @@ function render($msg){
  $Status.ToolTip=$Status.Text
 }
 $Bar.Add_MouseLeftButtonDown({if($_.ClickCount -eq 2){Set-Open $false}else{$w.DragMove()}})
-$Fold.Add_Click({Set-Open ($Panel.Visibility -ne 'Visible')})
+$OpenDesk.Add_Click({Open-Workbench})
+$Fold.Add_Click({if($deskWindow){$deskWindow.Close();Set-Open $true;return};Set-Open ($Panel.Visibility -ne 'Visible')})
 $Pin.Add_Click({$script:holding=!$holding;$Pin.Content=if($holding){'取消固定'}else{'固定展开'}})
 $w.Add_MouseEnter({Set-Open $true})
 $w.Add_MouseLeave({if(!$holding -and !$script:choosing -and !$Panel.IsKeyboardFocusWithin -and !$staged){Set-Open $false}})
@@ -1072,14 +1205,14 @@ $w.Add_PreviewDrop({param($sender,$e)
   if($files.Count -eq 1){Set-Staged $files[0]}else{fileNotice '每次拖入一项'}
  }
 })
-$ExitButton.Add_Click({$w.Close()})
-$Reload.Add_Click({$script:next=[datetime]::MinValue;send 'list';if($page -eq '工作台'){if($sub -eq '任务'){Invoke-LocalTask}else{send 'desk' 'scan'}};if($sub -eq '审核'){send 'reviews'}elseif($page -in '链接','记忆' -and $sub -ne '写笔记'){send $sourceKey}})
+$ExitButton.Add_Click({if($deskWindow){$deskWindow.Close()};$w.Close()})
+$Reload.Add_Click({if($page -eq '使用记录'){send 'history';return};$script:next=[datetime]::MinValue;send 'list';if($page -eq '工作台'){if($sub -eq '任务'){Invoke-LocalTask}else{send 'desk' 'scan'}};if($sub -eq '审核'){send 'reviews'}elseif($page -in '链接','记忆' -and $sub -ne '写笔记'){send $sourceKey}})
 Show-Page '概览'
 if($Check){
- function Capture-Panel($name){
-  $w.UpdateLayout()
+ function Capture-Panel($name,$window=$w){
+  $window.UpdateLayout()
   if($Review.Visibility -eq 'Visible' -and $Review.ActualWidth -lt $Panel.ActualWidth-4){throw 'Review width'}
-  $root=$w.Content
+  $root=$window.Content
   $bitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new([int]$root.ActualWidth,[int]$root.ActualHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32)
   $bitmap.Render($root)
   $encoder=[Windows.Media.Imaging.PngBitmapEncoder]::new()
@@ -1205,6 +1338,42 @@ if($Check){
  Capture-Panel 'parallel'
  render @{kind='desk';data=@{enabled=$false}}
  if($Body.Children.Count -ne 4){throw 'Disabled desk'}
+ Invoke-Click $OpenDesk
+ if(!$deskWindow -or $rail.Children.Count -ne 5){throw 'Workbench navigation'}
+ $savedWindow=$deskWindow;Invoke-Click $OpenDesk
+ if($deskWindow -ne $savedWindow){throw 'Duplicate workbench'}
+ $firstTask=$matchesPanel.Children[1].Child.Children[0].Children[1]
+ Invoke-Click $firstTask
+ if($lastAction -ne 'tasktrace' -or $traceID -ne 'demo'){throw 'Task selection'}
+ render @{kind='tasktrace';data=@{taskID='wrong';session='Wrong'}}
+ if($inspector.Children.Count -ne 1){throw 'Stale trace'}
+ render @{kind='tasktrace';data=@{taskID='demo';session='支付超时后允许重试';items=@(
+  @{time=1000;title='方案设计 · Antigravity';kind='chat';detail='明确超时后先核对订单状态，避免重复扣款。'},
+  @{time=20000;title='开发与测试 · Codex';kind='chat';detail='增加订单幂等检查和超时重试测试。'},
+  @{time=90000;title='代码审查 · Claude Code';kind='chat';detail='已核对并发重试与失败回执。'})}}
+ if($inspector.Children.Count -lt 6 -or $matchesPanel.Children.Count -lt 2){throw 'Missing inspector'}
+ Capture-Panel 'workbench-dark' $deskWindow
+ $options.Dark=$false;Set-Theme
+ Capture-Panel 'workbench-light' $deskWindow
+ $deskWindow.Width=850;$deskWindow.Height=560
+ Capture-Panel 'workbench-small' $deskWindow
+ Invoke-Click $rail.Children[1]
+ if($sub -ne '时间线'){throw 'Sessions'}
+ Invoke-Click $rail.Children[2]
+ Invoke-Click $results.Children[0]
+ render @{kind='detail';data=@{id='one';body='正文'}}
+ if($inspector.Children[1].Text -ne '正文'){throw 'Reading'}
+ Invoke-Click $rail.Children[3]
+ render @{kind='reviews';data=$cache.reviews}
+ if($Review.Visibility -ne 'Visible'){throw 'Review'}
+ Invoke-Click $rail.Children[4]
+ render @{kind='history';data=@{caption='近期';metric='无标注';rows=@()}}
+ if($page -ne '使用记录' -or $Body.Children.Count -ne 3){throw 'History'}
+ $deskWindow.Close();$w.UpdateLayout()
+ if($deskWindow -or $Panel.Parent -ne $compactHost){throw 'Restore panel'}
+ Set-Open $true
+ Invoke-Click $Nav.Children[0]
+ if($page -ne '概览'){throw 'Compact navigation'}
  Set-Open $false
  if($Panel.Visibility -ne 'Collapsed'){throw 'Collapse'}
  $w.Close()

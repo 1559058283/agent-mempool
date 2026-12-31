@@ -2,8 +2,8 @@ import {createHash} from 'node:crypto'
 import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import {bookmarks,saveBookmark,suggestBookmarks} from '../dist/bookmarks.js'
-import {personal,personalNotes} from '../dist/personal.js'
-import {catalog,card} from '../dist/a2a.js'
+import {personal} from '../dist/personal.js'
+import {deskLibrary} from '../dist/desk-library.js'
 
 const groups=[
   ['日志与监控',/\b(grafana|elk|sentry|kibana)\b|日志|监控|告警|大盘/i],
@@ -43,14 +43,7 @@ export async function library(op,id,text){
       if(!/^[a-f0-9]{24}$/.test(id))throw Error()
       await personal('prepare-id',id)
       return true
-    case 'notes':return [
-      ...personalNotes().map(n=>({title:clean(n.title),repo:'个人',id:n.hash})),
-      ...catalog().map(({title,repo,id})=>({title:clean(title),repo,id}))
-    ]
-    case 'detail':{
-      const personalNote=personalNotes().find(n=>n.hash===id)
-      const note=personalNote??card(catalog().find(row=>row.id===id).path)
-      return {id,body:clean(note.lines.join('\n')).replace(/\n{3,}/g,'\n\n')}
-    }
+    case 'notes':
+    case 'detail':return deskLibrary(op,id)
   }
 }

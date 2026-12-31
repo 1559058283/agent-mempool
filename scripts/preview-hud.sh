@@ -134,6 +134,17 @@ private extension PanelView {
    let drafts=m.data!.dreams!
    precondition(drafts[0].reading.headline=="网络超时后，先核对首笔付款结果" && drafts[0].reading.sections.first?.0=="适用条件")
    precondition(drafts[1].reading.headline=="不要把等待确认当作付款失败" && drafts[1].body.hasPrefix("最新消息"))
+   let stamp=Date().timeIntervalSince1970*1000
+   let job=DeskReport.Session(client:"Team",session:"支付超时后允许重试",summary:"已完成复核 · 待确认提交",time:stamp,errors:0,handoffs:2,items:[
+    .init(id:"1",title:"方案设计 · Antigravity",detail:"明确超时后先核对订单状态，避免重复扣款。",kind:"chat",status:nil,handoff:nil,time:stamp-800000,branch:nil,parallel:nil,actor:"antigravity"),
+    .init(id:"2",title:"开发与测试 · Codex",detail:"增加订单幂等检查和超时重试测试。",kind:"chat",status:nil,handoff:nil,time:stamp-440000,branch:nil,parallel:nil,actor:"codex"),
+    .init(id:"3",title:"代码审查 · Claude Code",detail:"已核对并发重试与失败回执。",kind:"chat",status:nil,handoff:nil,time:stamp-60000,branch:nil,parallel:nil,actor:"claude")
+   ],taskID:"team-1")
+   let demoReport=DeskReport(enabled:true,agents:[],sessions:[job],messages:[])
+   for size in [1100,850] {
+    let wide=Workbench(review:AnyView(ReviewBrowser(model:m,selection:nil)),usage:AnyView(EmptyView()),pending:2,settings:{},plugins:{},seed:previewTasks,report:demoReport,task:job)
+    try capture(wide,"大工作台"+String(size),NSSize(width:size,height:size==850 ? 560:700))
+   }
    try capture(ReviewBrowser(model:m,selection:"charge"),"审核",NSSize(width:840,height:540))
    for tab in HUDTab.visible {
     m.tab=tab
@@ -175,10 +186,10 @@ sdk=(-Onone)
 if [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ] && [[ "$(xcrun --show-sdk-version)" = 27.* ]]; then
   sdk=(-Onone -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk -target "$(uname -m)-apple-macosx15.0")
 fi
-/usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift macos/RouteSettings.swift "$work/review.swift" -o "$work/test"
+/usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift macos/RouteSettings.swift macos/Workbench.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
+  for tab in 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done
