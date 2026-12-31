@@ -1106,7 +1106,7 @@ if($Check){
  render @{kind='nodes';data=[pscustomobject]@{target='default';review='claude';fixes=2;onFailure='repair';skills=@('issue-tracker');jira='issue-tracker';gitlab='';paas=''}}
  if($sub -ne '节点' -or $Body.Children.Count -lt 8){throw 'Node editor'}
  Capture-Panel 'nodes'
- Invoke-Click $Body.Children[3].Children[2]
+ Invoke-Click $Body.Children[3].Child.Children[2]
  if($nodeDraft.review -ne 'antigravity'){throw 'Review order'}
  Invoke-Click $Body.Children[2].Children[1]
  Capture-Panel 'plugins'
