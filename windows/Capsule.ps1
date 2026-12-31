@@ -319,7 +319,7 @@ function Read-Copy($value){
 }
 function Add-Disclosure($parent,$label,$text){
  $exp=[Windows.Controls.Expander]::new()
- $exp.Header=$label;$exp.Margin='6,10'
+ $exp.Header=$label;$exp.Margin='0,2'
  $exp.SetResourceReference([Windows.Controls.Control]::ForegroundProperty,'Muted')
  $wrap=[Windows.Controls.StackPanel]::new()
  Add-Label $wrap $text
@@ -708,10 +708,11 @@ function Invoke-LocalTask($action='list',$item=$null,$title=''){
  }
  if($action -eq 'restore'){$script:taskFilter=if($item.state -eq 'done'){'已完成'}else{'当前'}}
  if($action -in 'todo','add'){$script:taskFilter='当前'}
- $script:taskBusy=$true
+ $script:taskBusy=$action
  send 'tasks' (@{action=$action;id=$item.id;revision=$item.revision;title=$title}|ConvertTo-Json -Compress)
 }
 function Edit-LocalTask($item=$null){
+ Reset-Inspector
  $Body.Children.Clear()
  $script:taskField=Add-Field $Body '个人任务 · 只保存在本机，不会自动执行' 120
  $taskField.Text=[string]$item.title
@@ -994,19 +995,19 @@ function Show-Inbox($query='') {
   Add-Action $row '打开大工作台' {Open-Workbench}
   $row.Children[2].SetResourceReference([Windows.Controls.Button]::ForegroundProperty,'Mint')
  }else{Reset-Inspector}
- $row=Add-Row $Body 3
+ $row=[Windows.Controls.DockPanel]::new()
+ $row.Margin='0,4'
+ [void]$Body.Children.Add($row)
+ Add-Action $row '＋  新建待办' {Edit-LocalTask}
+ $row.Children[0].Style=$w.Resources['PrimaryAction']
+ Add-Action $row '协作节点' {Open-Nodes -people $true}
+ foreach($btn in $row.Children){[Windows.Controls.DockPanel]::SetDock($btn,'Right')}
  if($deskWindow){Add-Label $row '任务看板' 'Ink' 15}
  else{$script:taskSearch=Add-Field $row '搜索任务或项目'}
- Add-Action $row '协作节点' {Open-Nodes -people $true}
- Add-Action $row '＋  新建待办' {Edit-LocalTask} $null $true
- $row.Children[2].HorizontalAlignment='Right'
- $row.Children[2].Style=$w.Resources['PrimaryAction']
- if(!$cache.tasks){Add-Label $Body '正在读取本机任务…';return}
  $script:filterRow=Add-Row $Body 3
  foreach($key in '当前','已完成','回收站'){
   Add-Action $filterRow $key {$script:taskFilter=$this.Tag;Show-Inbox $taskSearch.Text} $key ($key -eq $taskFilter)
  }
- if($cache.tasks.skipped){Add-Label $Body '部分流程未能读取，请刷新核对。' 'Muted'}
  if($deskWindow){$script:taskSearch=Add-Field $Body '搜索任务或项目'}
  $taskSearch.Text=$query
  $taskSearch.Padding=0
@@ -1017,6 +1018,8 @@ function Show-Inbox($query='') {
 }
 function Show-Matches {
  $matchesPanel.Children.Clear()
+ if(!$cache.tasks){Add-Label $matchesPanel '正在读取本机任务…';return}
+ if($cache.tasks.skipped){Add-Label $matchesPanel '部分流程未能读取，请刷新核对。' 'Muted'}
  $term=$taskSearch.Text.Trim()
  $groups=@{'当前'=[Collections.ArrayList]::new();'已完成'=[Collections.ArrayList]::new();'回收站'=[Collections.ArrayList]::new()}
  foreach($t in $cache.tasks.items){
@@ -1026,7 +1029,7 @@ function Show-Matches {
  }
  foreach($btn in $filterRow.Children){$btn.Content="$($btn.Tag)  $($groups[$btn.Tag].Count)"}
  $rows=$groups[$taskFilter]
- if($deskWindow -and $traceID -and $rows.id -notcontains $traceID){Reset-Inspector}
+ if($traceID -and $rows.id -notcontains $traceID){Reset-Inspector}
  if(!$rows.Count){Add-Label $matchesPanel $(if($term){'没有匹配的任务'}elseif($taskFilter -eq '当前'){'新建第一条待办，无需项目或账号。'}else{'这里还没有任务。'}) 'Muted'}
  $last=''
  foreach($t in $rows){
@@ -1044,7 +1047,7 @@ function Show-Matches {
    $exp.SetResourceReference([Windows.Controls.Control]::ForegroundProperty,'Ink')
    $exp.Header=[Windows.Controls.TextBlock]::new()
    $exp.Header.Text=$t.title;$exp.Header.FontWeight='SemiBold';$exp.Header.TextWrapping='Wrap'
-   $exp.Margin='4,5'
+   [Windows.Automation.AutomationProperties]::SetName($exp,$t.title)
    [void]$card.Children.Add($exp)
    $actionRow=[Windows.Controls.Primitives.UniformGrid]::new()
    $actionRow.Columns=4;$exp.Content=$actionRow
@@ -1380,7 +1383,13 @@ function render($msg){
    Show-Nodes -people $true
   }}
   saveNodes {fileNotice '协作节点已保存';if($page -eq '工作台' -and $sub -eq '节点' -and $v.target -eq $nodeID){Show-Page '工作台'}}
-  tasks {$script:taskBusy=$false;$cache.tasks=$v;if($page -eq '工作台' -and $sub -eq '任务'){Show-Inbox}}
+  tasks {
+   $refresh=$taskBusy -eq 'list';$script:taskBusy=$false;$cache.tasks=$v
+   if($page -eq '工作台' -and $sub -eq '任务'){
+    if(!$refresh){Show-Inbox}
+    elseif($Body.Children.Contains($matchesPanel)){Show-Matches}
+   }
+  }
   tasktrace {if($page -eq '工作台' -and $sub -eq '任务' -and $traceID -and $traceID -eq $v.taskID){Show-Trace $v $false}}
   desk {$cache.desk=$v;if($deskWindow -and $page -eq '工作台' -and $sub -eq '任务' -and !$traceID){Reset-Inspector};if($page -eq '工作台' -and $sub -notin '任务','节点'){Show-Desk}}
   history {
@@ -1649,12 +1658,28 @@ if($Check){
  if($Body.Children[$Body.Children.Count-1].Content -ne '仅保存偏好'){throw 'Empty roles'}
  Show-Page '工作台'
  $taskSearch.Text='核对'
- if($matchesPanel.Children.Count -ne 2){throw 'Search tasks'}
+ $originalSearch=$taskSearch
+ $script:taskBusy='list'
+ render @{kind='tasks';data=$cache.tasks}
+ if($matchesPanel.Children.Count -ne 2 -or $taskSearch -ne $originalSearch){throw 'Keep focused search during task load'}
+ $exp=$matchesPanel.Children[1].Child.Children[0]
+ [void]$exp.ApplyTemplate()
+ $header=$exp.Template.FindName('HeaderSite',$exp)
+ $actions=$exp.Template.FindName('ExpandSite',$exp)
+ if(!$header -or $actions.Visibility -ne 'Collapsed'){throw 'Task actions initially hidden'}
+ $header.SetCurrentValue([Windows.Controls.Primitives.ToggleButton]::IsCheckedProperty,$true)
+ if(!$exp.IsExpanded -or $actions.Visibility -ne 'Visible'){throw 'Reveal actions with task header'}
  Invoke-Click $filterRow.Children[1]
  if($taskSearch.Text -ne '核对' -or $filterRow.Children[0].Content -notmatch '1$' -or $matchesPanel.Children.Count -ne 1){throw 'Keep search when switching filters'}
  Invoke-Click $filterRow.Children[0]
  $taskSearch.Text='无匹配'
  if($matchesPanel.Children.Count -ne 1){throw 'Search empty'}
+ Edit-LocalTask
+ $taskField.Text='测试中的待办'
+ $script:taskBusy='list'
+ render @{kind='tasks';data=$cache.tasks}
+ if(!$Body.Children.Contains($taskField) -or $taskField.Text -ne '测试中的待办'){throw 'Late task list must not erase drafts'}
+ Show-Inbox
  Invoke-Click $Body.Children[0].Children[1]
  render @{kind='desk';data=@{enabled=$true;sessions=@(@{session='Review';client='Codex';summary='核对测试结果';handoffs=1;items=@(@{time=123456;kind='chat';title='进度更新';detail='检查完成'})})}}
  Capture-Panel 'desk'

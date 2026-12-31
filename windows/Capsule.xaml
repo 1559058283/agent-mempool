@@ -101,6 +101,40 @@
    <Setter Property="Background" Value="{DynamicResource Mint}"/><Setter Property="Foreground" Value="{DynamicResource Base}"/>
    <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Padding" Value="14,5"/>
   </Style>
+  <Style TargetType="Expander">
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="Expander">
+     <StackPanel>
+      <ToggleButton x:Name="HeaderSite" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                    Content="{TemplateBinding Header}" Foreground="{TemplateBinding Foreground}" Cursor="Hand" MinHeight="32">
+       <ToggleButton.Template>
+        <ControlTemplate TargetType="ToggleButton">
+         <Border x:Name="Tile" CornerRadius="8" Background="Transparent" BorderThickness="1" BorderBrush="Transparent" Padding="8,5">
+          <DockPanel>
+           <Path DockPanel.Dock="Right" x:Name="Arrow" Data="M 1,1 L 5,5 L 1,9" Stroke="{DynamicResource Muted}" StrokeThickness="1.4"
+                 StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Margin="12,0,4,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"/>
+           <ContentPresenter VerticalAlignment="Center"/>
+          </DockPanel>
+         </Border>
+         <ControlTemplate.Triggers>
+          <Trigger Property="IsChecked" Value="True">
+           <Setter TargetName="Arrow" Property="Stroke" Value="{DynamicResource Mint}"/>
+           <Setter TargetName="Arrow" Property="RenderTransform"><Setter.Value><RotateTransform Angle="90"/></Setter.Value></Setter>
+          </Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Mint}"/></Trigger>
+         </ControlTemplate.Triggers>
+        </ControlTemplate>
+       </ToggleButton.Template>
+      </ToggleButton>
+      <ContentPresenter x:Name="ExpandSite" Margin="4,4,4,0" Visibility="Collapsed"/>
+     </StackPanel>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsExpanded" Value="True"><Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
   <Style TargetType="TextBox">
    <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Background" Value="{DynamicResource Card}"/>
    <Setter Property="Template"><Setter.Value>
@@ -164,7 +198,7 @@
      <Grid.ColumnDefinitions><ColumnDefinition Width="31*"/><ColumnDefinition Width="69*"/></Grid.ColumnDefinitions>
      <DockPanel Margin="2,0,12,0">
       <TextBlock DockPanel.Dock="Top" Name="ReviewTitle" FontSize="15" FontWeight="SemiBold" Margin="6,6"/>
-      <TextBox Name="ReviewFilter" Tag="搜索主题或项目" DockPanel.Dock="Top" ToolTip="搜索主题或项目" AutomationProperties.Name="搜索主题或项目"/>
+      <TextBox Name="ReviewFilter" Padding="0" Tag="搜索主题或项目" DockPanel.Dock="Top" ToolTip="搜索主题或项目" AutomationProperties.Name="搜索主题或项目"/>
       <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Name="Topics"/></ScrollViewer>
      </DockPanel>
      <Border Grid.Column="1" CornerRadius="14" Background="{DynamicResource Card}" Padding="14">
