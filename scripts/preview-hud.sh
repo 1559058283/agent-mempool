@@ -88,6 +88,10 @@ private extension PanelView {
   }
   for mode in ["dark","light"] {
    m.theme=mode
+   let example=NodeSettings(review:"claude",fixes:2,onFailure:"repair",revision:"sample",skills:["issue-tracker","merge-request"],jira:"issue-tracker",gitlab:"merge-request",paas:"")
+   for plugins in [false,true] {
+    try capture(TeamNodes(target:NodeTarget(),refresh:{},config:example,plugins:plugins),plugins ? "交付插件":"协作节点",NSSize(width:486,height:464))
+   }
    m.peerPage=2
    m.readings.meter=try JSONDecoder().decode(Meter.self,from:Data(meter.utf8))
    m.tab = .usage
@@ -153,11 +157,11 @@ sdk=(-Onone)
 if [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ] && [[ "$(xcrun --show-sdk-version)" = 27.* ]]; then
   sdk=(-Onone -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk -target "$(uname -m)-apple-macosx15.0")
 fi
-/usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift "$work/review.swift" -o "$work/test"
+/usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
   for tab in 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done
-echo "46 native previews in $out"
+echo "50 native previews in $out"

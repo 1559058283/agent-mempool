@@ -108,3 +108,15 @@ test('Windows review uses the selected draft and refuses unknown review and shar
   assert.equal(call({op:'sharing',id:'invalid',text:JSON.stringify(args)}).kind,'error')
  }
 })
+test('Windows node editor reads, saves and rejects stale revisions over the bridge',t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'nodes-win-'))
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+ const run=body=>JSON.parse(execFileSync(process.execPath,['windows/bridge.mjs'],{
+   env:{...process.env,MEMPOOL_HOME:root,HOME:root,USERPROFILE:root,CODEX_HOME:root,CLAUDE_CONFIG_DIR:root},
+   input:JSON.stringify({op:body?'saveNodes':'nodes',id:'default',text:JSON.stringify(body)})+'\n',encoding:'utf8'}))
+ const {data}=run()
+ assert.equal(data.review,'claude')
+ assert.equal(run({...data,fixes:1}).kind,'saveNodes')
+ assert.equal(run().data.fixes,1)
+ assert.equal(run(data).kind,'error')
+})

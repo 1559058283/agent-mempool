@@ -53,6 +53,7 @@ struct TaskInbox:View {
     @State private var removing:Row?
     @FocusState private var focused:Bool
     @State private var search=""
+    @State private var nodeTarget:NodeTarget?
     @FocusState private var searching:Bool
     private var text:String {draft.trimmingCharacters(in:.whitespacesAndNewlines)}
     private func run(_ action:String="list",_ row:Row?=nil) {
@@ -95,6 +96,11 @@ struct TaskInbox:View {
         }.padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
     }
     @ViewBuilder private func controls(_ r:Row)->some View {
+        if r.source=="team" && r.trashed != true && r.state != "done" {
+            Button {nodeTarget=NodeTarget(id:r.id,title:r.title)} label:{
+                Image(systemName:"slider.horizontal.3").frame(width:Design.appBadge,height:Design.appBadge)
+            }.help("调整本任务节点").accessibilityLabel("调整节点 "+r.title)
+        }
         if r.trashed == true {
             Button("恢复"){run("restore",r)}.foregroundStyle(mint).accessibilityLabel("恢复 "+r.title)
         } else if r.local || r.state=="done" {
@@ -190,6 +196,10 @@ struct TaskInbox:View {
                         .accessibilityLabel("刷新看板").help("刷新看板").foregroundStyle(muted)
                 }
                 if !writing {
+                    Button {nodeTarget=NodeTarget()} label:{
+                        if compact {Image(systemName:"point.3.connected.trianglepath.dotted").frame(width:Design.appBadge,height:Design.appBadge)}
+                        else {Label("协作节点",systemImage:"point.3.connected.trianglepath.dotted").fixedSize()}
+                    }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel("默认协作节点与交付插件").help("协作节点与交付插件")
                     Button {startEdit()} label:{
                         Label("新建任务",systemImage:"plus").font(Design.emphasis).fixedSize()
                     }.buttonStyle(InteractivePillButtonStyle(prominent:true)).help("在本机新建待办").disabled(list==nil)
@@ -199,6 +209,7 @@ struct TaskInbox:View {
             if writing {composer}
             if let list {rows(list).disabled(writing)}
         }.frame(maxWidth:.infinity,alignment:.topLeading).buttonStyle(.plain).tint(mint).disabled(busy)
+         .sheet(item:$nodeTarget){target in TeamNodes(target:target,refresh:{run()})}
          .onAppear{if list==nil{run()}}
          .onReceive(NotificationCenter.default.publisher(for:Notification.Name("MempoolDeskOpened"))){_ in if !writing {run()}}
          .alert("移到回收站？",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),presenting:removing){row in

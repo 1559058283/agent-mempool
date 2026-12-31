@@ -682,15 +682,98 @@ function Edit-LocalTask($item=$null){
  } $item $true
  [void]$taskField.Focus()
 }
+function Open-Nodes($id='default',$title='本机默认 · 仅用于新协作任务'){
+ $script:nodeID=$id;$script:nodeTitle=$title;$script:sub='节点'
+ $Body.Children.Clear()
+ Add-Action $Body '‹  任务看板' {Show-Page '工作台'}
+ Add-Label $Body '读取协作节点…'
+ send 'nodes' '' $id
+}
+function Show-Nodes($plugins=$false){
+ $Body.Children.Clear()
+ $n=$nodeDraft
+ $row=Add-Row $Body
+ Add-Action $row '‹  任务看板' {Show-Page '工作台'}
+ Add-Label $row '协作节点' 'Ink' 16
+ Add-Label $Body $nodeTitle 'Muted'
+ if($nodeID -eq 'default'){
+  $row=Add-Row $Body
+  Add-Action $row '执行路线' {Show-Nodes} $null (!$plugins)
+  Add-Action $row '交付插件' {Show-Nodes $true} $null $plugins
+ }
+ $card=Add-Card $Body
+ if($plugins){
+  foreach($key in 'jira','gitlab','paas'){
+   $row=Add-Row $card
+   Add-Label $row (@{jira='Jira  ·  建单';gitlab='GitLab  ·  合并';paas='PaaS  ·  发测'}[$key])
+   $box=[Windows.Controls.ComboBox]::new()
+   $box.Margin='0,6';$box.MinHeight=30;$box.Tag=$key
+   $box.ItemsSource=@('不启用')+@($n.skills|Where-Object {$_})
+   $box.SelectedIndex=0
+   if($n.$key){$box.SelectedItem=$n.$key}
+   [Windows.Automation.AutomationProperties]::SetName($box,"$key 本机 Skill")
+   $box.Add_SelectionChanged({$key=$this.Tag;$script:nodeDraft.$key=if($this.SelectedIndex -gt 0){$this.SelectedItem}else{''}})
+   [void]$row.Children.Add($box)
+  }
+  Add-Label $Body '绑定本机已安装的 Skill。登录和凭据由插件管理，模板只包含执行路线。' 'Muted'
+ }else{
+  $first=if($n.review -eq 'claude'){'Claude'}else{'AGY'}
+  $last=if($first -eq 'Claude'){'AGY'}else{'Claude'}
+  $row=Add-Row $card 3
+  foreach($name in 'Codex',$first,$last){Add-Label $row $name 'Mint' 16}
+  $row=Add-Row $card 3
+  foreach($label in '开发与测试  →','独立审查  →','最终复核'){Add-Label $row $label 'Muted' 12}
+  Add-Action $card '⇄  交换审查与复核顺序' {
+   $script:nodeDraft.review=if($nodeDraft.review -eq 'claude'){'antigravity'}else{'claude'}
+   Show-Nodes
+  }
+  $row=Add-Row $Body
+  Add-Label $row '最多自动返修'
+  $step=Add-Row $row 3
+  foreach($delta in -1,0,1){
+   if(!$delta){Add-Label $step "$($n.fixes) 次";continue}
+   Add-Action $step $(if($delta -lt 0){'−'}else{'＋'}) {
+    $script:nodeDraft.fixes+=$this.Tag
+    if(!$nodeDraft.fixes){$script:nodeDraft.onFailure='pause'}
+    Show-Nodes
+   } $delta
+   $step.Children[$step.Children.Count-1].IsEnabled=($n.fixes+$delta -in 0..3)
+  }
+  Add-Preference $Body '发测后确认是代码问题时，交回开发' ($n.onFailure -eq 'repair') $null {
+   $script:nodeDraft.onFailure=if($this.IsChecked){'repair'}else{'pause'}
+  }
+  $Body.Children[$Body.Children.Count-1].IsEnabled=($n.fixes -gt 0)
+  Add-Label $Body '返修后重新测试和审查。会修改工作树并消耗额度，环境异常暂停，提交与发测仍需确认。' 'Muted' 12
+  $row=Add-Row $Body
+  Add-Action $row '复制模板' {
+   try{[Windows.Clipboard]::SetText(($nodeDraft|Select-Object review,fixes,onFailure|ConvertTo-Json -Compress));fileNotice '已复制执行路线'}catch{fileNotice '无法访问剪贴板'}
+  }
+  Add-Action $row '粘贴模板' {
+   try{
+    $raw=[Windows.Clipboard]::GetText()
+    if($raw.Length -gt 1024){throw 'invalid'}
+    $cfg=$raw|ConvertFrom-Json
+    if($cfg.review -cnotin 'claude','antigravity' -or $cfg.fixes -isnot [long] -or $cfg.fixes -notin 0..3 -or $cfg.onFailure -cnotin 'repair','pause' -or (!$cfg.fixes -and $cfg.onFailure -eq 'repair')){throw 'invalid'}
+    foreach($key in 'review','fixes','onFailure'){$script:nodeDraft.$key=$cfg.$key}
+    Show-Nodes
+   }catch{fileNotice '无法识别此节点模板'}
+  }
+ }
+ Add-Action $Body $(if($nodeID -eq 'default'){'保存默认配置'}else{'应用到此任务'}) {
+  $this.IsEnabled=$false
+  send 'saveNodes' ($nodeDraft|Select-Object review,fixes,onFailure,revision,jira,gitlab,paas|ConvertTo-Json -Compress) $nodeID
+ } $null $true
+}
 function Show-Inbox {
  $Body.Children.Clear()
  $row=Add-Row $Body
  Add-Action $row '任务' {Show-Inbox} $null $true
  Add-Action $row '会话与协作' {Show-Sessions}
- $row=Add-Row $Body
+ $row=Add-Row $Body 3
  Add-Label $row '任务看板' 'Ink' 15
+ Add-Action $row '协作节点' {Open-Nodes}
  Add-Action $row '＋  新建任务' {Edit-LocalTask} $null $true
- $row.Children[1].HorizontalAlignment='Right'
+ $row.Children[2].HorizontalAlignment='Right'
  if(!$cache.tasks){Add-Label $Body '正在读取本机任务…';return}
  $row=Add-Row $Body 3
  $groups=@{'当前'=@();'已完成'=@();'回收站'=@()}
@@ -742,6 +825,7 @@ function Show-Matches {
    Add-Action $actionRow '移除' {Invoke-LocalTask 'trash' $this.Tag} $t
   }else{
    Add-Action $card $t.title {send 'tasktrace' '' $this.Tag} $t.id $false "$($t.label) · $($t.detail)"
+   if($t.source -eq 'team' -and $t.state -ne 'done'){Add-Action $card '调整本任务节点' {Open-Nodes $this.Tag.id $this.Tag.title} $t}
    if($t.state -eq 'done'){Add-Action $card '移到回收站' {Invoke-LocalTask 'trash' $this.Tag} $t}
   }
  }
@@ -868,9 +952,11 @@ function render($msg){
    $cache.reviews=@($v|Where-Object{$_});$cache.reviewCount=$cache.reviews.Count
    if($sub -eq '审核'){Show-Topics}elseif($sub -eq '我的笔记'){Show-Page '记忆'}else{Show-Meter}
   }
+  nodes {if($page -eq '工作台' -and $sub -eq '节点' -and $v.target -eq $nodeID){$script:nodeDraft=$v;Show-Nodes}}
+  saveNodes {fileNotice '协作节点已保存';if($page -eq '工作台' -and $sub -eq '节点' -and $v.target -eq $nodeID){Show-Page '工作台'}}
   tasks {$script:taskBusy=$false;$cache.tasks=$v;if($page -eq '工作台' -and $sub -eq '任务'){Show-Inbox}}
   tasktrace {if($page -eq '工作台' -and $sub -eq '任务'){Show-Trace $v $false}}
-  desk {$cache.desk=$v;if($page -eq '工作台' -and $sub -ne '任务'){Show-Desk}}
+  desk {$cache.desk=$v;if($page -eq '工作台' -and $sub -notin '任务','节点'){Show-Desk}}
   history {showHistory $v}
   {$_ -in 'quota','meter'} {$cache[$msg.kind]=$v;Show-Meter}
   {$_ -in 'links','notes','scan','suggest'} {
@@ -914,8 +1000,9 @@ function render($msg){
     decide {$script:deciding=$false;fileNotice '未确认写入，请重新核对建议与来源';send 'reviews'}
     reviews {$ReviewTitle.Text='读取失败，请刷新';$Decisions.Visibility='Collapsed'}
     tasks {$script:taskBusy=$false;fileNotice '未确认操作结果，请刷新任务后再试'}
+    {$_ -in 'nodes','saveNodes'} {fileNotice '请核对任务阶段、自定义分工与本机插件后重试';if($sub -eq '节点'){Show-Page '工作台'}}
     tasktrace {fileNotice '任务无法读取，请刷新看板'}
-    desk {if($page -eq '工作台' -and $sub -ne '任务'){$Body.Children.Clear();Add-Action $Body '未能读取工作台 · 重试' {send 'desk' 'scan'}}}
+    desk {if($page -eq '工作台' -and $sub -notin '任务','节点'){$Body.Children.Clear();Add-Action $Body '未能读取工作台 · 重试' {send 'desk' 'scan'}}}
     receive {fileNotice '文件接收未完成'}
     send {$script:sending=$false;fileNotice '未确认送达，请检查连接';if($sub -eq '传文件'){Show-Roster}}
     ask {send 'list';$script:askBusy=$false;fileNotice '查询失败，请检查授权与连接';if($peerID){$answer.Text='查询未完成'}}
@@ -1015,6 +1102,17 @@ if($Check){
  render @{kind='tasks';data=@{items=@(@{id='local';source='local';title='检查重复提交的处理逻辑';state='todo';revision='1'},@{id='active';source='local';title='核对退款回执与订单状态';state='active';revision='1'})}}
  if($Body.Children.Count -lt 4){throw 'Task inbox'}
  Capture-Panel 'tasks'
+ Invoke-Click $Body.Children[1].Children[1]
+ render @{kind='nodes';data=[pscustomobject]@{target='default';review='claude';fixes=2;onFailure='repair';skills=@('issue-tracker');jira='issue-tracker';gitlab='';paas=''}}
+ if($sub -ne '节点' -or $Body.Children.Count -lt 8){throw 'Node editor'}
+ Capture-Panel 'nodes'
+ Invoke-Click $Body.Children[3].Children[2]
+ if($nodeDraft.review -ne 'antigravity'){throw 'Review order'}
+ Invoke-Click $Body.Children[2].Children[1]
+ Capture-Panel 'plugins'
+ Invoke-Click $Body.Children[$Body.Children.Count-1]
+ if($lastAction -ne 'saveNodes'){throw 'Save nodes'}
+ Show-Page '工作台'
  $taskSearch.Text='核对'
  if($matchesPanel.Children.Count -ne 2){throw 'Search tasks'}
  $taskSearch.Text='无匹配'

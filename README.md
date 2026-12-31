@@ -27,6 +27,17 @@ Mac 的「工具与账号」通往「设置 → 插件与扩展」。只安装�
 3. 交接需要开启协作插件，两端使用同一用户的新版 Mempool MCP，开启后重启 MCP 客户端。分别告诉两个会话「用 agent_sessions 登记为设计」「用 agent_sessions 登记为开发」。让设计会话「确认唯一的开发会话后，用 agent_send 发一句测试消息」，在开发会话说「用 agent_inbox 查看并确认」。发件方用 agent_sent 查看回执。宿主需提供唯一会话标识，收件方须主动查收，消息不会自动触发命令。
 4. 关闭「会话与协作」后停止扫描和使用本机消息工具。关闭不会清除历史；登记和消息分别在后续使用时按 24 小时、7 天清理。此功能独立于同事授权。社区版不包含特定团队的工单、测试部署或审批流程。
 
+### 配置协作节点与多轮返修（0.8.0）
+
+1. 在工作台打开「任务 → 协作节点」。默认路线只用于新任务。在进行中的标准协作任务旁点调节图标或「调整本任务节点」，可单独修改后续安排。复核中锁定顺序。自定义角色仍可在会话里指定。
+2. 方案确认、建分支后由 Codex 开发和测试，Claude Code 与 AGY 负责独立审查、最终复核。可交换两位审查者。返修上限为 0 到 3 次，设 0 时暂停。复制模板只复制顺序、次数和发测后处理方式。
+3. 在「交付插件」按需选择自己已安装的 Jira、GitLab、PaaS Skill。保持空白也能完成本地开发和审查。插件可来自 Codex、Claude、Gemini 或通用 skills 目录。按所选 Skill 的说明在本机登录，确保发起会话的宿主能调用它。插件绑定只向宿主提供 Skill 名和下一步要求，缺少插件或权限时停下。建单、合并、发测分别由用户确认，插件不代替审批。
+4. 在「会话与协作」启用本机协作，确认宿主已接入 Mempool MCP 与协作插件，重启旧会话。安装并登录所选 CLI。授权示例为「本任务允许 Codex 在独立工作树开发，允许把本次差异交给两位审查者，按节点配置多轮修复，到交付前停下」。只保存配置不会启动模型或修改仓库。
+
+宿主在开发步骤拿到 `next.cycle.argv` 后，在 `next.cwd` 执行，标准输入传经批准的脱敏任务。该命令自动登记每轮测试与审查，勿重复 record。仅对明确的代码失败或审查退回返修。未运行测试、证据不足、差异超过 64 KB、敏感文件、版本变化、未产生新改动均暂停。模型返回的测试摘要仍需核实。超时或登录失败后先查 status，按新命令恢复同一版本的审查。手动暂停核对后由宿主带 task、step 和 evidence 调用 resume，不重置额度。
+
+发测后需提供下方的部署回执。由宿主将测试证据用 `agent_team` 的 feedback 登记，传 task、run、sha、failure（code / environment / config）和 evidence。仅 code 且已打开返修、还有次数时交回开发。若部署版本与本地 HEAD 不同，须人工核对基线。胶囊不会自行重置分支、轮询公司平台或发布生产环境。
+
 ### 在会话里指定分工（0.7.0）
 
 启用「会话与协作」和协作插件，重启已配置本机 Mempool MCP 的客户端。需要宿主提供唯一会话 ID。可以直接说：
@@ -101,11 +112,11 @@ macOS 可把单个文件或含 SKILL.md 的目录拖到胶囊，在 Finder 右�
 - 「同事」按共享方向分组。可用引擎支持多选，Zev 评分仍需单独授权。
 - 「工作台」可按名称或项目查找任务，切换当前、已完成或回收站。
 
-## 安装与更新 · v0.7.5
+## 安装与更新 · v0.8.0
 
 已安装的用户在「设置 → 软件更新」点击「检查更新」，再点「立即更新并重启」。长期协作双方都建议更新，原有绑定和授权会保留。
 
-Mac 首次安装请下载 [Mempool-0.7.5.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.7.5/Mempool-0.7.5.zip) 并解压。
+Mac 首次安装请下载 [Mempool-0.8.0.zip](https://github.com/1559058283/agent-mempool/releases/download/v0.8.0/Mempool-0.8.0.zip) 并解压。
 
 适用 macOS 15+，需要 Node.js 20+、npm 和 Apple Command Line Tools。首次安装开发工具可执行 `xcode-select --install`。打开终端进入解压后的 Mempool 目录。
 
@@ -330,4 +341,4 @@ npm run menubar:build
 
 ## Windows 内测
 
-[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.7.5/Mempool-Windows-Preview-0.7.5.zip) · [启动说明](windows/README.md)。Windows 使用原生 WPF，提供会话与用量概览、链接、记忆审核、同事权限和工作台。解压到新文件夹，双击 windows/Start.cmd，先退出旧版。需要 Node.js 20+。
+[下载 Windows 预览包](https://github.com/1559058283/agent-mempool/releases/download/v0.8.0/Mempool-Windows-Preview-0.8.0.zip) · [启动说明](windows/README.md)。Windows 使用原生 WPF，提供会话与用量概览、链接、记忆审核、同事权限和工作台。解压到新文件夹，双击 windows/Start.cmd，先退出旧版。需要 Node.js 20+。

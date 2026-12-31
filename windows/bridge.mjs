@@ -49,6 +49,9 @@ async function handle({op,id,text,engine}) {
     await colleague(action,id,keys,keys.join(','))
     emit(op,id)
     await handle({op:'list'})
+  }else if(op==='nodes'||op==='saveNodes'){
+    const {teamNodes}=await import('../dist/team.js')
+    emit(op,await teamNodes(id,op==='saveNodes'?JSON.parse(text):undefined))
   }else if(op==='tasks'){
     const {deskTasks}=await import('../dist/desk-tasks.js')
     const args=text?JSON.parse(text):{}

@@ -2,10 +2,16 @@
 const [, , command, action, remote, input]=process.argv
 // A per-peer subset must never replace the owner's full SAG2 index.
 if(command==='colleague' && (action==='desktop'||action==='serve'))process.env.MEMPOOL_SAG2_CACHE='off'
-if((command==='team-run'||command==='team-branch')&&(!(await import('./workbench.js')).enabled()||process.env.MEMPOOL_COLLAB==='0')){
+if(command==='team-nodes'){
+  try{
+    if(action!=='save'&&action!=='get')throw Error()
+    const body=action==='save'?JSON.parse((await import('node:fs')).readFileSync(0,'utf8')):undefined
+    console.log(JSON.stringify(await (await import('./team.js')).teamNodes(remote,body)))
+  }catch{console.error('请核对任务阶段、本机 Skill 和最新配置后重试');process.exitCode=1}
+}else if((command==='team-cycle'||command==='team-run'||command==='team-branch')&&(!(await import('./workbench.js')).enabled()||process.env.MEMPOOL_COLLAB==='0')){
   console.error('请先启用工作台和协作插件。');process.exitCode=1
-}else if(command==='team-run'){
-  try{console.log(await (await import('./team.js')).teamRun(action,remote))}
+}else if(command==='team-run'||command==='team-cycle'){
+  try{console.log(await (await import('./team.js')).teamRun(action,remote,command==='team-cycle'))}
   catch{console.error('未确认执行成功。请核对任务与目录、阶段、材料、指定 CLI 安装和登录。未自动换人或推进。');process.exitCode=1}
 }else if(command==='team-branch'){
   try{console.log(JSON.stringify(await (await import('./team.js')).teamBranch(action)))}
