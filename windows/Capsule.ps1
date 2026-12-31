@@ -20,9 +20,9 @@ function Save-Options {
  }catch{$Status.Text='显示偏好保存失败'}
 }
 function Set-Theme {
- $palette=if($options.Dark){'#15181C','#23282D','#F4F6F8','#AAB4BF','#70E3CA','#173D38','#364247'}else{'#F2F4F6','#FFFFFF','#192128','#57636D','#006D61','#D5ECE7','#E1E8E9'}
+ $palette=if($options.Dark){'#15181C','#23282D','#F4F6F8','#AAB4BF','#70E3CA','#173D38','#364247','#FFBF70'}else{'#F2F4F6','#FFFFFF','#192128','#57636D','#006D61','#D5ECE7','#E1E8E9','#884400'}
  $i=0
- foreach($key in 'Base Card Ink Muted Mint Wash Hover'.Split(' ')){$w.Resources[$key]=[Windows.Media.BrushConverter]::new().ConvertFromString($palette[$i++])}
+ foreach($key in 'Base Card Ink Muted Mint Wash Hover Caution'.Split(' ')){$w.Resources[$key]=[Windows.Media.BrushConverter]::new().ConvertFromString($palette[$i++])}
 }
 Set-Theme
 $area=[Windows.SystemParameters]::WorkArea
@@ -724,53 +724,95 @@ function Current-Route {
  return [pscustomobject]@{design='agy';develop='codex';review=$(if($cr){'claude'}else{'agy'});verify=$(if($cr){'agy'}else{'claude'})}
 }
 function Node-Problem {
+ if($nodeID -eq 'default'){
+  foreach($k in 'jira','gitlab','paas'){
+   if($nodeDraft.$k -and $nodeDraft.skills -cnotcontains $nodeDraft.$k){return "请在交付插件中重新选择 $k"}
+  }
+ }
  if(!$nodeDraft.assignment -or $nodeID -ne 'default'){return}
  $r=$nodeDraft.assignment
- if($r.review -eq $r.develop -or $r.verify -eq $r.develop){return '开发与审查、复核需分开'}
+ if($r.review -eq $r.develop -or $r.verify -eq $r.develop){return '请让其他 AI 审查和复核'}
  foreach($k in 'design','develop','review','verify'){if($nodeDraft.available -notcontains $r.$k){return '有 AI 未找到，请重新分配'}}
 }
 function Save-NodeConfig {
  if(Node-Problem){return}
  send 'saveNodes' ($nodeDraft|Select-Object review,fixes,onFailure,revision,jira,gitlab,paas,assignment|ConvertTo-Json -Compress) $nodeID
 }
+$aiLabels=[ordered]@{codex='Codex';claude='Claude Code';agy='AGY'}
+$roleNames=[ordered]@{design='方案设计';develop='开发与测试';review='代码审查';verify='最终复核'}
+$roleIcons=@{
+ design='M2,1 H11 L16,6 V19 H2 Z M11,1 V6 H16 M5,10 H13 M5,14 H10'
+ develop='M6,3 L1,8 6,13 M13,3 L18,8 13,13 M11,1 L8,15'
+ review='M14,7 A6.5,6.5 0 1 1 1,7 A6.5,6.5 0 1 1 14,7 M12,12 L17,17'
+ verify='M9,1 L17,4 V9 Q16,15 9,19 Q2,15 1,9 V4 Z M5,9 L8,12 13,7'
+}
+function Role-Problem($role,$agent,$route){
+ if($role -eq 'develop' -and $agent -eq 'agy'){return '仅支持只读'}
+ if($nodeDraft.available -notcontains $agent){return '未检测到'}
+ if($role -in 'review','verify' -and $agent -eq $route.develop){return '负责开发'}
+ return ''
+}
 function Show-Assignments($card){
  $n=$nodeDraft
  $r=Current-Route
  $row=Add-Row $card
- Add-Label $row "找到 $($n.available.Count) 个命令行工具" 'Ink'
+ Add-Label $row "已找到 $($n.available.Count) 个命令行工具" 'Ink'
+ $row.Children[0].VerticalAlignment='Center'
  Add-Action $row '重新扫描' {send 'scanNodes' '' $nodeID}
- $roles=[ordered]@{design='方案';develop='开发';review='审查';verify='复核'}
- foreach($role in $roles.Keys){
-  $row=Add-Row $card 4
-  Add-Label $row $roles[$role] 'Ink'
-  $row.Children[0].VerticalAlignment='Center'
-  foreach($key in 'codex','claude','agy'){
-   Add-Action $row $aiLabels[$key] {
+ $row.Children[1].HorizontalAlignment='Right'
+ foreach($role in $roleNames.Keys){
+  $current=$r.$role
+  $status=Role-Problem $role $current $r
+  $label=("$($roleNames[$role]) · $($aiLabels[$current]) $status").Trim()
+  $group=[Windows.Controls.StackPanel]::new()
+  [void]$card.Children.Add($group)
+  Add-Action $group $label {
+   $list=$this.Parent.Children[1]
+   $open=$list.Visibility -ne 'Visible'
+   foreach($line in $this.Parent.Parent.Children){
+    if($line -is [Windows.Controls.StackPanel]){$line.Children[1].Visibility='Collapsed'}
+   }
+   if($open){$list.Visibility='Visible';$list.BringIntoView()}
+  } $role
+  $choice=$group.Children[0]
+  $choice.HorizontalContentAlignment='Stretch';$choice.Padding='4,4'
+  $choice.ContentTemplate=$w.Resources['RoleLine']
+  $choice.Content=@{title=$roleNames[$role];name=$aiLabels[$current];status=$status;icon=$roleIcons[$role]}
+  $choice.ToolTip="选择$($roleNames[$role])的负责人"
+  $list=Add-Row $group 3
+  $list.Visibility='Collapsed'
+  foreach($key in $aiLabels.Keys){
+   $reason=Role-Problem $role $key $r
+   $mark=if($current -eq $key){'✓  '}else{''}
+   Add-Action $list ($mark+$aiLabels[$key]) {
     $route=Current-Route
     $field=$this.Tag.role
+    if(Role-Problem $field $this.Tag.agent $route){return}
     $route.$field=$this.Tag.agent
     $script:nodeDraft.assignment=$route
     Show-Nodes -people $true
-   } @{role=$role;agent=$key} ($r.$role -eq $key)
-   $choice=$row.Children[$row.Children.Count-1];$choice.Padding='2,6'
-   $choice.IsEnabled=$n.available -contains $key -and !($role -eq 'develop' -and $key -eq 'agy')
-   [Windows.Automation.AutomationProperties]::SetName($choice,($roles[$role]+' · '+$aiLabels[$key]))
-   if(!$choice.IsEnabled){$choice.ToolTip=if($role -eq 'develop' -and $key -eq 'agy'){'AGY 只读'}else{'未找到命令行入口'}}
+    $i=[array]::IndexOf(@($roleNames.Keys),$field)
+    if($i -ge 0){[void]$Body.Children[3].Child.Children[$i+1].Children[0].Focus()}
+   } @{role=$role;agent=$key} ($current -eq $key)
+   $item=$list.Children[$list.Children.Count-1];$item.Padding='1,4'
+   if($reason){$item.IsEnabled=$false;$item.ToolTip=$reason;[Windows.Controls.ToolTipService]::SetShowOnDisabled($item,$true)}
+   [Windows.Automation.AutomationProperties]::SetName($item,("$($roleNames[$role]) · $mark$($aiLabels[$key]) $reason").Trim())
   }
  }
  $row=Add-Row $Body
  if($n.suggested){
-  Add-Action $row '使用推荐分工' {$script:nodeDraft.assignment=$nodeDraft.suggested.PSObject.Copy();Show-Nodes -people $true} $null $true
+  $recommended=$n.assignment -and !@($roleNames.Keys | Where-Object {$r.$_ -ne $n.suggested.$_}).Count
+  Add-Action $row $(if($recommended){'✓  已选推荐分工'}else{'使用推荐分工'}) {$script:nodeDraft.assignment=$nodeDraft.suggested.PSObject.Copy();Show-Nodes -people $true} $null $true
  }
  Add-Action $row '恢复默认' {$script:nodeDraft.assignment=$null;$script:nodeDraft.review='claude';Show-Nodes -people $true}
  $issue=Node-Problem
- if($issue){Add-Label $Body $issue 'Ink'}
- elseif(!$n.suggested){Add-Label $Body '自动协作至少需要两个可执行工具。安装并登录后重新扫描。' 'Muted'}
- else{Add-Label $Body '只检查命令行入口，请先各自登录。新会话生效，聊天指定的分工优先。' 'Muted'}
- Add-Action $Body '保存设置' {$this.IsEnabled=$false;Save-NodeConfig} $null $true
- $Body.Children[$Body.Children.Count-1].IsEnabled=!$issue
+ if($issue){Add-Label $Body $issue 'Caution'}
+ elseif(!$n.suggested){Add-Label $Body '自动协作至少需要两个命令行工具。安装并登录后重新扫描。' 'Muted'}
+ else{Add-Label $Body '只检查命令行入口，请先登录。设置用于新会话，对话中指定的分工优先。' 'Muted'}
+ Add-Action $Body '保存设置' {$this.IsEnabled=$false;Save-NodeConfig}
+ $btn=$Body.Children[$Body.Children.Count-1]
+ $btn.Style=$w.Resources['PrimaryAction'];$btn.IsEnabled=!$issue
 }
-$aiLabels=@{codex='Codex';claude='Claude';agy='AGY'}
 function Show-Nodes($plugins=$false,$people=$false){
  $Body.Children.Clear()
  $n=$nodeDraft
@@ -781,8 +823,8 @@ function Show-Nodes($plugins=$false,$people=$false){
  Add-Label $Body $nodeTitle 'Muted'
  if($nodeID -eq 'default'){
   $row=Add-Row $Body 3
-  Add-Action $row '执行路线' {Show-Nodes} $null (!$plugins -and !$people)
   Add-Action $row 'AI 分工' {Show-Nodes -people $true} $null $people
+  Add-Action $row '执行路线' {Show-Nodes} $null (!$plugins -and !$people)
   Add-Action $row '交付插件' {Show-Nodes $true} $null $plugins
  }
  $card=Add-Card $Body
@@ -813,7 +855,7 @@ function Show-Nodes($plugins=$false,$people=$false){
   $row=Add-Row $card 3
   foreach($label in '开发与测试','独立审查','最终复核'){Add-Label $row $label 'Muted';$row.Children[$row.Children.Count-1].TextAlignment='Center'}
   $row=Add-Row $card
-  Add-Label $row $(if($n.fixes){'未通过，返回开发'}else{'未通过，暂停等你确认'}) 'Mint'
+  Add-Label $row $(if($n.fixes){"未通过交回 $($names[$route.develop])"}else{'未通过时暂停'}) 'Mint'
   $row.Children[0].VerticalAlignment='Center'
   Add-Action $row '⇄   交换审查与复核' {
    if($nodeDraft.assignment){
@@ -822,6 +864,7 @@ function Show-Nodes($plugins=$false,$people=$false){
    }else{$script:nodeDraft.review=if($nodeDraft.review -eq 'claude'){'antigravity'}else{'claude'}}
    Show-Nodes
   }
+  if($route.review -eq $route.verify){$row.Children[1].IsEnabled=$false;$row.Children[1].Content='同一位 AI 复核'}
   $row=Add-Row $Body
   Add-Label $row '自动返修上限' 'Ink' 15
   $step=Add-Row $row 3
@@ -863,7 +906,8 @@ function Show-Nodes($plugins=$false,$people=$false){
  Add-Action $saveRow $(if($nodeID -eq 'default'){'保存设置'}else{'应用到此任务'}) {
   $this.IsEnabled=$false
   Save-NodeConfig
- } $null $true
+ }
+ $saveRow.Children[$saveRow.Children.Count-1].Style=$w.Resources['PrimaryAction']
  $saveRow.Children[$saveRow.Children.Count-1].IsEnabled=!(Node-Problem)
 }
 function Show-Inbox {
@@ -875,7 +919,7 @@ function Show-Inbox {
  }else{Reset-Inspector}
  $row=Add-Row $Body 3
  Add-Label $row '任务看板' 'Ink' 15
- Add-Action $row '协作节点' {Open-Nodes}
+ Add-Action $row '协作节点' {Open-Nodes -people $true}
  Add-Action $row '＋  新建待办' {Edit-LocalTask} $null $true
  $row.Children[2].HorizontalAlignment='Right'
  if(!$cache.tasks){Add-Label $Body '正在读取本机任务…';return}
@@ -1061,7 +1105,7 @@ function Reset-Inspector {
  }
  Add-Label $inspector '记忆与工具' 'Ink' 15
  Add-Action $inspector "记忆审核  ·  $([int]$cache.reviewCount) 条待审" {Show-Page '记忆' '审核'} $null $true
- Add-Action $inspector '配置协作节点与交付插件' {Open-Nodes}
+ Add-Action $inspector '配置协作节点与交付插件' {Open-Nodes -people $true}
  Add-Label $inspector '最近会话' 'Ink' 15
  foreach($item in ($cache.desk.sessions|Where-Object{$_ -and !$_.taskID}|Select-Object -First 5)){
   Add-Action $inspector $item.session {Show-Trace $this.Tag $false} $item $false $item.client
@@ -1183,6 +1227,7 @@ function render($msg){
    }}
   scanNodes {if($page -eq '工作台' -and $sub -eq '节点' -and $v.target -eq $nodeID){
    $nodeDraft.available=$v.available
+   $nodeDraft.skills=$v.skills
    $nodeDraft|Add-Member -NotePropertyName suggested -NotePropertyValue $v.suggested -Force
    Show-Nodes -people $true
   }}
@@ -1362,7 +1407,8 @@ if($Check){
  $options.Dark=$true;Set-Theme
  Invoke-Click $Body.Children[1].Children[1]
  render @{kind='nodes';data=[pscustomobject]@{target='default';available=@('codex','claude','agy');suggested=[pscustomobject]@{design='agy';develop='codex';review='claude';verify='agy'};review='claude';fixes=2;onFailure='repair';skills=@('issue-tracker');jira='issue-tracker';gitlab='';paas=''}}
- if($sub -ne '节点' -or $Body.Children.Count -lt 7){throw 'Node editor'}
+ if($sub -ne '节点' -or $Body.Children.Count -lt 7 -or !$openPeople){throw 'Agent editor should open first'}
+ Invoke-Click $Body.Children[2].Children[1]
  Capture-Panel 'nodes'
  $options.Dark=$false;Set-Theme
  Capture-Panel 'nodes-light'
@@ -1381,11 +1427,18 @@ if($Check){
  Invoke-Click $saveButton
  if($lastAction -ne 'saveNodes'){throw 'Save execution route'}
  $script:lastAction=''
- Invoke-Click $Body.Children[2].Children[1]
+ Invoke-Click $Body.Children[2].Children[0]
  Invoke-Click $Body.Children[4].Children[0]
- Invoke-Click $Body.Children[3].Child.Children[2].Children[2]
+ $rolesCard=$Body.Children[3].Child
+ Invoke-Click $rolesCard.Children[2].Children[0]
+ if($rolesCard.Children[2].Children[1].Visibility -ne 'Visible' -or $rolesCard.Children[2].Children[1].Children[2].IsEnabled){throw 'Read-only roles'}
+ Capture-Panel 'roles-chooser'
+ Invoke-Click $rolesCard.Children[2].Children[1].Children[1]
  if($Body.Children[$Body.Children.Count-1].IsEnabled){throw 'Self review'}
- Invoke-Click $Body.Children[3].Child.Children[3].Children[1]
+ $rolesCard=$Body.Children[3].Child
+ Invoke-Click $rolesCard.Children[3].Children[0]
+ if($rolesCard.Children[3].Children[1].Children[1].IsEnabled){throw 'Developer cannot review'}
+ Invoke-Click $rolesCard.Children[3].Children[1].Children[0]
  if(!$Body.Children[$Body.Children.Count-1].IsEnabled -or $nodeDraft.assignment.develop -ne 'claude'){throw 'Select developer'}
  Capture-Panel 'roles-dark'
  $options.Dark=$false;Set-Theme

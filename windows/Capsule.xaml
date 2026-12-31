@@ -44,22 +44,42 @@
     <Path Grid.Column="1" Grid.ColumnSpan="2" Margin="0,14,0,0" VerticalAlignment="Top" Stroke="{DynamicResource Muted}" StrokeThickness="1" Data="M0,4 H48 M44,0 L48,4 44,8"/>
    </Grid>
   </DataTemplate>
+  <DataTemplate x:Key="RoleLine">
+   <DockPanel LastChildFill="True" Margin="4,0">
+    <Border DockPanel.Dock="Right" CornerRadius="8" Width="148" Background="{DynamicResource Base}" Padding="12,6">
+     <DockPanel>
+      <Path DockPanel.Dock="Right" VerticalAlignment="Center" Stroke="{DynamicResource Muted}" StrokeThickness="1.25" StrokeLineJoin="Round" Data="M1,4 L4,1 7,4 M1,8 L4,11 7,8"/>
+      <TextBlock Text="{Binding [name]}" Foreground="{DynamicResource Ink}"/>
+     </DockPanel>
+    </Border>
+    <TextBlock DockPanel.Dock="Right" Margin="0,0,8,0" Text="{Binding [status]}" Foreground="{DynamicResource Caution}" VerticalAlignment="Center"/>
+    <Viewbox DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,12,0">
+     <Path Data="{Binding [icon]}" Stroke="{DynamicResource Muted}" StrokeThickness="1.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+    </Viewbox>
+    <TextBlock Text="{Binding [title]}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+   </DockPanel>
+  </DataTemplate>
   <Style TargetType="Button">
    <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/>
    <Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="32"/>
    <Setter Property="Padding" Value="10,6"/>
    <Setter Property="Template"><Setter.Value>
     <ControlTemplate TargetType="Button">
-     <Border x:Name="Tile" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="10">
+     <Border x:Name="Tile" BorderThickness="1" BorderBrush="Transparent" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="10">
       <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" RecognizesAccessKey="False"/>
      </Border>
      <ControlTemplate.Triggers>
       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="{DynamicResource Hover}"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource Mint}"/></Trigger>
       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tile" Property="Opacity" Value="0.72"/></Trigger>
       <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Tile" Property="Opacity" Value="0.54"/></Trigger>
      </ControlTemplate.Triggers>
     </ControlTemplate>
    </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="PrimaryAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Background" Value="{DynamicResource Mint}"/><Setter Property="Foreground" Value="{DynamicResource Base}"/>
+   <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Padding" Value="14,5"/>
   </Style>
   <Style TargetType="TextBox">
    <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Background" Value="{DynamicResource Card}"/>
