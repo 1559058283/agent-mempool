@@ -712,6 +712,7 @@ function Show-NodeMatches {
 function Show-Nodes($plugins=$false){
  $Body.Children.Clear()
  $n=$nodeDraft
+ $saveRow=$Body
  $row=Add-Row $Body
  Add-Action $row '‹  任务看板' {Show-Page '工作台'}
  Add-Label $row '协作节点' 'Ink' 16
@@ -745,9 +746,10 @@ function Show-Nodes($plugins=$false){
   [void]$card.Children.Add($lane)
   $row=Add-Row $card 3
   foreach($label in '开发与测试','独立审查','最终复核'){Add-Label $row $label 'Muted';$row.Children[$row.Children.Count-1].TextAlignment='Center'}
-  Add-Label $card $(if($n.fixes){'↶   未通过，返回开发'}else{'未通过，暂停等你确认'}) 'Mint'
-  $card.Children[2].TextAlignment='Center'
-  Add-Action $card '⇄   交换审查与复核' {
+  $row=Add-Row $card
+  Add-Label $row $(if($n.fixes){'未通过，返回开发'}else{'未通过，暂停等你确认'}) 'Mint'
+  $row.Children[0].VerticalAlignment='Center'
+  Add-Action $row '⇄   交换审查与复核' {
    $script:nodeDraft.review=if($nodeDraft.review -eq 'claude'){'antigravity'}else{'claude'}
    Show-Nodes
   }
@@ -770,12 +772,12 @@ function Show-Nodes($plugins=$false){
    $script:nodeDraft.onFailure=if($this.IsChecked){'repair'}else{'pause'}
   }
   $Body.Children[$Body.Children.Count-1].IsEnabled=($n.fixes -gt 0)
-  Add-Label $Body $(if(!$n.fixes){'返修已关闭。提高次数上限后，才能开启发测后返修。'}else{'审查与发测共用返修次数。只处理代码问题，环境异常会暂停。返修会修改本地代码并消耗额度，提交与发测需分别确认。'}) 'Muted' 12
-  $row=Add-Row $Body
-  Add-Action $row '复制模板' {
+  Add-Label $Body $(if(!$n.fixes){'返修已关闭。提高次数上限后，才能开启发测后返修。'}else{'审查与发测共用次数，环境异常会暂停。返修会修改本地代码并消耗额度，提交和发测需分别确认。'}) 'Muted' 12
+  $saveRow=Add-Row $Body 3
+  Add-Action $saveRow '复制模板' {
    try{[Windows.Clipboard]::SetText(($nodeDraft|Select-Object review,fixes,onFailure|ConvertTo-Json -Compress));fileNotice '已复制执行路线'}catch{fileNotice '无法访问剪贴板'}
   }
-  Add-Action $row '粘贴模板' {
+  Add-Action $saveRow '粘贴模板' {
    try{
     $raw=[Windows.Clipboard]::GetText()
     if($raw.Length -gt 1024){throw 'invalid'}
@@ -786,7 +788,7 @@ function Show-Nodes($plugins=$false){
    }catch{fileNotice '无法识别此节点模板'}
   }
  }
- Add-Action $Body $(if($nodeID -eq 'default'){'保存默认配置'}else{'应用到此任务'}) {
+ Add-Action $saveRow $(if($nodeID -eq 'default'){'保存设置'}else{'应用到此任务'}) {
   $this.IsEnabled=$false
   send 'saveNodes' ($nodeDraft|Select-Object review,fixes,onFailure,revision,jira,gitlab,paas|ConvertTo-Json -Compress) $nodeID
  } $null $true
@@ -850,8 +852,17 @@ function Show-Matches {
    Add-Action $actionRow '改名' {Edit-LocalTask $this.Tag} $t
    Add-Action $actionRow '移除' {Invoke-LocalTask 'trash' $this.Tag} $t
   }else{
-   Add-Action $card $t.title {send 'tasktrace' '' $this.Tag} $t.id $false "$($t.label) · $($t.detail)"
-   if($t.source -eq 'team' -and $t.state -ne 'done'){Add-Action $card '调整本任务节点' {Open-Nodes $this.Tag.id $this.Tag.title} $t}
+   $line=[Windows.Controls.DockPanel]::new()
+   [void]$card.Children.Add($line)
+   if($t.source -eq 'team' -and $t.state -ne 'done'){
+    Add-Action $line '调整节点' {Open-Nodes $this.Tag.id $this.Tag.title} $t $true
+    [Windows.Controls.DockPanel]::SetDock($line.Children[0],'Right')
+    $line.Children[0].VerticalAlignment='Center'
+   }
+   Add-Action $line $t.title {send 'tasktrace' '' $this.Tag} $t.id $false "$($t.label) · $($t.detail)"
+   $main=$line.Children[$line.Children.Count-1]
+   $main.Content.Children[0].FontWeight='SemiBold'
+   if($t.state -eq 'attention'){$main.Content.Children[1].SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,'Mint')}
    if($t.state -eq 'done'){Add-Action $card '移到回收站' {Invoke-LocalTask 'trash' $this.Tag} $t}
   }
  }
@@ -1131,12 +1142,19 @@ if($Check){
   @{id='local';source='local';title='检查重复提交的处理逻辑';state='todo';revision='1'})}}
  if($Body.Children.Count -lt 4){throw 'Task inbox'}
  Capture-Panel 'tasks'
+ $options.Dark=$false;Set-Theme
+ Capture-Panel 'tasks-light'
+ $options.Dark=$true;Set-Theme
  Invoke-Click $Body.Children[1].Children[1]
  render @{kind='nodes';data=[pscustomobject]@{target='default';review='claude';fixes=2;onFailure='repair';skills=@('issue-tracker');jira='issue-tracker';gitlab='';paas=''}}
- if($sub -ne '节点' -or $Body.Children.Count -lt 8){throw 'Node editor'}
+ if($sub -ne '节点' -or $Body.Children.Count -lt 7){throw 'Node editor'}
  Capture-Panel 'nodes'
+ $options.Dark=$false;Set-Theme
+ Capture-Panel 'nodes-light'
+ $options.Dark=$true;Set-Theme
  if($Body.Children[3].Child.Children[0].Children[1].Children[1].Text -ne 'Claude Code'){throw 'Route label'}
- Invoke-Click $Body.Children[3].Child.Children[3]
+ if($Scroller.ScrollableHeight -gt 1){throw "Save below fold $($Scroller.ScrollableHeight)"}
+ Invoke-Click $Body.Children[3].Child.Children[2].Children[1]
  if($nodeDraft.review -ne 'antigravity'){throw 'Review order'}
  1..2|ForEach-Object {Invoke-Click $Body.Children[4].Children[1].Children[0]}
  if($nodeDraft.fixes -ne 0 -or $nodeDraft.onFailure -ne 'pause' -or $Body.Children[5].IsEnabled){throw 'Zero fix limit'}
@@ -1145,6 +1163,14 @@ if($Check){
  if($nodeDraft.fixes -ne 3 -or $Body.Children[4].Children[1].Children[2].IsEnabled){throw 'Max fix limit'}
  Invoke-Click $Body.Children[2].Children[1]
  Capture-Panel 'plugins'
+ $options.Dark=$false;Set-Theme
+ Capture-Panel 'plugins-light'
+ $options.Dark=$true;Set-Theme
+ $nodeDraft.gitlab='archived-source-control-integration-for-long-names'
+ Show-Nodes $true
+ Capture-Panel 'missing-plugin'
+ if($Body.Children[3].Child.Children[1].Children[1].ToolTip -notlike '本机未找到*'){throw 'Missing local Skill'}
+ $nodeDraft.gitlab=''
  Invoke-Click $Body.Children[3].Child.Children[2].Children[1]
  $skillSearch.Text='tracker'
  Invoke-Click $skillRows.Children[0]
