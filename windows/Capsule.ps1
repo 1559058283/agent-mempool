@@ -325,6 +325,14 @@ function Add-Disclosure($parent,$label,$text){
  Add-Label $wrap $text
  $exp.Content=$wrap;[void]$parent.Children.Add($exp)
 }
+function Add-ReviewFact($label,$value){
+ $line=[Windows.Controls.DockPanel]::new()
+ [void]$Reading.Children.Add($line)
+ $tone=if($label -in '风险','风险提示','不适用','例外','限制','注意','注意事项'){'Caution'}else{'Muted'}
+ Add-Label $line $label $tone
+ $line.Children[0].Width=76;$line.Children[0].FontWeight='SemiBold'
+ Add-Label $line $value
+}
 function Show-Topics {
  $Topics.Children.Clear();$Reading.Children.Clear();$ReviewScroll.ScrollToTop()
  $items=@($cache.reviews|Where-Object{$_ -and ("$($_.title) $($_.repo) $($_.body)").IndexOf($ReviewFilter.Text.Trim(),[StringComparison]::OrdinalIgnoreCase) -ge 0})
@@ -366,7 +374,12 @@ function Show-Topics {
   $old.Parent.Margin='0,0,4,0'
   Add-Label $old '原记忆' 'Muted'
   $before=Read-Copy $d.before
-  Add-Label $old $before
+  $preview=($before -replace '\s+',' ')
+  $length=[Globalization.StringInfo]::new($preview)
+  if($length.LengthInTextElements -gt 66) {
+   Add-Label $old ($length.SubstringByTextElements(0,66)+'…')
+   Add-Disclosure $Reading '展开原记忆' $before
+  }else{Add-Label $old $before}
   $box=Add-Card $pair
   $box.Parent.Margin='4,0,0,0'
  }else{$box=Add-Card $Reading}
@@ -374,17 +387,22 @@ function Show-Topics {
  Add-Label $box $(if($change){'建议改为'}else{$kind}) 'Mint'
  Add-Label $box $lead 'Ink' 15
  $supplement=@()
+ $seen=@{}
+ foreach($text in @($lead,$title)){if($text){$seen[($text -replace '\s+','')]=$true}}
  foreach($part in $parts){
   if(($part -replace '^(核心)?结论[：:]\s*','') -eq $lead -or $part -match '^(核心)?结论[：:]?$'){continue}
-  if($part -match '^(适用条件|适用范围|条件|限制|不适用|例外|风险|注意事项|原因|根因|依据|验证)[：:]\s*(.+)$'){
+  $name='';$value=$part
+  if($part -match '^(适用条件|适用范围|条件|前提|限制|不适用|例外|风险|风险提示|注意|注意事项|原因|根因|依据|验证)[：:]\s*(.+)$'){
    $name=$Matches[1];$value=$Matches[2]
-   Add-Label $Reading $name $(if($name -in '风险','不适用','例外','限制','注意事项'){'Caution'}else{'Muted'})
-   Add-Label $Reading $value
-  }else{$supplement+=$part}
+  }
+  $key=$value -replace '\s+',''
+  if(!$name -and $seen[$key]){continue}
+  $seen[$key]=$true
+  if($name){Add-ReviewFact $name $value}else{$supplement+=$part}
  }
  $why=Read-Copy $d.reason
- if($why -and !$why.StartsWith('本机自动摘录') -and $why -ne $lead -and !$copy.Contains($why)){Add-Label $Reading '调整目的' 'Muted';Add-Label $Reading $why}
- if($supplement.Count){Add-Label $Reading ($supplement -join '。')}
+ if($why -and !$why.StartsWith('本机自动摘录') -and !$seen[($why -replace '\s+','')] -and !$copy.Contains($why)){Add-ReviewFact '调整目的' $why}
+ if($supplement.Count){Add-ReviewFact '补充说明' ($supplement -join '。')}
  if($d.before -and !$change){
   if($d.action -eq 'PRUNE'){Add-Label $Reading '原记忆' 'Muted';Add-Label $Reading (Read-Copy $d.before)}
   else{Add-Disclosure $Reading '相关记忆 · 保留原文' (Read-Copy $d.before)}
@@ -1527,7 +1545,14 @@ if($Check){
  if($selectedDraft -ne 'a' -or $Approve.Content -ne '替换旧卡'){throw 'Review detail'}
  if((Read-Copy '<USER_REQUEST>order_id</USER_REQUEST><ADDITIONAL_METADATA>hidden') -ne 'order_id'){throw 'Metadata exposed'}
  if($Reading.Children[2].Children[1].Child.Children[1].Text -ne '网络超时后，先核对首笔付款结果' -or $DecisionEffect.Text -notlike '*旧卡保留*'){throw 'Review must prioritize explicit conclusion'}
+ if($Reading.Children[3].Children[0].Text -ne '适用条件' -or $Reading.Children[4].Children[0].Text -ne '风险' -or $Reading.Children[5].Header -ne '查看证据 · 1'){throw 'Group conditions and warnings without duplicate reasons'}
  Capture-Panel 'review'
+ $short=$cache.reviews[0].before
+ $cache.reviews[0].before=('旧版约定先查订单的状态。'*10)
+ Show-Topics
+ if($Reading.Children[3].Header -ne '展开原记忆' -or $Reading.Children[3].Content.Children[0].Text -ne $cache.reviews[0].before){throw 'Full old note missing'}
+ $cache.reviews[0].before=$short
+ Show-Topics
  $options.Dark=$true;Set-Theme
  Capture-Panel 'review-replace-dark'
  $options.Dark=$false;Set-Theme
