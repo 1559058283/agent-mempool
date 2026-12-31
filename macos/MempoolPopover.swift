@@ -1243,13 +1243,13 @@ private struct DeskView:View {
             if settings || (tab==1 && session==nil) {
                 HStack {
                     Label("本机会话与协作",systemImage:"rectangle.3.group").font(Design.title)
-                Spacer()
-                if busy {ProgressView().controlSize(.small)}
-                if let report {
-                    Toggle("启用本机会话与协作",isOn:Binding(get:{report.enabled},set:{read($0 ? "on":"off")}))
-                        .toggleStyle(.switch).labelsHidden().tint(mint).disabled(busy)
+                    Spacer()
+                    if busy {ProgressView().controlSize(.small)}
+                    if let report {
+                        Toggle(isOn:Binding(get:{report.enabled},set:{read($0 ? "on":"off")})){EmptyView()}
+                            .toggleStyle(ShareSwitchStyle()).disabled(busy).accessibilityLabel("启用本机会话与协作")
+                    }
                 }
-            }
             }
             if failed {Button("未能读取，重试"){read(target != nil ? "task":tab==1 ? "scan":"status")}.foregroundStyle(amber)}
             if !settings && tab==0 && session==nil {
@@ -1258,12 +1258,17 @@ private struct DeskView:View {
                     Button("需要 AI 协作？查看接入方式"){tab=1}.foregroundStyle(mint)
                 }
             } else if settings || report?.enabled != true {
-                Text("在这台电脑上查看近期会话、执行记录和 AI 交接。不会自动发消息或向同事共享。")
+                Text("开启后可查看本机会话和 AI 交接。不会自动向同事共享。")
                     .font(Design.body).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
                 if settings {
-                    Button {assignAgents=true} label:{Label("扫描与分配 AI",systemImage:"person.2")}.foregroundStyle(mint)
-                        .sheet(isPresented:$assignAgents){TeamNodes(target:NodeTarget(),refresh:{},people:true)}
-                    Text("已连接 MCP 的 AI 需重启会话加载协作工具。").font(Design.caption).foregroundStyle(muted)
+                    HStack(spacing:Design.s) {
+                        if let expandDesk {
+                            Button("打开大工作台",action:expandDesk).buttonStyle(ControlButton(primary:true))
+                        }
+                        Button("扫描与分配 AI"){assignAgents=true}
+                            .help("检查本机命令行工具，按角色分配，不会启动模型")
+                    }.sheet(isPresented:$assignAgents){TeamNodes(target:NodeTarget(),refresh:{},people:true)}
+                    if expandDesk==nil {Text("已连接 MCP 的 AI 需重启会话加载协作工具。").font(Design.caption).foregroundStyle(muted)}
                 }
             } else if let session {
                 HStack {
@@ -1319,6 +1324,7 @@ private struct MempoolSettings: View {
     @State var page: Int
     let navigate: (Int)->Void
     let accent = mint
+    @State private var libraryOpen=false
     private func setting(_ title:String, _ binding:Binding<Bool>)->some View {
         HStack {
             Text(title).font(Design.body)
@@ -1333,7 +1339,7 @@ private struct MempoolSettings: View {
             VStack(alignment:.leading,spacing:Design.xs) {
                 Label("Mempool",systemImage:"brain.head.profile").font(Design.title).padding(.bottom,Design.xl).padding(.leading,Design.s)
                 ForEach(items.indices,id:\.self) { i in
-                    Button {page=i} label:{
+                    Button {page=i;libraryOpen=false} label:{
                         HStack(spacing:Design.s) {
                             Image(systemName:symbols[i]).frame(width:18)
                             Text(items[i]);Spacer();if i==4 && !model.release.isEmpty { Circle().fill(mint).frame(width:Design.sm,height:Design.sm) }
@@ -1349,7 +1355,10 @@ private struct MempoolSettings: View {
             }.padding(.horizontal,Design.m).padding(.vertical,Design.xl).frame(width:180).background(Design.raised)
             Rectangle().fill(rule).frame(width:Design.hair)
             VStack(alignment:.leading,spacing:Design.l) {
-                Text(items[page]).font(Design.title).id(page)
+                if page==0 && libraryOpen {
+                    Button {libraryOpen=false} label:{Label("返回开始使用",systemImage:"chevron.backward")}
+                        .buttonStyle(.plain).foregroundStyle(mint).frame(height:Design.icon)
+                } else {Text(items[page]).font(Design.title).accessibilityAddTraits(.isHeader)}
                 if page==0 {welcome} else if page==6 {pluginGuide} else if page==1 {appearance} else if page==2 {schedule} else if page==5 {quotaSettings} else if page==3 {preferences} else {
                     group {
                         Text("Mempool Community  ·  v"+model.version).font(Design.emphasis)
@@ -1468,34 +1477,41 @@ private struct MempoolSettings: View {
             }
         }.disabled(loadingTools).onAppear {shelf("list")}
     }
-    var welcome:some View {
-        ScrollView {
-            VStack(alignment:.leading,spacing:Design.m) {
-                group {PersonalLibrary(model:model)}
-                hint("本地记忆开箱可用。共享和团队工具都可以跳过，稍后在这里调整。")
-                DeskView(settings:true)
-                skillPicker
-                group {
-                    step("tray.and.arrow.down","先试一条会话","在记忆页预览后再导入。搜索无需额外安装，自动整理可稍后设置。")
-                    HStack {Button("打开记忆页"){navigate(0)}.buttonStyle(ControlButton(primary:true));Button("自动整理"){page=2};Button("插件与扩展"){page=6}}
+    private func entry(_ icon:String,_ title:String,_ info:String,_ actionName:String,action:@escaping ()->Void)->some View {
+        HStack(spacing:Design.m) {
+            Image(systemName:icon).font(Design.symbol).foregroundStyle(accent).frame(width:Design.appBadge)
+            VStack(alignment:.leading,spacing:Design.xs){Text(title).font(Design.emphasis);hint(info)}
+            Spacer(minLength:0)
+            Button(actionName,action:action).fixedSize()
+        }
+    }
+    @ViewBuilder private var welcome:some View {
+        if libraryOpen {
+            ScrollView {group {PersonalLibrary(model:model)}.padding(.trailing,Design.xs)}
+        } else {
+            group {DeskView(settings:true,expandDesk:{model.openDesk?()})}
+            group {
+                entry("books.vertical","个人知识库","先选会话，再预览导入。无需代码项目。","选择会话"){libraryOpen=true}
+                hairline
+                entry("arrow.left.arrow.right","跨 AI 交接","把会话或笔记带到另一款 AI。","打开记忆"){navigate(0)}
+                if ProcessInfo.processInfo.environment["MEMPOOL_COLLAB"] != "0" {
+                    hairline
+                    entry("person.2","附近的同事","连接后再选共享范围，默认不共享。","管理同事"){navigate(4)}
                 }
-                group {
-                    step("person.2","和附近的同事协作","双方搜索附近的胶囊，核对后连接。可在连接时开放全部项目笔记，默认不共享。")
-                    if ProcessInfo.processInfo.environment["MEMPOOL_COLLAB"] != "0" {
-                        Button("前往同事，搜索附近"){navigate(4)}
-                    } else {hint("请先在插件与扩展中启用协作。")}
-                }
-                group {
-                    step("folder","项目目录 · 可选","自动整理只处理这些项目已导入的归档，保存前可以审核。")
-                    folderPicker
-                }
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,Design.xs)
+                hairline
+                entry("puzzlepiece.extension","团队 Skill","按需安装，也可使用自己的工具。","管理插件"){page=6}
+            }
+            HStack {
+                Label("本地检索无需配置",systemImage:"internaldrive").foregroundStyle(muted)
+                Spacer()
+                Button("自动整理与项目目录"){page=2}
+            }
         }
     }
     var pluginGuide: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:Design.m) {
-                DeskView(settings:true)
+                group {DeskView(settings:true)}
                 group {ToolAccessGuide(community:true)}
                 skillPicker
                 step("internaldrive","内置 · 无需另装","会话导入、项目笔记和 BM25 本地搜索可直接使用，无需模型密钥或搜索服务。")

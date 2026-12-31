@@ -45,6 +45,9 @@ private extension PanelView {
         return view
     }
 }
+private extension MempoolSettings {
+    func librarySample()->Self { var view=self;view._libraryOpen=State(initialValue:true);return view }
+}
 @main private enum Review {
  @MainActor static func main() throws {
   let app=NSApplication.shared
@@ -230,7 +233,10 @@ private extension PanelView {
    m.tab = .memory
    try capture(PanelView.handoffSample(m,confirm:false),"选择交接",expandedHUDSize)
    try capture(PanelView.handoffSample(m,confirm:true),"预览交接",expandedHUDSize)
-   try capture(MempoolSettings(model:m,clock:DreamClock(),page:0,navigate:{_ in}),"开始使用",NSSize(width:740,height:584))
+   let welcome=MempoolSettings(model:m,clock:DreamClock(),page:0,navigate:{_ in})
+   try capture(welcome,"开始使用",NSSize(width:740,height:584))
+   try capture(welcome.librarySample(),"个人知识库",NSSize(width:740,height:584))
+   try capture(MempoolSettings(model:m,clock:DreamClock(),page:6,navigate:{_ in}),"插件与扩展",NSSize(width:740,height:584))
    try capture(PacerStrip(model:m,date:m.launched),"compact",compactHUDSize)
    m.tab = .usage;m.readings.meter=nil
    try capture(PanelView(model:m,isPinned:true,collapse:{},pin:{}),"empty",expandedHUDSize)
@@ -246,7 +252,7 @@ fi
 /usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift macos/RouteSettings.swift macos/Workbench.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 并行明细 分工未检测 分工双人 路线双人 分工冲突 审核窄版 审核新增 审核停用 AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 分类 专题 外观; do
+  for tab in 并行明细 分工未检测 分工双人 路线双人 分工冲突 审核窄版 审核新增 审核停用 AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 管理 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 个人知识库 插件与扩展 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done
