@@ -689,6 +689,26 @@ function Open-Nodes($id='default',$title='本机默认 · 仅用于新协作任�
  Add-Label $Body '读取协作节点…'
  send 'nodes' '' $id
 }
+function Show-NodeSkills($key){
+ $script:bindingKey=$key
+ $Body.Children.Clear()
+ Add-Action $Body '‹  交付插件' {Show-Nodes $true}
+ Add-Label $Body "为 $key 选择本机 Skill" 'Ink' 15
+ $script:skillSearch=Add-Field $Body '搜索已安装的 Skill' 64
+ Add-Action $Body '不启用' {$script:nodeDraft.$bindingKey='';Show-Nodes $true} $null (!$nodeDraft.$key)
+ $script:skillRows=Add-Card $Body
+ $skillSearch.Add_TextChanged({Show-NodeMatches})
+ Show-NodeMatches
+}
+function Show-NodeMatches {
+ $skillRows.Children.Clear()
+ foreach($name in $nodeDraft.skills){
+  if($name -and $name.IndexOf($skillSearch.Text.Trim(),[StringComparison]::OrdinalIgnoreCase) -ge 0){
+   Add-Action $skillRows $name {$script:nodeDraft.$bindingKey=$this.Tag;Show-Nodes $true} $name ($nodeDraft.$bindingKey -eq $name)
+  }
+ }
+ if(!$skillRows.Children.Count){Add-Label $skillRows '没有匹配的 Skill。请检查本机安装后重新打开。' 'Muted'}
+}
 function Show-Nodes($plugins=$false){
  $Body.Children.Clear()
  $n=$nodeDraft
@@ -706,14 +726,8 @@ function Show-Nodes($plugins=$false){
   foreach($key in 'jira','gitlab','paas'){
    $row=Add-Row $card
    Add-Label $row (@{jira='Jira  ·  建单';gitlab='GitLab  ·  合并';paas='PaaS  ·  发测'}[$key])
-   $box=[Windows.Controls.ComboBox]::new()
-   $box.Margin='0,6';$box.MinHeight=30;$box.Tag=$key
-   $box.ItemsSource=@('不启用')+@($n.skills|Where-Object {$_})
-   $box.SelectedIndex=0
-   if($n.$key){$box.SelectedItem=$n.$key}
-   [Windows.Automation.AutomationProperties]::SetName($box,"$key 本机 Skill")
-   $box.Add_SelectionChanged({$key=$this.Tag;$script:nodeDraft.$key=if($this.SelectedIndex -gt 0){$this.SelectedItem}else{''}})
-   [void]$row.Children.Add($box)
+   $bound=if($n.$key){$n.$key}else{'不启用'}
+   Add-Action $row "$bound    ›" {Show-NodeSkills $this.Tag} $key ([bool]$n.$key)
   }
   Add-Label $Body '绑定本机已安装的 Skill。登录和凭据由插件管理，模板只包含执行路线。' 'Muted'
  }else{
@@ -753,7 +767,7 @@ function Show-Nodes($plugins=$false){
     $raw=[Windows.Clipboard]::GetText()
     if($raw.Length -gt 1024){throw 'invalid'}
     $cfg=$raw|ConvertFrom-Json
-    if($cfg.review -cnotin 'claude','antigravity' -or $cfg.fixes -isnot [long] -or $cfg.fixes -notin 0..3 -or $cfg.onFailure -cnotin 'repair','pause' -or (!$cfg.fixes -and $cfg.onFailure -eq 'repair')){throw 'invalid'}
+    if($cfg.review -cnotin 'claude','antigravity' -or ($cfg.fixes -isnot [long] -and $cfg.fixes -isnot [int]) -or $cfg.fixes -notin 0..3 -or $cfg.onFailure -cnotin 'repair','pause' -or (!$cfg.fixes -and $cfg.onFailure -eq 'repair')){throw 'invalid'}
     foreach($key in 'review','fixes','onFailure'){$script:nodeDraft.$key=$cfg.$key}
     Show-Nodes
    }catch{fileNotice '无法识别此节点模板'}
@@ -1110,6 +1124,10 @@ if($Check){
  if($nodeDraft.review -ne 'antigravity'){throw 'Review order'}
  Invoke-Click $Body.Children[2].Children[1]
  Capture-Panel 'plugins'
+ Invoke-Click $Body.Children[3].Child.Children[2].Children[1]
+ $skillSearch.Text='tracker'
+ Invoke-Click $skillRows.Children[0]
+ if($nodeDraft.paas -ne 'issue-tracker'){throw 'Local Skill selection'}
  Invoke-Click $Body.Children[$Body.Children.Count-1]
  if($lastAction -ne 'saveNodes'){throw 'Save nodes'}
  Show-Page '工作台'

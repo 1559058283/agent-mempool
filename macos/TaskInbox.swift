@@ -197,8 +197,7 @@ struct TaskInbox:View {
                 }
                 if !writing {
                     Button {nodeTarget=NodeTarget()} label:{
-                        if compact {Image(systemName:"point.3.connected.trianglepath.dotted").frame(width:Design.appBadge,height:Design.appBadge)}
-                        else {Label("协作节点",systemImage:"point.3.connected.trianglepath.dotted").fixedSize()}
+                        Label("协作节点",systemImage:"point.3.connected.trianglepath.dotted").font(Design.emphasis).fixedSize()
                     }.buttonStyle(InteractivePillButtonStyle()).accessibilityLabel("默认协作节点与交付插件").help("协作节点与交付插件")
                     Button {startEdit()} label:{
                         Label("新建任务",systemImage:"plus").font(Design.emphasis).fixedSize()
