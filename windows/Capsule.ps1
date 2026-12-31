@@ -768,6 +768,7 @@ function Node-Problem {
  }
  if(!$nodeDraft.assignment -or $nodeID -ne 'default'){return}
  $r=$nodeDraft.assignment
+ if($r.develop -eq 'agy'){return 'AGY 只支持只读步骤'}
  if($r.review -eq $r.develop -or $r.verify -eq $r.develop){return '请让其他 AI 审查和复核'}
  foreach($k in 'design','develop','review','verify'){if($nodeDraft.available -notcontains $r.$k){return '有 AI 未找到，请重新分配'}}
 }
@@ -791,12 +792,22 @@ function Role-Problem($role,$agent,$route){
 }
 function Show-Assignments($card){
  $n=$nodeDraft
- $r=Current-Route
+ $localSuggestion=!$n.assignment -and $n.suggested -and $n.available.Count -lt 3
+ $needsTools=!$n.assignment -and !$n.suggested -and $n.available.Count -lt 2
+ $r=if($localSuggestion){$n.suggested}else{Current-Route}
  $row=Add-Row $card
  Add-Label $row "已找到 $($n.available.Count) 个命令行工具" 'Ink'
  $row.Children[0].VerticalAlignment='Center'
  Add-Action $row '重新扫描' {send 'scanNodes' '' $nodeID}
  $row.Children[1].HorizontalAlignment='Right'
+ if($needsTools){
+  Add-Label $card '协作需要两位 AI' 'Ink' 15
+  Add-Label $card '安装并登录至少两个命令行工具，再点重新扫描。记忆和个人待办仍可用。' 'Muted'
+  foreach($key in $aiLabels.Keys){
+   $present=$n.available -contains $key
+   Add-Pair $card $aiLabels[$key] $(if($present){'已检测到'}else{'未检测到'}) $(if($present){'Mint'}else{'Muted'})
+  }
+ }else{
  foreach($role in $roleNames.Keys){
   $current=$r.$role
   $status=Role-Problem $role $current $r
@@ -822,7 +833,7 @@ function Show-Assignments($card){
    $reason=Role-Problem $role $key $r
    $mark=if($current -eq $key){'✓  '}else{''}
    Add-Action $list ($mark+$aiLabels[$key]) {
-    $route=Current-Route
+    $route=if(!$nodeDraft.assignment -and $nodeDraft.suggested -and $nodeDraft.available.Count -lt 3){$nodeDraft.suggested.PSObject.Copy()}else{Current-Route}
     $field=$this.Tag.role
     if(Role-Problem $field $this.Tag.agent $route){return}
     $route.$field=$this.Tag.agent
@@ -837,16 +848,21 @@ function Show-Assignments($card){
   }
  }
  $row=Add-Row $Body
- if($n.suggested){
+ if($localSuggestion){Add-Label $row '本机推荐 · 保存后生效' 'Mint'}
+ elseif($n.suggested){
   $recommended=$n.assignment -and !@($roleNames.Keys | Where-Object {$r.$_ -ne $n.suggested.$_}).Count
   Add-Action $row $(if($recommended){'✓  已选推荐分工'}else{'使用推荐分工'}) {$script:nodeDraft.assignment=$nodeDraft.suggested.PSObject.Copy();Show-Nodes -people $true} $null $true
  }
- Add-Action $row '恢复默认' {$script:nodeDraft.assignment=$null;$script:nodeDraft.review='claude';Show-Nodes -people $true}
+ if(!$localSuggestion){Add-Action $row '恢复默认' {$script:nodeDraft.assignment=$null;$script:nodeDraft.review='claude';Show-Nodes -people $true}}
+ }
  $issue=Node-Problem
  if($issue){Add-Label $Body $issue 'Caution'}
- elseif(!$n.suggested){Add-Label $Body '自动协作至少需要两个命令行工具。安装并登录后重新扫描。' 'Muted'}
- else{Add-Label $Body '仅检测命令行，需自行登录。新会话可临时指定分工。' 'Muted'}
- Add-Action $Body '保存设置' {$this.IsEnabled=$false;Save-NodeConfig}
+ elseif($localSuggestion){Add-Label $Body '审查和复核由同一位 AI 分两次完成，开发者不自审。' 'Muted'}
+ elseif(!$needsTools){Add-Label $Body '仅检测命令行，需自行登录。新会话可临时指定分工。' 'Muted'}
+ Add-Action $Body $(if($localSuggestion){'采用推荐并保存'}elseif($needsTools){'仅保存偏好'}else{'保存设置'}) {
+  if($this.Tag){$script:nodeDraft.assignment=$nodeDraft.suggested.PSObject.Copy()}
+  $this.IsEnabled=$false;Save-NodeConfig
+ } $localSuggestion
  $btn=$Body.Children[$Body.Children.Count-1]
  $btn.Style=$w.Resources['PrimaryAction'];$btn.IsEnabled=!$issue
 }
@@ -992,13 +1008,14 @@ function Show-Matches {
  $matchesPanel.Children.Clear()
  $term=$taskSearch.Text.Trim()
  $rows=@($inboxItems|Where-Object{("$($_.title) $($_.label) $($_.detail)").IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -ge 0})
+ if($deskWindow -and $traceID -and $rows.id -notcontains $traceID){Reset-Inspector}
  if(!$rows.Count){Add-Label $matchesPanel $(if($term){'没有匹配的任务'}elseif($taskFilter -eq '当前'){'新建第一条待办，无需项目或账号。'}else{'这里还没有任务。'}) 'Muted'}
  $last=''
  foreach($t in $rows){
   if($taskFilter -eq '当前' -and $last -ne $t.state){
    $last=$t.state
    $caption=@{'attention'='需要你处理';'active'='进行中';'todo'='待办'}[$last]
-   Add-Label $matchesPanel $caption $(if($last -eq 'attention'){'Mint'}else{'Muted'})
+   Add-Label $matchesPanel $caption $(if($last -eq 'attention'){'Caution'}else{'Muted'})
   }
   $card=Add-Card $matchesPanel
   if($t.trashed){
@@ -1028,12 +1045,16 @@ function Show-Matches {
    }
    Add-Action $line $t.title {
     $script:traceID=$this.Tag
-    if($deskWindow){$inspector.Children.Clear();Add-Label $inspector '读取时间线…'}
-    send 'tasktrace' '' $this.Tag
+    if($deskWindow){$inspector.Children.Clear();Add-Label $inspector '读取时间线…';Show-Matches}
+    send 'tasktrace' '' $traceID
    } $t.id $false "$($t.label) · $($t.detail)"
    $main=$line.Children[$line.Children.Count-1]
    $main.Content.Children[0].FontWeight='SemiBold'
-   if($t.state -eq 'attention'){$main.Content.Children[1].SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,'Mint')}
+   if($t.state -eq 'attention'){$main.Content.Children[1].SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,'Caution')}
+   if($deskWindow -and $traceID -eq $t.id){
+    $card.Parent.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Wash')
+    $main.SetResourceReference([Windows.Controls.Button]::BackgroundProperty,'Wash')
+   }
    if($t.state -eq 'done'){Add-Action $card '移到回收站' {Invoke-LocalTask 'trash' $this.Tag} $t}
   }
  }
@@ -1089,36 +1110,97 @@ function Show-Desk {
  }
 }
 function Show-Trace($session,$verbose,$limit=20){
- if($deskWindow){
-  $Body=$inspector;$Scroller=$sideScroll
- }
+ if($deskWindow){$Body=$inspector;$Scroller=$sideScroll}
  $Body.Children.Clear();$Scroller.ScrollToTop()
  if($deskWindow){
-  Add-Action $Body $(if($session.taskID){'任务时间线     ×'}else{'会话时间线     ×'}) {Reset-Inspector}
- }else{Add-Action $Body $(if($sub -eq '任务'){'‹  任务看板'}else{'‹  会话列表'}) {Show-Desk}}
+  $header=[Windows.Controls.DockPanel]::new()
+  [void]$Body.Children.Add($header)
+  Add-Action $header '×' {Reset-Inspector; if($sub -eq '任务'){Show-Matches}}
+  [Windows.Controls.DockPanel]::SetDock($header.Children[0],'Right')
+  [Windows.Automation.AutomationProperties]::SetName($header.Children[0],'关闭时间线')
+  Add-Label $header $(if($session.taskID){'任务时间线'}else{'会话时间线'}) 'Ink' 15
+ }else{Add-Action $Body $(if($sub -eq '任务'){'‹  任务看板'}else{'‹  会话列表'}) {$script:traceID='';Show-Desk}}
  Add-Label $Body $session.session 'Ink' 15
- Add-Action $Body $(if($verbose){'收起执行明细'}else{'展开命令与文件明细'}) {
-  Show-Trace $this.Tag.record (!$this.Tag.details)
- } @{record=$session;details=$verbose} $true
- $rows=@($session.items|Where-Object{$verbose -or $_.kind -eq 'chat' -or $_.handoff -or $_.parallel -or $_.branch -or $_.status -in 'error','running'})
+ if($session.taskID -and $session.summary){Add-Label $Body $session.summary $(if($session.errors){'Caution'}else{'Muted'})}
+ $rows=@($session.items|Where-Object{$_ -and ($_.kind -eq 'chat' -or $_.handoff -or $_.parallel -or $_.branch -or $_.status -in 'error','running')})
+ $hidden=$session.items.Count-$rows.Count
+ if(!$session.items.Count){Add-Label $Body '还没有执行记录' 'Muted';return}
+ if(!$rows.Count){
+  $rows=@($session.items)
+  Add-Label $Body '执行明细' 'Muted'
+ }elseif($hidden){
+  Add-Action $Body $(if($verbose){'收起执行明细'}else{"展开 $hidden 条明细"}) {
+   Show-Trace $this.Tag.record (!$this.Tag.details)
+  } @{record=$session;details=$verbose} $true
+  if($verbose){$rows=@($session.items)}
+ }else{Add-Label $Body '关键进展' 'Muted'}
+ $at=0
  foreach($item in ($rows|Select-Object -First $limit)){
-  $box=Add-Card $Body
+  $at++
+  $date=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$item.time).LocalDateTime
+  $stamp=if($date.Date -eq [DateTime]::Today){$date.ToString('HH:mm')}else{$date.ToString('MM/dd HH:mm')}
+  $agent=if($item.actor){$item.actor}else{$item.handoff}
+  $badge=switch($agent){'codex'{'CX'} 'claude'{'CC'} 'agy'{'AG'} 'antigravity'{'AG'} default{[string]$at}}
+  $title=$item.title
+  if($item.actor){
+   $key=if($item.actor -eq 'antigravity'){'agy'}else{$item.actor}
+   $actor=$aiLabels[$key]
+   if($actor -and $title -notlike "*$actor*"){
+    $title=$title -replace (' · '+[regex]::Escape($key)+'(?= · |$)'),''
+    $title+=" · $actor"
+   }
+  }
+  $step=$w.Resources['TimelineStep'].LoadContent()
+  $step.DataContext=@{title=$title;time=$stamp;stamp=$date.ToString('yyyy-MM-dd HH:mm:ss');badge=$badge}
+  if($at -eq $rows.Count){$step.Children[0].Visibility='Collapsed'}
+  [void]$Body.Children.Add($step)
+  $box=$step.Children[2]
+  if($item.status -eq 'error'){
+   $step.Children[1].SetResourceReference([Windows.Controls.Border]::BorderBrushProperty,'Caution')
+   $step.Children[1].BorderThickness=1
+   Add-Label $box '执行失败' 'Caution'
+  }elseif($item.status -eq 'running'){Add-Label $box '执行中' 'Mint'}
+  if($item.detail){
+   $long=$item.detail.Length -gt 40 -or $item.detail -match '[\r\n]'
+   $summary=if($long){($item.detail -split '[\r\n]')[0] -replace '^(.{40}).+$','$1…'}else{$item.detail}
+   Add-Label $box $summary 'Muted'
+   $box.Children[$box.Children.Count-1].Margin='0,5,0,0'
+   if($long){Add-Disclosure $box '展开全文' $item.detail}
+  }
   if($item.parallel){
    $group=$item.parallel
    Add-Label $box ("{0} 路并行 · 重叠 {1:N2} 秒" -f $group.peak,($group.overlap/1000)) 'Mint'
-   foreach($span in ($group.spans|Select-Object -First 6)){
-    Add-Label $box ("↳ {0} · {1:N2} 秒" -f $span.agent,(($span.end-$span.start)/1000)) 'Muted'
+   $spans=@($group.spans|Select-Object -First 6)
+   $start=($spans|ForEach-Object{$_.start}|Measure-Object -Minimum).Minimum
+   $end=($spans|ForEach-Object{$_.end}|Measure-Object -Maximum).Maximum
+   foreach($span in $spans){
+    $line=[Windows.Controls.DockPanel]::new()
+    [void]$box.Children.Add($line)
+    $label=if($span.agent -eq 'antigravity'){'AGY'}elseif($aiLabels[$span.agent]){$aiLabels[$span.agent]}else{$span.agent}
+    Add-Label $line $label 'Ink' 12
+    $line.Children[0].Width=76
+    Add-Label $line ("{0:N2} 秒" -f (($span.end-$span.start)/1000)) 'Muted' 12
+    [Windows.Controls.DockPanel]::SetDock($line.Children[1],'Right')
+    $track=[Windows.Controls.Grid]::new()
+    $track.Height=5
+    foreach($size in @(($span.start-$start),($span.end-$span.start),($end-$span.end))){
+     $column=[Windows.Controls.ColumnDefinition]::new()
+     $column.Width=[Windows.GridLength]::new([math]::Max([double]0,[double]$size),[Windows.GridUnitType]::Star)
+     [void]$track.ColumnDefinitions.Add($column)
+    }
+    $bar=[Windows.Controls.Border]::new();$bar.CornerRadius=3
+    $bar.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,'Mint')
+    [Windows.Controls.Grid]::SetColumn($bar,1)
+    [void]$track.Children.Add($bar);[void]$line.Children.Add($track)
    }
    if($group.spans.Count -gt 6){Add-Label $box '其余调用见时间线' 'Muted'}
   }
-  $stamp=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$item.time).LocalDateTime.ToString('HH:mm')
-  $state=switch($item.status){error{' · 失败'} running{' · 进行中'} ok{' · 成功'} default{''}}
-  Add-Label $box "$stamp   $($item.title)$state" 'Mint'
-  Add-Label $box $item.detail
-  foreach($child in $item.branch){Add-Label $box "↳ $($child.client) · $($child.title)   $($child.detail)" 'Muted'}
+  if($item.branch){
+   $lines=foreach($child in $item.branch){"$($child.client) · $($child.title)  $($child.detail)"}
+   Add-Disclosure $box "子会话 · $($item.branch.Count) 条记录" ($lines -join [Environment]::NewLine)
+  }
  }
- if(!$rows.Count){Add-Label $Body '本段只有执行明细，可在上方展开。'}
- if($rows.Count -gt $limit){Add-Action $Body '查看更多' {Show-Trace $this.Tag.record $this.Tag.details $this.Tag.limit} @{record=$session;details=$verbose;limit=($limit+20)}}
+ if($rows.Count -gt $limit){Add-Action $Body "查看更多 · 还剩 $($rows.Count-$limit) 条" {Show-Trace $this.Tag.record $this.Tag.details $this.Tag.limit} @{record=$session;details=$verbose;limit=($limit+20)}}
 }
 function Show-Receipts($id='',$key=''){
  $Body.Children.Clear();Add-Action $Body '‹  返回同事' {Show-Page '同事'}
@@ -1419,7 +1501,7 @@ if($Check){
  if($Reading.Children[2].Children[1].Child.Children[1].Text -ne '网络超时后，先核对首笔付款结果' -or $DecisionEffect.Text -notlike '*旧卡保留*'){throw 'Review must prioritize explicit conclusion'}
  Capture-Panel 'review'
  $options.Dark=$true;Set-Theme
- Capture-Panel 'review-dark'
+ Capture-Panel 'review-replace-dark'
  $options.Dark=$false;Set-Theme
  $ReviewFilter.Text='退款'
  if($Topics.Children.Count -ne 1 -or $Approve.Tag -ne 'b'){throw 'Review search'}
@@ -1526,12 +1608,18 @@ if($Check){
  $nodeDraft.suggested=[pscustomobject]@{design='claude';develop='codex';review='claude';verify='claude'}
  $nodeDraft.assignment=$null
  Show-Nodes -people $true
- Invoke-Click $Body.Children[3].Children[0]
- if((Node-Problem) -or $nodeDraft.assignment.verify -ne 'claude'){throw 'Two-provider route'}
+ $confirm=$Body.Children[$Body.Children.Count-1]
+ if($nodeDraft.assignment -or $confirm.Content -ne '采用推荐并保存'){throw 'Do not apply a suggestion without a click'}
  Capture-Panel 'roles-two'
+ Invoke-Click $confirm
+ if((Node-Problem) -or $nodeDraft.assignment.verify -ne 'claude'){throw 'Two-provider route'}
  $nodeDraft.available=@()
  Show-Nodes -people $true
  if($Body.Children[$Body.Children.Count-1].IsEnabled){throw 'Missing providers must block explicit role saving'}
+ $nodeDraft.suggested=$null;$nodeDraft.assignment=$null
+ Show-Nodes -people $true
+ Capture-Panel 'roles-empty'
+ if($Body.Children[$Body.Children.Count-1].Content -ne '仅保存偏好'){throw 'Empty roles'}
  Show-Page '工作台'
  $taskSearch.Text='核对'
  if($matchesPanel.Children.Count -ne 2){throw 'Search tasks'}
@@ -1544,8 +1632,17 @@ if($Check){
  if($Body.Children.Count -lt 4){throw 'Timeline'}
  $fork=@{peak=2;overlap=350;spans=@(@{agent='claude';start=0;end=500},@{agent='codex';start=150;end=600})}
  Show-Trace @{session='Review';items=@(@{time=123456;kind='tool';handoff='codex';title='并行审查';detail='测试记录';parallel=$fork})} $false
- if($Body.Children[3].Child.Children.Count -lt 5){throw 'Parallel timeline'}
+ $steps=$Body.Children[3].Children[2].Children
+ if($steps.Count -lt 5 -or $steps[3].Children[2].ColumnDefinitions[1].Width.Value -ne 500){throw 'Parallel timeline'}
  Capture-Panel 'parallel'
+ $onlyTools=@{session='文件校验';items=@(@{time=123456;kind='tool';title='读取文件';detail='示例文件';status='ok'})}
+ Show-Trace $onlyTools $false
+ if($Body.Children.Count -ne 4 -or $Body.Children[2].Text -ne '执行明细'){throw 'Only tools must stay visible'}
+ $onlyTools.items+=@{time=123567;kind='tool';title='读取结果';status='error';detail='未找到结果'}
+ Show-Trace $onlyTools $false
+ if($Body.Children[2].Content -ne '展开 1 条明细' -or $Body.Children[3].DataContext.title -ne '读取结果'){throw 'Keep errors visible'}
+ Invoke-Click $Body.Children[2]
+ if($Body.Children.Count -ne 5){throw 'Missing tool activity'}
  render @{kind='desk';data=@{enabled=$false}}
  if($Body.Children.Count -ne 4){throw 'Disabled desk'}
  Invoke-Click $OpenDesk
@@ -1557,16 +1654,19 @@ if($Check){
  if($lastAction -ne 'tasktrace' -or $traceID -ne 'demo'){throw 'Task selection'}
  render @{kind='tasktrace';data=@{taskID='wrong';session='Wrong'}}
  if($inspector.Children.Count -ne 1){throw 'Stale trace'}
- render @{kind='tasktrace';data=@{taskID='demo';session='支付超时后允许重试';items=@(
-  @{time=1000;title='方案设计 · Antigravity';kind='chat';detail='明确超时后先核对订单状态，避免重复扣款。'},
-  @{time=20000;title='开发与测试 · Codex';kind='chat';detail='增加订单幂等检查和超时重试测试。'},
-  @{time=90000;title='代码审查 · Claude Code';kind='chat';detail='已核对并发重试与失败回执。'})}}
- if($inspector.Children.Count -lt 6 -or $matchesPanel.Children.Count -lt 2){throw 'Missing inspector'}
+ render @{kind='tasktrace';data=@{taskID='demo';session='支付超时后允许重试';summary='已完成复核 · 待确认提交';items=@(
+  @{time=1000;actor='antigravity';title='方案设计 · agy';kind='chat';detail='明确超时后先核对订单状态，避免重复扣款。'},
+  @{time=20000;actor='codex';title='开发与测试 · Codex';kind='chat';detail='增加订单幂等检查和超时重试测试。'},
+  @{time=90000;actor='claude';title='代码审查 · claude';kind='chat';detail='已核对并发重试与失败回执。'})}}
+ if($inspector.Children.Count -lt 7 -or $inspector.Children[6].DataContext.title -ne '代码审查 · Claude Code' -or $matchesPanel.Children.Count -lt 2){throw 'Missing inspector'}
  Capture-Panel 'workbench-dark' $deskWindow
  $options.Dark=$false;Set-Theme
  Capture-Panel 'workbench-light' $deskWindow
  $deskWindow.Width=850;$deskWindow.Height=560
  Capture-Panel 'workbench-small' $deskWindow
+ $taskSearch.Text='没有匹配的任务'
+ if($traceID){throw 'Filter must close a hidden task'}
+ $taskSearch.Clear()
  Invoke-Click $rail.Children[1]
  if($sub -ne '时间线'){throw 'Sessions'}
  Invoke-Click $rail.Children[2]

@@ -10,6 +10,21 @@
   <SolidColorBrush x:Key="Mint" Color="#006D61"/>
   <SolidColorBrush x:Key="Wash" Color="#D5ECE7"/>
   <SolidColorBrush x:Key="Hover" Color="#E1E8E9"/>
+  <DataTemplate x:Key="TimelineStep">
+   <Grid Margin="4,0">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="28"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Border Width="2" Margin="0,26,0,0" Background="{DynamicResource Wash}" CornerRadius="1" HorizontalAlignment="Center"/>
+    <Border VerticalAlignment="Top" Width="28" Height="28" CornerRadius="14" Background="{DynamicResource Wash}">
+     <TextBlock Text="{Binding [badge]}" FontSize="11" VerticalAlignment="Center" TextAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource Mint}"/>
+    </Border>
+    <StackPanel Grid.Column="1" Margin="10,3,0,18">
+     <DockPanel>
+      <TextBlock DockPanel.Dock="Right" Text="{Binding [time]}" ToolTip="{Binding [stamp]}" FontSize="12" Foreground="{DynamicResource Muted}" Margin="8,0,0,0"/>
+      <TextBlock Text="{Binding [title]}" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="{DynamicResource Ink}"/>
+     </DockPanel>
+    </StackPanel>
+   </Grid>
+  </DataTemplate>
   <DataTemplate x:Key="TeamRoute">
    <Grid Margin="0,6,0,0">
     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
