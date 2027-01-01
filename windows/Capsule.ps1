@@ -372,10 +372,27 @@ function Show-Settings {
   $c.Add_Click({$options[$this.Tag]=$this.IsChecked;Set-Theme;Save-Options;Show-Meter})
   [void]$box.Children.Add($c)
  }
- $row=Add-Row $Body
- Add-Action $row '检查更新' {$Status.Text='正在检查…';send 'update'}
- Add-Action $row '打开 Windows 发布页' {Start-Process 'https://github.com/1559058283/agent-mempool/releases/latest'}
- $row.Children[1].SetResourceReference([Windows.Controls.Button]::ForegroundProperty,'Mint')
+ $script:updatePanel=Add-Card $Body
+ Show-Update
+}
+function Show-Update {
+ if($page -ne '概览' -or $sub -ne '管理显示'){return}
+ $updatePanel.Children.Clear()
+ $newer=$cache.latest -and [version]$cache.latest -gt [version]$version
+ $message=if($cache.checking){'正在查询 GitHub 公开版本…'}
+ elseif($cache.updateError){'未能检查更新，可直接前往发布页'}
+ elseif($newer){"有新版本 $($cache.latest) · 请在发布页下载 Windows 包"}
+ elseif($cache.latest){'已是最新版本'}
+ else{'软件更新'}
+ Add-Label $updatePanel $message $(if($newer){'Mint'}elseif($cache.updateError){'Caution'}else{'Ink'})
+ $row=Add-Row $updatePanel
+ Add-Action $row '检查更新' {
+  $cache.checking=$true;$cache.latest=$null;$cache.updateError=$false
+  Show-Update
+  send 'update'
+ } $null (!$newer)
+ $row.Children[0].IsEnabled=!$cache.checking
+ Add-Action $row '打开发布页 ↗' {Start-Process 'https://github.com/1559058283/agent-mempool/releases/latest'} $null $newer
 }
 function Read-Copy($value){
  return (([string]$value -replace '(?is)<ADDITIONAL_METADATA\b.*$','' -replace '(?m)^\s*(?:#{1,6}\s+|[-*]\s+|\d+\.\s+)','' -replace '\*\*|`|</?(USER_REQUEST|ADDITIONAL_METADATA)>','' -replace '\[([^\]]+)\]\([^)]+\)','$1').Trim())
@@ -1802,7 +1819,7 @@ function render($msg){
   }
   send {Finish-Transfer $v}
   ask {send 'list';$script:askBusy=$false;if($peerID -eq $v.id){$answer.Text=$v.answer}}
-  update {$Status.Text=if([version]$v -gt [version]$version){"可更新至 $v · 打开发布页"}else{"已是最新版 $version"}}
+  update {$cache.checking=$false;$cache.updateError=$false;$cache.latest=$v;Show-Update}
   error {
    switch($v){
     historyLabel {$script:historyPending='';fileNotice '未确认保存，标注内容已保留'}
@@ -1837,7 +1854,7 @@ function render($msg){
      if($page -eq '同事' -and $sub -eq '联系人'){$codeBox.IsEnabled=$true;$invite.IsExpanded=$true}
      fileNotice '未连接，请检查连接码是否完整、过期或网络不通'
     }
-    update {$Status.Text='检查失败，可直接打开发布页'}
+    update {$cache.checking=$false;$cache.updateError=$true;$cache.latest=$null;Show-Update}
     save {fileNotice '未保存，请检查内容或重复笔记'}
     default {fileNotice '读取失败，请刷新重试'}
    }
@@ -1902,10 +1919,24 @@ if($Check){
  Invoke-Click $appearance
  if(!$options.Dark -or $sub -ne '管理显示' -or $appearance -ne $Body.Children[3].Child.Children[4]){throw 'Changing theme must preserve settings'}
  Capture-Panel 'settings-dark'
+ Invoke-Click $updatePanel.Children[1].Children[0]
+ if($lastAction -ne 'update' -or $updatePanel.Children[1].Children[0].IsEnabled){throw 'Single pending update check'}
+ render @{kind='update';data=$version}
+ if($updatePanel.Children[0].Text -ne '已是最新版本'){throw 'Same Windows release'}
+ render @{kind='error';data='update'}
+ if(!$updatePanel.Children[1].Children[0].IsEnabled -or !$updatePanel.Children[0].Text.StartsWith('未能')){throw 'Update retry'}
+ $next=([version]$version).ToString(2)+'.'+(([version]$version).Build+1)
+ render @{kind='update';data=$next}
+ if(!$updatePanel.Children[0].Text.Contains($next)){throw 'New Windows release'}
+ Capture-Panel 'update-dark'
  $appearance.IsChecked=$false
  Invoke-Click $appearance
+ Capture-Panel 'update'
  Invoke-Click $Body.Children[1].Child.Children[2].Children[1]
  if($page -ne '工作台' -or $sub -ne '节点' -or !$openPeople){throw 'Open AI assignment from settings'}
+ $active=$Body.Children[0]
+ render @{kind='update';data='0.0.0'}
+ if($active -ne $Body.Children[0] -or $sub -ne '节点'){throw 'Late version check stole the current view'}
  $cache.links=@(
   @{title='测试后台';group='业务后台';site='example.org';key='one';url='https://example.org/shop/console'}
   @{title='告警平台';group='日志与监控';site='example.org';key='two'}
