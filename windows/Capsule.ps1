@@ -229,7 +229,7 @@ function Add-Action($parent,$label,$click,$tag=$null,$selected=$false,$hint=''){
 }
 function Add-Field($parent,$label,$max=160){
  $field=[Windows.Controls.TextBox]::new()
- if($label -like '搜索*'){$field.Tag=$label}else{Add-Label $parent $label 'Muted' 12}
+ if($label -like '搜索*'){$field.Tag=$label;$field.ToolTip=$label+'  ·  Ctrl+F'}else{Add-Label $parent $label 'Muted' 12}
  $field.MaxLength=$max
  [Windows.Automation.AutomationProperties]::SetName($field,$label)
  [void]$parent.Children.Add($field)
@@ -1381,6 +1381,8 @@ $selectedSession=''
 function Show-SessionRows {
  $sessionRows.Children.Clear()
  $terms=$sessionQuery.Trim() -split '\s+'
+ $counts=@{}
+ foreach($row in $cache.desk.sessions){if($row.session){$counts[$row.session]++}}
  $names=@{codex='Codex';claude='Claude Code';antigravity='Antigravity';team='共享任务'}
  $items=@($cache.desk.sessions|Where-Object{
   if(!$_){return $false}
@@ -1409,6 +1411,11 @@ function Show-SessionRows {
   } $item ($deskWindow -and $item -eq $current) $note
   $button=$sessionRows.Children[$sessionRows.Children.Count-1]
   $button.Content.Children[0].FontWeight='SemiBold'
+  if($counts[$item.session] -gt 1 -and $item.summary -and $item.summary -ne $item.session){
+   Add-Label $button.Content $item.summary 'Muted' 12
+   $intro=$button.Content.Children[2]
+   $intro.TextWrapping='NoWrap';$intro.TextTrimming='CharacterEllipsis'
+  }
   $button.ToolTip=$item.summary
  }
  if($deskWindow){Show-Trace $current $false}
@@ -1444,7 +1451,9 @@ function Show-Desk {
    if(!$d.agents.Count){Add-Label $Body '未识别到已支持的 AI。'}
   }
   '会话交接' {
-   Add-Label $Body '重启已配置 MCP 的会话，分别用 agent_sessions 登记，再指定对方发送。接收方用 agent_inbox 查看。' 'Muted'
+   if(!$d.messages.Count){Add-Label $Body '还没有会话交接记录。' 'Muted'}
+   Add-Label $Body '在两个已接入 MCP 的会话里分别说「登记当前会话」，再告诉 AI 要把什么交给谁。' 'Muted'
+   $Body.Children[$Body.Children.Count-1].ToolTip='登记使用 agent_sessions，接收使用 agent_inbox。'
    foreach($m in $d.messages){
     $box=Add-Card $Body
     Add-Label $box "$($m.from) → $($m.to)  ·  $($m.state)" 'Mint'
@@ -1842,6 +1851,16 @@ $Fold.Add_Click({if($deskWindow){$deskWindow.Close();Set-Open $true;return};Set-
 $Pin.Add_Click({$script:holding=!$holding;$Pin.Content=if($holding){'取消固定'}else{'固定展开'}})
 $w.Add_MouseEnter({Set-Open $true})
 $w.Add_MouseLeave({if(!$holding -and !$script:choosing -and !$Panel.IsKeyboardFocusWithin -and !$staged){Set-Open $false}})
+function Invoke-SearchKey($key,$modifiers){
+ if(!(($key -eq 'F' -and $modifiers -eq 'Control') -or ($key -eq 'Escape' -and $modifiers -eq 'None'))){return $false}
+ foreach($field in $taskSearch,$sessionSearch,$searchBox,$ReviewFilter,$skillSearch){
+  if(!$field -or !$field.IsVisible -or !$field.IsEnabled -or !$field.IsDescendantOf($Panel)){continue}
+  if($key -eq 'F'){[void]$field.Focus();$field.SelectAll();return $true}
+  if($field.IsKeyboardFocusWithin -and $field.Text){$field.Clear();return $true}
+ }
+ return $false
+}
+$Panel.Add_PreviewKeyDown({if(Invoke-SearchKey $_.Key ([Windows.Input.Keyboard]::Modifiers)){$_.Handled=$true}})
 $w.Add_KeyDown({if($_.Key -eq 'Escape'){Set-Open $false}})
 $w.Add_PreviewDrop({param($sender,$e)
  if($e.Data.GetDataPresent([Windows.DataFormats]::FileDrop)){
@@ -2209,7 +2228,15 @@ if($Check){
  $options.Dark=$true;Set-Theme
  Capture-Panel 'sessions-dark' $deskWindow
  $options.Dark=$false;Set-Theme
+ if($sessionRows.Children[2].Content.Children[2].Text -ne '复核退款结果' -or $sessionRows.Children[1].Content.Children.Count -ne 2){throw 'Disambiguate only repeated titles'}
  $sessionSearch.Text='退款 Claude Code'
+ if(!(Invoke-SearchKey 'F' 'Control') -or $sessionSearch.SelectedText -ne $sessionSearch.Text){throw 'Find active sessions field'}
+ if(Invoke-SearchKey 'F' 'None'){throw 'Do not swallow typing'}
+ if($sessionSearch.IsKeyboardFocusWithin){
+  if(!(Invoke-SearchKey 'Escape' 'None') -or $sessionSearch.Text){throw 'Escape clears only the active session query'}
+  if(Invoke-SearchKey 'Escape' 'None'){throw 'Second Escape passes through'}
+  $sessionSearch.Text='退款 Claude Code'
+ }
  if($sessionRows.Children.Count -ne 2 -or $sessionRows.Children[1].Tag.sessionKey -ne 'source-b'){throw 'Session provider search'}
  $sessionSearch.Text='重试条件'
  if($sessionRows.Children.Count -ne 2 -or $inspector.Children[3].DataContext.title -ne '核对订单 · Codex'){throw 'Session summary search'}
