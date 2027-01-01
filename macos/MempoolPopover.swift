@@ -4210,7 +4210,7 @@ private struct PanelView: View {
     @State private var deskRevision=0
     @State private var deskSessions=false
     private var navigationBar: some View {
-        HStack(spacing: Design.xs) {
+        HStack(spacing:0) {
             ForEach(HUDTab.visible, id: \.self) { tab in
                 let selected = model.tab == tab
                 Button {
@@ -4222,10 +4222,10 @@ private struct PanelView: View {
                     HStack(spacing:Design.xs){
                         Image(systemName:tab.symbol).font(Design.symbol)
                         Text(tab == .usage ? "概览":tab.rawValue).font(selected ? Design.emphasis:Design.body)
-                    }.frame(width:tab == .desk ? 68:56,height:32).contentShape(Rectangle())
+                    }.frame(width:tab == .desk ? 76:58,height:32)
                     .foregroundStyle(selected ? mint : hoverTab == tab ? textColor:muted)
                     .background(selected ? mint.opacity(Design.track):Color.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
-                    .overlay(alignment:.bottom){if selected {Capsule().fill(mint).frame(width:Design.icon,height:2)}}
+                    .contentShape(Rectangle())
                     .overlay(alignment:.topTrailing) {
                         if (tab == .collaboration && model.peers.contains(where: { $0.pending && $0.expiry > Date() })) || (tab == .memory && (!(model.data?.dreams ?? []).isEmpty || !(model.data?.pending ?? []).isEmpty)) {
                             Circle().fill(amber).frame(width:5,height:5).padding(Design.xs)
@@ -4400,10 +4400,6 @@ private struct PanelView: View {
                                 .frame(maxWidth:.infinity,minHeight:36,alignment:.leading).contentShape(Rectangle())
                         }
                     }
-                    if model.shownCount == 0 {
-                        Text("在「管理显示」中勾选要查看的工具")
-                            .font(Design.body).foregroundStyle(muted).padding(.vertical,Design.xl)
-                    }
                     ForEach(model.shownExtras,id:\.self) { id in
                         HStack {
                             Text(model.name(id)).fontWeight(.medium)
@@ -4469,15 +4465,16 @@ private struct PanelView: View {
 
     private func taskPages(_ rows:[CompactMeter.Row]) -> some View {
         let page = min(taskPage,(rows.count-1)/3)
+        let shown=rows.dropFirst(page*3).prefix(3)
         return VStack(spacing:Design.xs) {
-            ForEach(Array(rows.dropFirst(page*3).prefix(3))) { row in
+            ForEach(shown) { row in
                 taskRow(row.turn,done:row.done)
             }
         }.id(page)
-        .transition(reducePageMotion ? .opacity : .asymmetric(
+        .transition(reducePageMotion ? .identity : .asymmetric(
             insertion:.offset(x:taskDirection*18).combined(with:.opacity),
             removal:.offset(x:-taskDirection*18).combined(with:.opacity)))
-        .frame(height:CGFloat(min(3,rows.count))*76-Design.xs,alignment:.top).clipped()
+        .frame(height:CGFloat(shown.count)*76-Design.xs,alignment:.top).clipped()
         .background(TaskPageWheelHandler(enabled:options == nil && rows.count>3) { changeTaskPage($0) })
         .simultaneousGesture(DragGesture(minimumDistance:24).onEnded { value in
             if abs(value.translation.width)>max(40,abs(value.translation.height)*1.5) {
@@ -4488,13 +4485,11 @@ private struct PanelView: View {
 
     private var visibilityMenu: some View {
         Button { options = .display } label:{
-            ViewThatFits(in:.horizontal) {
-                Label("管理显示",systemImage:"slider.horizontal.3").fixedSize()
-                Image(systemName:"slider.horizontal.3")
-            }.font(Design.caption)
-                .foregroundStyle(mint).padding(.horizontal,Design.s).frame(height:28)
-                .background(mint.opacity(Design.hover),in:Capsule(style:.continuous))
-        }.accessibilityLabel("管理显示").help("选择要显示的额度、工具状态和今日用量")
+            Label(model.shownCount == 0 ? "选择工具" : "管理显示",systemImage:"slider.horizontal.3")
+                .font(Design.body).fixedSize().foregroundStyle(model.shownCount == 0 ? mint:muted)
+                .padding(.horizontal,Design.s).frame(height:28).contentShape(Rectangle())
+        }.buttonStyle(InteractivePillButtonStyle())
+         .help("选择显示哪些工具、额度和今日用量")
     }
 
     private func quotaOverview(_ date:Date)->some View {
@@ -4526,7 +4521,7 @@ private struct PanelView: View {
         HStack(spacing:Design.s) {
             Text("剩余额度").font(Design.title)
             Spacer()
-            visibilityMenu.padding(.horizontal,Design.xs)
+            visibilityMenu
             Menu {
                 ForEach(model.visibleProviders,id:\.self){id in
                     Button("打开"+model.name(id)){openService(id)}
