@@ -445,28 +445,27 @@ function Decide-Memory($key,$intent){
 $Approve.Add_Click({Decide-Memory $this.Tag 'approve'})
 $Reject.Add_Click({Decide-Memory $this.Tag 'reject'})
 $ReviewFilter.Add_TextChanged({Show-Topics})
-$linkIcons=@{
+$linkIcons=[ordered]@{
  '业务后台'='M1,1 H7 V7 H1 Z M11,1 H17 V7 H11 Z M1,11 H7 V17 H1 Z M11,11 H17 V17 H11 Z'
- '需求与文档'='M2,1 H11 L16,6 V19 H2 Z M11,1 V6 H16 M5,10 H13 M5,14 H10'
  '日志与监控'='M1,10 H5 L8,1 11,17 14,7 16,10 H19'
+ '需求与文档'='M2,1 H11 L16,6 V19 H2 Z M11,1 V6 H16 M5,10 H13 M5,14 H10'
  '代码与发布'='M6,3 L1,8 6,13 M13,3 L18,8 13,13 M11,1 L8,15'
  '数据查询'='M1,4 C1,0 17,0 17,4 C17,8 1,8 1,4 V15 C1,19 17,19 17,15 V4 M1,9 C1,13 17,13 17,9'
  'AI 工具'='M8,4 Q9,11 15,11 Q9,11 8,18 Q7,11 1,11 Q7,11 8,4 Z M15,1 V7 M12,4 H18'
 }
 function Show-Library {
  $isLink=$page -eq '链接'
- $choices=if($isLink){'分类','专题','从会话收录'}else{'我的笔记','写笔记','会话归档'}
+ $choices=if($isLink){'分类','专题'}else{'我的笔记','写笔记','会话归档'}
  if(!$sub){$script:sub=$choices[0]}
  if(!$isLink){
   Add-Action $Body "记忆审核  ·  $([int]$cache.reviewCount)   ›" {Show-Page '记忆' '审核'} $null $true
  }
  if($isLink){
-  $script:searchBox=Add-Field $Body '搜索名称、网址或专题'
+  $script:searchBox=Add-Field $Body $(if($sub -eq '从会话收录'){'搜索待收录的链接'}else{'搜索名称、网址或专题'})
   $searchBox.Height=34
   if($sub -eq '从会话收录'){
    Add-Action $Body '‹  返回分类' {Show-Page '链接'}
   }else{
-   $choices='分类','专题'
    $row=Add-Row $Body
   }
  }else{$row=Add-Row $Body 3}
@@ -515,6 +514,10 @@ function Show-Results {
     Add-Label $results '打开链接旁的「···」，输入专题名即可归组。' 'Muted' 12
    }
    $grid=Add-Row $results 2
+   if($sub -eq '分类'){
+    $order=@($linkIcons.Keys)+'其他'
+    $groups=$groups|Sort-Object {[array]::IndexOf($order,$_.Name)}
+   }else{$groups=$groups|Sort-Object Name}
    foreach($g in $groups){
     $sample=($g.Group|Select-Object -First 2|ForEach-Object{$_.title}) -join ' · '
     $icon=if($sub -eq '分类' -and $linkIcons[$g.Name]){$linkIcons[$g.Name]}else{'M1,3 H7 L9,6 H17 V16 H1 Z'}
@@ -1735,13 +1738,14 @@ if($Check){
   @{title='数据库查询';group='数据查询';site='example.org';key='six'}
   @{title='AI 助手';group='AI 工具';site='example.org';key='seven'}
  )
- $options.pinone=$true
+ $options.pinfour=$true
  Invoke-Click $Nav.Children[1]
  Capture-Panel 'links'
  $options.Dark=$true;Set-Theme
  Capture-Panel 'links-dark'
  $options.Dark=$false;Set-Theme
- if($results.Children[1].Children.Count -ne 6){throw 'Link groups'}
+ if((@($results.Children[1].Children|ForEach-Object{$_.Tag}) -join ',') -ne '业务后台,日志与监控,需求与文档,代码与发布,数据查询,AI 工具'){throw 'Category layout changed with sort order'}
+ if($results.Children[1].Children[2].Content.sample -ne '开发者文档 · 项目周报'){throw 'Pinned bookmark preview'}
  Invoke-Click $results.Children[1].Children[0]
  if($section -ne '业务后台'){throw 'Category drilldown'}
  Invoke-Click $results.Children[1].Children[0]
