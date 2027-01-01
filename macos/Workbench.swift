@@ -35,11 +35,25 @@ struct DeskReport:Decodable {
         let errors,handoffs:Int
         let items:[Action]
         var taskID:String? = nil
+        var sessionKey:String? = nil
+        var identity:String {taskID ?? sessionKey ?? (items.first?.id ?? client+"/"+session)}
+        var byline:String {taskID != nil ? "共享任务":client=="antigravity" ? "Antigravity":RouteSettings.name(client)}
+        var timestamp:String {
+            let date=Date(timeIntervalSince1970:time/1000)
+            return date.formatted(date:Calendar.current.isDateInToday(date) ? .omitted:.numeric,time:.shortened)
+        }
+        func matches(_ query:String)->Bool {
+            let text=session+" "+client+" "+byline+" "+summary
+            return query.split(whereSeparator:{$0.isWhitespace}).allSatisfy{text.localizedCaseInsensitiveContains(String($0))}
+        }
     }
     struct Message:Decodable {let from,to,text,state:String;let time:Double}
     let enabled:Bool
     let agents:[Agent]
     let sessions:[Session]
+    var repeatedTitles:Set<String> {
+        Set(Dictionary(grouping:sessions,by:\.session).filter{$0.value.count>1}.keys)
+    }
     let messages:[Message]
 }
 
@@ -47,12 +61,16 @@ struct DeskConnections:View {
     let data:DeskReport
     var body:some View {
         DisclosureGroup("本机 AI · \(data.agents.count)") {
+            if data.agents.isEmpty {Text("暂未识别到本机 AI，安装后可重新扫描。").foregroundStyle(muted)}
             ForEach(data.agents,id:\.client){ a in
                 HStack {ProviderMark(id:a.client,size:Design.icon);Text(a.name);Spacer();Text(a.connected ? "已配置 MCP":"已识别").foregroundStyle(muted)}
             }
         }
         DisclosureGroup("会话交接 · \(data.messages.count)") {
-            Text("在两个支持本机 MCP 的会话中分别说「用 agent_sessions 登记我」，再指定对方发送。接收方用 agent_inbox 查看。").foregroundStyle(muted)
+            if data.messages.isEmpty {Text("还没有会话交接记录。").foregroundStyle(muted)}
+            Text("在两个已接入 MCP 的会话里分别说「登记当前会话」，再告诉 AI 要把什么交给谁。")
+                .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                .help("登记使用 agent_sessions，接收使用 agent_inbox。")
             ForEach(data.messages.indices,id:\.self){ i in
                 let m=data.messages[i]
                 VStack(alignment:.leading,spacing:Design.xs){
@@ -243,7 +261,7 @@ struct Workbench:View {
     @State private var taskIssue=""
     @State private var taskRequest=0
     @State private var query=""
-    @State private var sessionIndex=0
+    @State var selectedSession:String?
     @State private var notes:[Note]?
     @State private var selectedNote:String?
     @State private var noteText:BodyText?
@@ -258,7 +276,8 @@ struct Workbench:View {
         Mem.load(["desk",action],as:DeskReport.self){result in
             loading=false
             guard case .success(let data)=result else {problem="未能刷新本机会话";return}
-            report=data;sessionIndex=0
+            report=data
+            if !data.sessions.contains(where:{$0.identity==selectedSession}) {selectedSession=nil}
             if !data.enabled {closeTask()}
             if action=="on" {scan()}
         }
@@ -391,12 +410,13 @@ struct Workbench:View {
         }.padding(.top,Design.s)
         if !problem.isEmpty {Text(problem).foregroundStyle(amber)}
         else if let report {
+            let repeated=report.repeatedTitles
             let recent=report.sessions.indices.filter{report.sessions[$0].taskID==nil}.prefix(5)
             if recent.isEmpty {
                 Text(report.enabled ? "近 7 天没有可读取的会话":"在「会话」开启本机协作，就能查看多 AI 的执行记录。").foregroundStyle(muted)
             }
             ForEach(recent,id:\.self){i in
-                cell(report.sessions[i],false){sessionIndex=i;page = .sessions}
+                cell(report.sessions[i],false,repeated){selectedSession=report.sessions[i].identity;page = .sessions}
             }
         } else {ProgressView()}
     }
@@ -412,42 +432,49 @@ struct Workbench:View {
             DeskTimeline(session:row)
         }.frame(maxWidth:.infinity,alignment:.leading)
     }
-    private func cell(_ row:DeskReport.Session,_ selected:Bool,action:@escaping ()->Void)->some View {
+    private func cell(_ row:DeskReport.Session,_ selected:Bool,_ repeated:Set<String>,action:@escaping ()->Void)->some View {
         Button(action:action){
             HStack(alignment:.top,spacing:Design.m){
                 if row.taskID != nil {Image(systemName:"arrow.triangle.branch").foregroundStyle(mint)}
                 else {ProviderMark(id:row.client,size:Design.appBadge,colorLogo:true)}
                 VStack(alignment:.leading,spacing:Design.xs){
                     Text(verbatim:row.session).font(Design.emphasis).lineLimit(2)
-                    HStack {
-                        Text(row.taskID==nil ? row.client.capitalized:"共享任务")
+                    if repeated.contains(row.session),!row.summary.isEmpty,row.summary != row.session {
+                        Text(verbatim:row.summary).font(Design.caption).foregroundStyle(muted).lineLimit(1)
+                    }
+                    HStack(spacing:Design.s) {
+                        Text(row.byline).lineLimit(1)
+                        if row.errors>0 {Text("失败 \(row.errors)").foregroundStyle(amber)}
+                        else if row.handoffs>0 {Text("交接 \(row.handoffs)").foregroundStyle(mint)}
                         Spacer()
-                        Text(Date(timeIntervalSince1970:row.time/1000),style:.relative)
+                        Text(row.timestamp).monospacedDigit().lineLimit(1)
                     }.font(Design.caption).foregroundStyle(muted)
                 }
             }.multilineTextAlignment(.leading).padding(Design.m).contentShape(Rectangle())
              .background(selected ? mint.opacity(Design.track):Color.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
-        }.buttonStyle(InteractivePillButtonStyle())
+        }.buttonStyle(InteractivePillButtonStyle()).accessibilityAddTraits(selected ? .isSelected:[])
     }
     private var sessions:some View {
-        let rows=report?.sessions ?? []
-        let matches=rows.indices.filter{query.isEmpty || (rows[$0].session+rows[$0].client+rows[$0].summary).localizedCaseInsensitiveContains(query)}
-        let current=matches.contains(sessionIndex) ? sessionIndex:matches.first
+        let repeated=report?.repeatedTitles ?? []
+        let matches=report?.sessions.filter{$0.matches(query)} ?? []
+        let current=matches.first{$0.identity==selectedSession} ?? matches.first
         return HStack(spacing:0){
             VStack(alignment:.leading,spacing:Design.m){
                 HStack {
                     Text("会话").font(Design.title)
                     Spacer()
                     if let report {
-                        Toggle("本机协作",isOn:Binding(get:{report.enabled},set:{scan($0 ? "on":"off")})).toggleStyle(.switch).disabled(loading)
+                        Toggle("本机协作",isOn:Binding(get:{report.enabled},set:{scan($0 ? "on":"off")})).toggleStyle(ShareSwitchStyle()).disabled(loading)
                     }
                     Button {scan()} label:{Image(systemName:"arrow.clockwise")}.disabled(loading).accessibilityLabel("重新扫描")
                 }
-                DeskSearchField(hint:"搜索会话或 AI",query:$query,focused:$focused)
+                DeskSearchField(hint:"搜索会话、AI 或摘要",query:$query,focused:$focused)
                 if !problem.isEmpty {Text(problem).foregroundStyle(amber)}
                 ScrollView {
                     LazyVStack(alignment:.leading,spacing:Design.xs){
-                        ForEach(matches,id:\.self){i in cell(rows[i],current==i){sessionIndex=i}}
+                        ForEach(matches,id:\.identity){row in
+                            cell(row,current?.identity==row.identity,repeated){selectedSession=row.identity}
+                        }
                     }
                 }
             }.padding(Design.l).frame(width:300).background(Design.raised)
@@ -455,10 +482,10 @@ struct Workbench:View {
             ScrollView {
                 VStack(alignment:.leading,spacing:Design.l){
                     if let report,report.enabled {
-                        DeskConnections(data:report)
+                        if let current {trace(current).id(current.identity)}
+                        else {Text(query.isEmpty ? "近 7 天没有可读取的会话":"没有匹配的会话").foregroundStyle(muted)}
                         hairline
-                        if let current {trace(rows[current]).id(current)}
-                        else {Text("没有匹配的近期会话").foregroundStyle(muted)}
+                        DeskConnections(data:report)
                     } else if loading {ProgressView()}
                     else {Text("开启本机协作后，可查看最近 7 天的会话和交接。内容保留在本机。").foregroundStyle(muted)}
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.xl)

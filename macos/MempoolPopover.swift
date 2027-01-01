@@ -1297,7 +1297,7 @@ private struct DeskView:View {
     @ViewBuilder private func overview(_ data:DeskReport)->some View {
         DeskConnections(data:data)
         HStack {
-            Text("最近 7 天 · 近期会话").font(Design.emphasis)
+            Text("近 7 天 · \(data.sessions.count) 条会话").font(Design.emphasis)
             Spacer()
             Button("重新扫描"){read("scan")}.foregroundStyle(mint).disabled(busy)
         }
@@ -1311,11 +1311,11 @@ private struct DeskView:View {
                         Text(verbatim:row.session).font(Design.emphasis).lineLimit(1)
                         Text(verbatim:row.summary).lineLimit(2).foregroundStyle(muted)
                         HStack {
-                            Text(row.client.capitalized)
+                            Text(row.byline)
                             if row.handoffs>0 {Text("交接 \(row.handoffs)").foregroundStyle(mint)}
                             if row.errors>0 {Text("失败 \(row.errors)").foregroundStyle(amber)}
                             Spacer()
-                            Text(Date(timeIntervalSince1970:row.time/1000),style:.relative)
+                            Text(row.timestamp).monospacedDigit()
                         }.font(Design.caption).foregroundStyle(muted)
                     }
                 }.multilineTextAlignment(.leading).padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
