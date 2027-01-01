@@ -1376,6 +1376,43 @@ function Show-Matches {
   }
  }
 }
+$sessionQuery=''
+$selectedSession=''
+function Show-SessionRows {
+ $sessionRows.Children.Clear()
+ $terms=$sessionQuery.Trim() -split '\s+'
+ $names=@{codex='Codex';claude='Claude Code';antigravity='Antigravity';team='共享任务'}
+ $items=@($cache.desk.sessions|Where-Object{
+  if(!$_){return $false}
+  $text="$($_.session) $($_.client) $($names[$_.client]) $($_.summary)"
+  foreach($word in $terms){if($text.IndexOf($word,[StringComparison]::OrdinalIgnoreCase) -lt 0){return $false}}
+  return $true
+ })
+ if(!$items.Count){
+  Add-Label $sessionRows $(if($sessionQuery){'没有匹配的会话'}else{'近 7 天没有可读取的会话'}) 'Muted'
+  if($sessionQuery){Add-Action $sessionRows '清空搜索' {$sessionSearch.Clear();[void]$sessionSearch.Focus()}}
+  if($deskWindow){Reset-Inspector}
+  return
+ }
+ $current=$items|Where-Object{($_.sessionKey -and $_.sessionKey -eq $selectedSession) -or ($_.taskID -and $_.taskID -eq $selectedSession)}|Select-Object -First 1
+ if(!$current){$current=$items[0]}
+ Add-Label $sessionRows "近 7 天 · $($items.Count) 条" 'Muted' 12
+ foreach($item in $items){
+  $note=$names[$item.client]
+  if(!$note){$note=$item.client}
+  if($item.time){$note+='  ·  '+[DateTimeOffset]::FromUnixTimeMilliseconds([long]$item.time).LocalDateTime.ToString('MM/dd HH:mm')}
+  if($item.errors){$note+="  ·  $($item.errors) 次失败"}
+  if($item.handoffs){$note+="  ·  $($item.handoffs) 次交接"}
+  Add-Action $sessionRows $item.session {
+   $script:selectedSession=if($this.Tag.taskID){$this.Tag.taskID}else{$this.Tag.sessionKey}
+   if($deskWindow){Show-SessionRows}else{Show-Trace $this.Tag $false}
+  } $item ($deskWindow -and $item -eq $current) $note
+  $button=$sessionRows.Children[$sessionRows.Children.Count-1]
+  $button.Content.Children[0].FontWeight='SemiBold'
+  $button.ToolTip=$item.summary
+ }
+ if($deskWindow){Show-Trace $current $false}
+}
 function Show-Desk {
  if($sub -eq '任务'){Show-Inbox;return}
  $Body.Children.Clear()
@@ -1389,6 +1426,7 @@ function Show-Desk {
  $toggle.Add_Click({$this.IsEnabled=$false;send 'desk' $(if($this.IsChecked){'on'}else{'off'})})
  [void]$row.Children.Add($toggle)
  if(!$d.enabled){
+  $script:sessionQuery='';$script:selectedSession='';$script:sessionRows=$null;$script:sessionSearch=$null
   Add-Label $Body '开启后可查看会话、协作任务和交接。个人待办无需开启。' 'Muted'
   Add-Label $Body '使用自己的 AI 账号。团队工单、发布、日志与查库工具由团队单独配置。' 'Muted'
   return
@@ -1414,15 +1452,13 @@ function Show-Desk {
    }
   }
   default {
-   Add-Label $Body '最近 7 天 · 点击会话查看执行记录' 'Muted' 12
-   if(!$d.sessions.Count){Add-Label $Body '没有可读取的 Codex、Claude Code 或 Antigravity 近期记录。'}
-   foreach($s in $d.sessions){
-    $summary=$s.summary
-    if($summary.Length -gt 72){$summary=$summary.Substring(0,72)+'…'}
-    $note=if($s.errors){" · $($s.errors) 次失败"}else{''}
-    if($s.handoffs){$note+=" · $($s.handoffs) 次交接"}
-    Add-Action $Body "$($s.client)  ·  $($s.session)$note" {Show-Trace $this.Tag $false} $s $false $summary
-   }
+   $script:sessionSearch=Add-Field $Body '搜索会话、AI 或摘要'
+   $sessionSearch.Height=34
+   $sessionSearch.Text=$sessionQuery
+   $script:sessionRows=[Windows.Controls.StackPanel]::new()
+   [void]$Body.Children.Add($sessionRows)
+   $sessionSearch.Add_TextChanged({$script:sessionQuery=$this.Text;Show-SessionRows})
+   Show-SessionRows
   }
  }
 }
@@ -1432,7 +1468,14 @@ function Show-Trace($session,$verbose,$limit=20){
  if($deskWindow){
   $header=[Windows.Controls.DockPanel]::new()
   [void]$Body.Children.Add($header)
-  Add-Action $header '×' {Reset-Inspector; if($sub -eq '任务'){Show-Matches}}
+  Add-Action $header '×' {
+   Reset-Inspector
+   if($sub -eq '任务'){Show-Matches}
+   elseif($sessionRows){
+    $script:selectedSession=''
+    foreach($btn in $sessionRows.Children){if($btn -is [Windows.Controls.Button]){$btn.SetResourceReference([Windows.Controls.Button]::BackgroundProperty,'Card')}}
+   }
+  }
   [Windows.Controls.DockPanel]::SetDock($header.Children[0],'Right')
   [Windows.Automation.AutomationProperties]::SetName($header.Children[0],'关闭时间线')
   Add-Label $header $(if($session.taskID){'任务时间线'}else{'会话时间线'}) 'Ink' 15
@@ -1653,6 +1696,7 @@ function Open-Workbench {
 function Show-Page($name,$mode=''){
  if(($name -ne $page -or $mode -ne $sub) -and !$Receipt.Tag){Clear-Receipt}
  if($codeBox){$codeBox.Clear();$script:codeBox=$null}
+ if($name -ne '工作台' -or $mode -ne '时间线'){$script:sessionQuery='';$script:selectedSession='';$script:sessionRows=$null;$script:sessionSearch=$null}
  if($name -eq '记忆' -and !$mode){$mode='我的笔记'}
  $script:page=$name;$script:sub=$mode;$script:section='';$script:noteID='';$script:peerID='';$script:editingLink=$false
  if($deskWindow){Set-Rail}
@@ -2105,7 +2149,7 @@ if($Check){
  Invoke-Click $Body.Children[0].Children[1]
  render @{kind='desk';data=@{enabled=$true;sessions=@(@{session='Review';client='Codex';summary='核对测试结果';handoffs=1;items=@(@{time=123456;kind='chat';title='进度更新';detail='检查完成'})})}}
  Capture-Panel 'desk'
- Invoke-Click $Body.Children[4]
+ Invoke-Click $sessionRows.Children[1]
  if($Body.Children.Count -lt 4){throw 'Timeline'}
  $fork=@{peak=2;overlap=350;spans=@(@{agent='claude';start=0;end=500},@{agent='codex';start=150;end=600})}
  Show-Trace @{session='Review';items=@(@{time=123456;kind='tool';handoff='codex';title='并行审查';detail='测试记录';parallel=$fork})} $false
@@ -2153,6 +2197,26 @@ if($Check){
  $taskSearch.Clear()
  Invoke-Click $rail.Children[1]
  if($sub -ne '时间线'){throw 'Sessions'}
+ $c1=@{client='Codex';session='核对退款回执';sessionKey='source-a';summary='检查重试条件';time=$tick;items=@(@{time=$tick;kind='chat';actor='codex';title='核对订单';detail='确认初次扣款状态，再决定是否发起重试。'})}
+ $c2=@{client='claude';session='核对退款回执';sessionKey='source-b';summary='复核退款结果';time=($tick-900000);items=@(@{time=($tick-900000);kind='chat';actor='claude';title='检查回执';detail='已核对退款回调与原始交易号。'})}
+ $c3=@{client='Antigravity';session='梳理通知流程';sessionKey='source-c';summary='列出通知步骤';time=($tick-1200000);items=@()}
+ render @{kind='desk';data=@{enabled=$true;sessions=@($c1,$c2,$c3)}}
+ Invoke-Click $sessionRows.Children[2]
+ if($selectedSession -ne 'source-b' -or $inspector.Children[3].DataContext.title -ne '检查回执 · Claude Code'){throw 'Selected session'}
+ render @{kind='desk';data=@{enabled=$true;sessions=@($c3,$c2,$c1)}}
+ if($inspector.Children[3].DataContext.title -ne '检查回执 · Claude Code'){throw 'Session changed on refresh'}
+ Capture-Panel 'sessions' $deskWindow
+ $options.Dark=$true;Set-Theme
+ Capture-Panel 'sessions-dark' $deskWindow
+ $options.Dark=$false;Set-Theme
+ $sessionSearch.Text='退款 Claude Code'
+ if($sessionRows.Children.Count -ne 2 -or $sessionRows.Children[1].Tag.sessionKey -ne 'source-b'){throw 'Session provider search'}
+ $sessionSearch.Text='重试条件'
+ if($sessionRows.Children.Count -ne 2 -or $inspector.Children[3].DataContext.title -ne '核对订单 · Codex'){throw 'Session summary search'}
+ $sessionSearch.Text='没有这一项'
+ if($inspector.Children.Count -ne 2){throw 'Hidden session'}
+ $sessionSearch.Clear()
+ if($inspector.Children[3].DataContext.title -ne '检查回执 · Claude Code'){throw 'Restore session selection'}
  Invoke-Click $rail.Children[2]
  Invoke-Click $results.Children[0]
  render @{kind='detail';data=@{id='one';body='正文'}}

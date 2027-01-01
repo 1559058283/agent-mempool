@@ -30,7 +30,9 @@ export async function desk(action='status',id?:string){
       at:r.duration==null?undefined:r.time+r.duration,live:r.status==='running'&&r.duration==null,parallel:undefined as Parallel|undefined}))
     markParallel(agents)
     const chat=rows.find(r=>r.kind==='chat')
-    return {client,session,time,summary:chat?.detail||rows[0].title,errors:rows.filter(r=>r.status==='error').length,
+    // The first part of an event ID identifies the source file, independent of title and scan order.
+    const sessionKey=rows[0].id.split('-',1)[0]
+    return {client,session,sessionKey,time,summary:chat?.detail||rows[0].title,errors:rows.filter(r=>r.status==='error').length,
       handoffs:rows.filter(r=>r.handoff).length,items:rows.map((r,i)=>agents[i].parallel?{...r,parallel:agents[i].parallel}:r)}
   })
   const agents=(await discoverAgents(sessions.map(s=>s.client))).map(({client,name,connected})=>({client,name,connected}))

@@ -63,6 +63,13 @@ test('Windows workbench is opt-in, keeps command arguments private and clears vi
  assert.equal(active.sessions.length,1,JSON.stringify({native:fs.realpathSync.native(file),file,truncated:active.truncated,agents:active.agents.length}))
  assert.equal(active.sessions[0].client,'codex')
  assert.doesNotMatch(JSON.stringify(active),/private-canary|watchFiles/)
+ const key=active.sessions[0].sessionKey
+ assert.match(key,/^[a-f0-9]{16}$/)
+ fs.copyFileSync(file,path.join(dir,'second.jsonl'))
+ fs.appendFileSync(file,JSON.stringify({type:'response_item',timestamp:new Date().toISOString(),payload:payload[0]})+'\n')
+ const rescanned=call({op:'desk',text:'scan'}).sessions
+ assert.equal(new Set(rescanned.map(s=>s.sessionKey)).size,2)
+ assert.ok(rescanned.find(s=>s.sessionKey===key)?.items.length>active.sessions[0].items.length)
  assert.deepEqual(call({op:'desk',text:'off'}).sessions,[])
  assert.equal(call({op:'save',text:'My note'}),true)
  const [note]=call({op:'notes'})
