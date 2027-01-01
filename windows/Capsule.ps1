@@ -82,14 +82,18 @@ function quotaText($rows){
 }
 $hideReceipt=New-Object Windows.Threading.DispatcherTimer
 $hideReceipt.Interval=[TimeSpan]::FromSeconds(6)
-$hideReceipt.Add_Tick({$Receipt.Visibility='Collapsed';$hideReceipt.Stop()})
+function Clear-Receipt {
+ $Receipt.Visibility='Collapsed';$hideReceipt.Stop()
+ if($Status.Text -eq $Receipt.Content){$Status.Text='Mempool';$Status.ToolTip=$null}
+}
+$hideReceipt.Add_Tick({Clear-Receipt})
 $Receipt.Add_Click({
  if($Receipt.Tag){
   $dir=Join-Path $HOME 'Downloads\Mempool'
   if($Receipt.Tag -is [string] -and $Receipt.Tag -match '^Received-[\p{L}\p{N}_ -]+$'){$dir=Join-Path $dir $Receipt.Tag}
   if(Test-Path -LiteralPath $dir -PathType Container){Invoke-Item -LiteralPath $dir}
  }
- $Receipt.Visibility='Collapsed';$hideReceipt.Stop()
+ Clear-Receipt
 })
 function fileNotice($text,$received=$false){
  $Status.Text=$text
@@ -110,7 +114,7 @@ function Show-History($report){
  $Body.Children.Clear()
  $head=Add-Row $Body
  Add-Label $head '知识库使用记录' 'Ink' 15
- if($deskWindow){Add-Action $head '刷新' {send 'history'}}else{Add-Action $head '返回概览' {Show-Page '概览'}}
+ if($deskWindow){Add-Label $head "最近 $($report.rows.Count) 次检索" 'Muted'}else{Add-Action $head '返回概览' {Show-Page '概览'}}
  $head.Children[1].HorizontalAlignment='Right'
  if(!$report.rows.Count){
   Add-Label $Body '还没有本机检索记录'
@@ -141,7 +145,7 @@ function Show-History($report){
   Add-Label $hdr $term 'Ink' 15
   if(!$opened){$hdr.Children[1].MaxHeight=44;$hdr.Children[1].TextTrimming='CharacterEllipsis'}
   $end=if($opened){'收起'}else{'查看明细'}
-  Add-Pair $hdr $state "$end   ›" $tone
+  Add-Pair $hdr $state $end 'Muted'
   $hdr.Children[2].Children[1].SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,$tone)
   Add-Action $box "$($r.agent) 的检索词  $term  $state  $end" {
    $script:historyOpen=if($historyOpen -eq $this.Tag){''}else{$this.Tag}
@@ -1647,6 +1651,7 @@ function Open-Workbench {
  $deskWindow.Show()
 }
 function Show-Page($name,$mode=''){
+ if(($name -ne $page -or $mode -ne $sub) -and !$Receipt.Tag){Clear-Receipt}
  if($codeBox){$codeBox.Clear();$script:codeBox=$null}
  if($name -eq '记忆' -and !$mode){$mode='我的笔记'}
  $script:page=$name;$script:sub=$mode;$script:section='';$script:noteID='';$script:peerID='';$script:editingLink=$false
@@ -2188,6 +2193,7 @@ if($Check){
  render @{kind='history';data=$demoHistory}
  Invoke-Click $Body.Children[3].Child.Children[0]
  if($historyOpen -ne 'match'){throw 'History selection'}
+ if($Status.Text -eq '笔记可能已变化，正在刷新列表'){throw 'Note warning leaked into history'}
  $options.Dark=$false;Set-Theme
  Capture-Panel 'history' $deskWindow
  $edit=$Body.Children[3].Child.Children[4].Content.Children[0]
@@ -2206,9 +2212,18 @@ if($Check){
  if(!$historyPending -or $historyDrafts.match -ne '支付重试'){throw 'Refresh did not save the label'}
  render @{kind='error';data='historyLabel'}
  if($historyPending -or $historyDrafts.match -ne '支付重试'){throw 'Keep labels after error'}
+ $edit=$Body.Children[3].Child.Children[4].Content.Children[0]
+ Invoke-Click $edit.Children[2]
+ $demoHistory.saved='match'
+ $demoHistory.stats.recall=100
+ $demoHistory.rows[0].recall=1
+ $demoHistory.rows[0].gold=@('支付重试')
+ render @{kind='history';data=$demoHistory}
+ if($historyPending -or $historyDrafts.ContainsKey('match') -or $Status.Text -ne '已保存标注'){throw 'Matching save'}
  $options.Dark=$true;Set-Theme
  Capture-Panel 'history-dark' $deskWindow
  Show-Page '工作台' '任务'
+ if($Status.Text -eq '已保存标注'){throw 'Outdated page status'}
  $count=$Body.Children.Count
  render @{kind='history';data=$demoHistory}
  if($page -ne '工作台' -or $Body.Children.Count -ne $count){throw 'Late history response took over'}
