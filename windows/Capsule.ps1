@@ -453,6 +453,42 @@ $linkIcons=[ordered]@{
  '数据查询'='M1,4 C1,0 17,0 17,4 C17,8 1,8 1,4 V15 C1,19 17,19 17,15 V4 M1,9 C1,13 17,13 17,9'
  'AI 工具'='M8,4 Q9,11 15,11 Q9,11 8,18 Q7,11 1,11 Q7,11 8,4 Z M15,1 V7 M12,4 H18'
 }
+function Show-Note($doc){
+ $note=$cache.notes|Where-Object{$_.id -eq $noteID}|Select-Object -First 1
+ if(!$note){return}
+ if($deskWindow){$box=$inspector;$sideScroll.ScrollToTop()}else{$box=$results;$Scroller.ScrollToTop()}
+ $box.Children.Clear()
+ if(!$deskWindow){Add-Action $box '‹  返回笔记' {$script:noteID='';Show-Results}}
+ Add-Label $box $note.repo 'Muted' 12
+ Add-Label $box $note.title 'Ink' 15
+ if(!$doc){Add-Label $box '正在读取正文…' 'Muted';return}
+ if(!$doc.blocks){
+  Add-Label $box $(if($doc.body){$doc.body}else{'这条笔记没有正文'})
+  return
+ }
+ foreach($block in $doc.blocks){
+  $lead=!$block.code -and $block.label -in '结论','核心结论'
+  $tone=if($lead){'Mint'}elseif(!$block.code -and $block.label -in '风险','限制','注意'){'Caution'}else{'Muted'}
+  $section=[Windows.Controls.StackPanel]::new()
+  $section.Margin='0,10,0,0'
+  if($lead -or $block.code){
+   $card=[Windows.Controls.Border]::new()
+   $card.CornerRadius=10;$card.Padding=7;$card.Margin='0,12,0,0'
+   $card.SetResourceReference([Windows.Controls.Border]::BackgroundProperty,$(if($lead){'Wash'}else{'Hover'}))
+   $section.Margin=0;$card.Child=$section;[void]$box.Children.Add($card)
+  }else{[void]$box.Children.Add($section)}
+  if($block.label){
+   Add-Label $section $block.label $tone
+   $section.Children[0].FontWeight='SemiBold'
+  }
+  if($block.text){
+   Add-Label $section $block.text
+   $text=$section.Children[$section.Children.Count-1]
+   $text.LineHeight=21
+   if($block.code){$text.FontFamily='Consolas'}
+  }
+ }
+}
 function Show-Library {
  $isLink=$page -eq '链接'
  $choices=if($isLink){'分类','专题'}else{'我的笔记','写笔记','会话归档'}
@@ -498,6 +534,9 @@ function Show-Results {
   $_ -and (!$term -or "$($_.title) $($_.site) $($_.repo) $($_.client) $($_.group)".ToLowerInvariant().Contains($term) -or
     ($page -eq '链接' -and "$($_.url) $($options['topic'+$_.key])".ToLowerInvariant().Contains($term)))
  })
+ if($sourceKey -eq 'notes' -and $noteID -and (!$deskWindow -or $rows.id -notcontains $noteID)){
+  $script:noteID='';Reset-Inspector
+ }
  if($sourceKey -eq 'links'){
   $rows=@($rows|Sort-Object -Property { [bool]$options['pin'+$_.key] },{ [int]$options['use'+$_.key] } -Descending)
   $groups=@($rows|Group-Object -Property {if($sub -eq '专题'){if($options['topic'+$_.key]){$options['topic'+$_.key]}else{'未分组'}}else{$_.group}})
@@ -564,7 +603,18 @@ function Show-Results {
     } $r $false $r.site
    }
    suggest {Add-Action $results $r.title {send 'add' $this.Tag.url $this.Tag.title} $r $false "$($r.site)  ·  点击收录"}
-   notes {Add-Action $results $r.title {$script:noteID=$this.Tag.id;if($deskWindow){$inspector.Children.Clear();Add-Label $inspector $this.Tag.title 'Ink' 15};send 'detail' '' $noteID} $r $false $r.repo}
+   notes {
+    Add-Action $results $r.title {
+     $script:noteID=$this.Tag.id
+     if($deskWindow){
+      foreach($entry in $results.Children){
+       if($entry.Tag.id){$entry.SetResourceReference([Windows.Controls.Button]::BackgroundProperty,$(if($entry.Tag.id -eq $noteID){'Wash'}else{'Card'}))}
+      }
+     }
+     Show-Note $null
+     send 'detail' '' $noteID
+    } $r ($r.id -eq $noteID) $r.repo
+   }
    scan {Add-Action $results $r.title {
     if([Windows.MessageBox]::Show($w,'仅将选中的会话归档到本机，不调用模型。','确认归档','YesNo','Question','No') -eq 'Yes'){send 'archive' '' $this.Tag.id}
    } $r $false "$($r.client)  ·  $($r.day)  ·  归档到本机"}
@@ -1446,10 +1496,14 @@ function Show-Receipts($id='',$key=''){
  }
 }
 
+function Set-ReadingWidth {
+ if($deskWindow){$side.Width=if($page -eq '记忆' -and $sub -eq '我的笔记'){[Math]::Max(336.0,$deskWindow.ActualWidth-438)}else{336}}
+}
 function Reset-Inspector {
  $script:traceID=''
  if(!$deskWindow){return}
  $inspector.Children.Clear()
+ Set-ReadingWidth
  $hasSide=$page -eq '工作台' -or ($page -eq '记忆' -and $sub -eq '我的笔记')
  $side.Visibility=if($hasSide){'Visible'}else{'Collapsed'}
  if(!$hasSide){return}
@@ -1532,6 +1586,7 @@ function Open-Workbench {
  $hostPanel.Child=$Panel;$Panel.Height=[double]::NaN;$Panel.Visibility='Visible'
  $Nav.Parent.Visibility='Collapsed';$Pin.Visibility='Collapsed'
  $w.Left=$w.Left+$w.Width-292;$w.Width=292;$Fold.Content='⌄'
+ $deskWindow.Add_SizeChanged({Set-ReadingWidth})
  $deskWindow.Add_Closed({
   $hostPanel.Child=$null;$Panel.Height=$priorHeight
   $Panel.Visibility='Collapsed';$Nav.Parent.Visibility='Visible';$Pin.Visibility='Visible'
@@ -1547,6 +1602,7 @@ function Open-Workbench {
 }
 function Show-Page($name,$mode=''){
  if($codeBox){$codeBox.Clear();$script:codeBox=$null}
+ if($name -eq '记忆' -and !$mode){$mode='我的笔记'}
  $script:page=$name;$script:sub=$mode;$script:section='';$script:noteID='';$script:peerID='';$script:editingLink=$false
  if($deskWindow){Set-Rail}
  Reset-Inspector
@@ -1620,16 +1676,14 @@ function render($msg){
   {$_ -in 'quota','meter'} {$cache[$msg.kind]=$v;Show-Meter}
   {$_ -in 'links','notes','scan','suggest'} {
    $cache[$msg.kind]=$v
-   if($page -in '链接','记忆' -and $sub -notin '写笔记','审核' -and $sourceKey -eq $msg.kind -and !$noteID -and !$editingLink){Show-Results}
-  }
-  detail {
-   if($v.id -eq $noteID){
-    if($deskWindow){Add-Label $inspector $v.body;return}
-    $results.Children.Clear()
-    Add-Action $results '‹  返回笔记' {$script:noteID='';Show-Results}
-    Add-Label $results $v.body
+   if($page -in '链接','记忆' -and $sub -notin '写笔记','审核' -and $sourceKey -eq $msg.kind -and !$editingLink){
+    if($noteID -and $msg.kind -eq 'notes' -and $v.id -notcontains $noteID){
+     $script:noteID='';Reset-Inspector
+    }
+    if(!$noteID -or $deskWindow){Show-Results}
    }
   }
+  detail {if($noteID -and $v.id -eq $noteID){Show-Note $v}}
   save {$script:draft='';fileNotice '已保存到个人知识库';if($sub -eq '写笔记'){Show-Page '记忆'}}
   archive {fileNotice '已归档到本机'}
   add {fileNotice '已收录链接';if($page -eq '链接'){Show-Page '链接'}}
@@ -1654,6 +1708,14 @@ function render($msg){
   update {$Status.Text=if([version]$v -gt [version]$version){"可更新至 $v · 打开发布页"}else{"已是最新版 $version"}}
   error {
    switch($v){
+    detail {
+     if($noteID){
+      $script:noteID=''
+      Reset-Inspector;Show-Results
+      fileNotice '笔记可能已变化，正在刷新列表'
+      send 'notes'
+     }
+    }
     sharing {$script:sharing=$false;fileNotice '未确认权限变更，请检查连接后重试';send 'list'}
     decide {$script:deciding=$false;fileNotice '未确认写入，请重新核对建议与来源';send 'reviews'}
     reviews {$ReviewTitle.Text='读取失败，请刷新';$Decisions.Visibility='Collapsed';$DecisionEffect.Text=''}
@@ -1763,7 +1825,7 @@ if($Check){
  if($searchBox.Text -or $results.Children[1].Children.Count -ne 6){throw 'Clear link search'}
  Invoke-Click $results.Children[0].Children[0]
  if($sub -ne '从会话收录'){throw 'Link capture'}
- $cache.notes=@(@{title='测试笔记';repo='个人';id='one'})
+ $cache.notes=@(@{title='结算金额与重试规则';repo='checkout';id='one'},@{title='核对退款回执';repo='个人';id='two'})
  Invoke-Click $Nav.Children[2]
  Invoke-Click $results.Children[0]
  if($lastAction -ne 'detail'){throw 'Note selection'}
@@ -2042,7 +2104,26 @@ if($Check){
  Invoke-Click $rail.Children[2]
  Invoke-Click $results.Children[0]
  render @{kind='detail';data=@{id='one';body='正文'}}
- if($inspector.Children[1].Text -ne '正文'){throw 'Reading'}
+ if($inspector.Children[2].Text -ne '正文'){throw 'Legacy reading'}
+ $document=@{id='one';body='按回执核对。';blocks=@(
+  @{label='结论';text='按单价 * 数量计算。重试前先核对第一次支付的回执。'},
+  @{label='适用条件';text='订单仍在处理中，支付结果未确认。'},
+  @{label='风险';text='重复提交可能造成二次扣款。'},
+  @{label='SQL';code=$true;text='SELECT * FROM demo;'},
+  @{label='证据';text='在沙盒中重复提交同一订单，核对入账次数。'}
+ )}
+ render @{kind='detail';data=$document}
+ Capture-Panel 'knowledge' $deskWindow
+ if($inspector.Children[5].Child.Children[1].Text -ne 'SELECT * FROM demo;'){throw 'Code lost'}
+ $options.Dark=$true;Set-Theme
+ Capture-Panel 'knowledge-dark' $deskWindow
+ $options.Dark=$false;Set-Theme
+ $searchBox.Text='退款'
+ render @{kind='detail';data=$document}
+ if($noteID -or $inspector.Children.Count -ne 1){throw 'Filtered note returned'}
+ Invoke-Click $results.Children[0]
+ render @{kind='error';data='detail'}
+ if($noteID -or $lastAction -ne 'notes'){throw 'Read failure recovery'}
  Invoke-Click $rail.Children[3]
  render @{kind='reviews';data=$cache.reviews}
  if($Review.Visibility -ne 'Visible'){throw 'Review'}
