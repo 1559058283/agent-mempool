@@ -102,6 +102,12 @@ private struct AgentApp: Decodable, Identifiable {
 private struct Project: Decodable, Identifiable {
     let path, name: String
     var id: String { path }
+    static func match(_ hint:String?,in projects:[Project])->String {
+        guard let hint else{return ""}
+        if let row=projects.first(where:{$0.path==hint}) {return row.path}
+        let matches=projects.filter{$0.name==hint}
+        return matches.count==1 ? matches[0].path:""
+    }
 }
 private struct Card: Decodable, Identifiable {
     let path, title, status: String
@@ -1361,7 +1367,7 @@ private struct MempoolSettings: View {
                 } else {Text(items[page]).font(Design.title).accessibilityAddTraits(.isHeader)}
                 if page==0 {welcome} else if page==6 {pluginGuide} else if page==1 {appearance} else if page==2 {schedule} else if page==5 {quotaSettings} else if page==3 {preferences} else {
                     group {
-                        Text("Mempool Community  ·  v"+model.version).font(Design.emphasis)
+                        Text("Mempool Community  ·  "+model.version).font(Design.emphasis)
                         setting("启动时检查更新",$model.autoCheck)
                         hint("仅查询 GitHub 公开版本。点击更新后才下载源码并在本机编译。记忆、授权和设置保留。")
                         hairline
@@ -1735,16 +1741,24 @@ private enum HUDTab: String, CaseIterable {
         }
     }
 }
-private let migrationTargets = ["claude","codex","antigravity","cursor","hermes","opencode","windsurf","trae","gemini"]
-private func migrationLabel(_ id: String) -> String {
-    let name = ["claude":"Claude Code","opencode":"OpenCode","gemini":"Gemini CLI"][id] ?? id.capitalized
-    let mode = ["claude":"原生多轮会话","codex":"原生多轮 · CLI 恢复","antigravity":"MCP 记忆接管 · 16 KB"][id] ?? "完整上下文包"
-    return name + " · " + mode
+private enum ImportRoute {
+    static let exports=["cursor","hermes","opencode","windsurf","trae","gemini"]
+
+    static func arguments(_ target:String,project:String)->[String] {
+        if exports.contains(target) {return []}
+        return project.isEmpty ? ["--scope","personal"]:["--scope","project","--repo",project]
+    }
+    static func warning(_ target:String,notes:Bool,project:String,count:Int)->String? {
+        if target=="antigravity" && count>1 {return "Antigravity 每次只能领取一段会话"}
+        if (notes || target=="shared") && count>100 {return "每次最多保存 100 条记忆"}
+        if (notes || target=="antigravity") && project.isEmpty {return "先选择接收项目"}
+        return nil
+    }
 }
 private struct MigrationDelivery: Decodable {
     let turnCount:Int?
     let title: String
-    let file, resume, reference, instruction, coverage, archivePath: String?
+    let target,file,resume,reference,instruction,coverage,archivePath:String?
 }
 private let engineNames = ["auto":"自动混合","basic":"关键词","local-bm25":"BM25","fts5":"FTS5","minisearch":"MiniSearch","xerj":"Xerj","sag2":"SAG2","hybrid":"BM25 + SAG2","sag2-jev":"SAG2 + Zev"]
 private let localEngines = ["local-bm25","xerj","sag2","fts5","minisearch"]
@@ -2271,7 +2285,7 @@ private final class PanelModel: ObservableObject {
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.8" }
+    var version:String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String).map{"v"+$0} ?? "本地构建" }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     private func showRelease(_ tag:String, cached:Bool=false) {
         let newer=String(tag.dropFirst()).compare(version,options:.numeric) == .orderedDescending
@@ -3096,6 +3110,7 @@ private final class PanelModel: ObservableObject {
     @Published var transfer: Transfer?
     @Published var migrated: [MigrationDelivery] = []
     @Published var selectedDelivery = 0
+    var migrationFailures:[String]=[]
     @Published var dockTop = false { didSet { preferences.set(dockTop,forKey:"dockTop") } }
     @Published var vertical = false { didSet { preferences.set(vertical,forKey:"vertical") } }
     @Published var edge: IslandPlacement.Edge = .free
@@ -3272,10 +3287,14 @@ private final class PanelModel: ObservableObject {
         Mem.run(args) { [weak self] result in
             guard let self else { return }
             self.busy = false
-            do { self.notice(try done(result.get())) }
+            do {
+                let message=try done(result.get())
+                if !message.isEmpty {self.notice(message)}
+            }
             catch {
                 let detail = error.localizedDescription
                 let plain = detail.contains("交接内容已变化") ? "内容已变化，未发送。请返回修改后重新预览。" :
+                    detail.contains("所选项目不可用") ? "项目已变化，请重新选择接收位置。" :
                     detail.contains("待接收") ? "这个项目还有记忆待领取，可在记忆页查看或撤回。" :
                     detail.contains("另一款已连通") ? "这款应用目前接收不了。可先导入到共享记忆池。" :
                     detail.contains("200 行") ? "Claude 的 MEMORY.md 已满 200 行。请整理索引后再导入。" :
@@ -3296,16 +3315,21 @@ private final class PanelModel: ObservableObject {
 
     func handoff(_ files: [String], source: String, target: String, repo: String) {
         struct Batch: Decodable { let deliveries: [MigrationDelivery]; let errors: [String] }
-        perform(["migrate-session","--to",target] + (repo.isEmpty ? [] : ["--repo",repo]) + files.flatMap { ["--session",$0] }) { bytes in
+        perform(["migrate-session","--to",target] + ImportRoute.arguments(target,project:repo) + files.flatMap { ["--session",$0] }) { bytes in
             let decoder = JSONDecoder()
-            var failures = 0
+            self.migrationFailures=[]
             if let batch = try? decoder.decode(Batch.self,from:bytes) {
                 self.migrated = batch.deliveries
-                failures = batch.errors.count
+                self.migrationFailures=batch.errors
             } else { self.migrated = [try decoder.decode(MigrationDelivery.self,from:bytes)] }
+            guard !self.migrated.isEmpty else {throw CocoaError(.fileReadUnknown)}
             self.selectedDelivery = 0
-            self.transfer = Transfer(from:source,to:target,project:URL(fileURLWithPath:repo).lastPathComponent)
-            return "已迁移 "+String(self.migrated.count)+" 条会话"+(failures > 0 ? "，失败 "+String(failures)+" 条" : "")
+            if !ImportRoute.exports.contains(target) {
+                self.transfer=Transfer(from:source,to:target,project:repo.isEmpty ? "" : URL(fileURLWithPath:repo).lastPathComponent)
+            }
+            if self.tab == .memory {return ""}
+            let action=ImportRoute.exports.contains(target) ? "已导出文件":target=="antigravity" ? "等待领取":"已创建会话"
+            return "\(action) · \(self.migrated.count) 项"+(self.migrationFailures.isEmpty ? "":"，另有 \(self.migrationFailures.count) 项未完成")
         }
     }
     func openDelivery(_ command: String) {
@@ -3321,10 +3345,11 @@ private final class PanelModel: ObservableObject {
         }
         do { try process.run() } catch { notice("终端未能打开，可复制旁边的命令。",success:false) }
     }
-    func copy(_ link: String) {
+    func copy(_ link: String, label:String="链接") {
         let board = NSPasteboard.general
         board.clearContents()
-        if board.setString(link, forType: .string) { notice("已复制链接") }
+        if board.setString(link, forType: .string) { notice("已复制"+label) }
+        else { notice("复制失败，请重试",success:false) }
     }
 }
 
@@ -4098,6 +4123,7 @@ private struct PanelView: View {
         if model.tab == .favorites && (topicLink != nil || shareLink != nil) {return true}
         if model.tab == .collaboration && (peer != nil || !incomingCode.isEmpty) { return true }
         guard model.tab == .memory else { return model.busy }
+        if !model.migrated.isEmpty {return true}
         switch page {
         case .preview, .send, .dreams: return true
         default: return clearItem != nil || model.busy
@@ -4108,7 +4134,7 @@ private struct PanelView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 navigationBar
-                if (model.tab == .memory && page != .home) || (model.tab == .collaboration && peer != nil) {
+                if (model.tab == .memory && page != .home && model.migrated.isEmpty) || (model.tab == .collaboration && peer != nil) {
                     HStack {
                         icon("chevron.left","返回",action:back)
                         Text(model.tab == .memory ? pageTitle:"共享范围").font(Design.title)
@@ -4248,47 +4274,68 @@ private struct PanelView: View {
         }
     }
 
+    private func dismissDelivery() {
+        model.migrated=[];model.selectedDelivery=0;model.migrationFailures=[]
+        if case .preview=page {selected.removeAll()}
+    }
+
     private func migrationReceipt(_ delivery:MigrationDelivery) -> some View {
         let created=delivery.resume != nil
-        let label=created ? "新会话已创建" : delivery.file != nil ? "交接包已生成":"已发送，等待领取"
-        return VStack(alignment:.leading,spacing:Design.m) {
-            HStack {
-                Label(label,systemImage:"checkmark.circle.fill").font(Design.emphasis).foregroundStyle(mint)
+        let label=created ? "新会话已创建":delivery.file != nil ? "交接文件已生成":"已发送，等待领取"
+        return scroll {
+            HStack(spacing:Design.s) {
+                if let target=delivery.target {
+                    ProviderMark(id:target,size:Design.icon,colorLogo:true)
+                    Text(importTitle(target)).font(Design.emphasis)
+                }
                 Spacer()
-                Button("完成") {model.migrated=[];model.selectedDelivery=0}.buttonStyle(InteractivePillButtonStyle())
+                Button("完成",action:dismissDelivery).buttonStyle(ControlButton())
             }
             VStack(alignment:.leading,spacing:Design.m) {
-                if model.migrated.count == 1 {
-                    Text(verbatim:delivery.title).font(Design.title).lineLimit(3).help(delivery.title)
-                }
+                Label(label,systemImage:delivery.instruction==nil ? "checkmark.circle.fill":"clock")
+                    .font(Design.emphasis).foregroundStyle(mint)
+                Text(verbatim:MemoryCopy.title(delivery.title)).font(Design.title).lineLimit(3)
+                    .help(MemoryCopy.clean(delivery.title))
                 if let coverage=delivery.coverage {
                     Text(coverage).font(Design.body).fixedSize(horizontal:false,vertical:true).help(coverage)
                 } else if created,let n=delivery.turnCount {
-                    Text("已带入全部 \(n) 条对话消息").font(Design.body)
+                    Text("已带入 \(n) 条对话消息").font(Design.body)
+                } else if delivery.reference != nil {
+                    Text("复制引用路径，在目标应用中粘贴。").font(Design.body).foregroundStyle(muted)
                 }
                 if let path=delivery.archivePath {
                     Button {NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:path)])}
-                        label:{Label("查看完整归档",systemImage:"folder")}.font(Design.caption).foregroundStyle(mint)
+                        label:{Label("查看完整归档",systemImage:"folder")}.font(Design.body).foregroundStyle(mint)
                 }
                 HStack(spacing:Design.s) {
                     if model.migrated.count > 1 {
-                        optionButton(delivery.title,.deliveries)
+                        optionButton("第 \(model.selectedDelivery+1) / \(model.migrated.count) 项",.deliveries)
                     }
                     Spacer()
                     if let command = delivery.resume {
-                        Button("打开会话") { model.openDelivery(command) }.buttonStyle(InteractivePillButtonStyle(prominent:true)).fixedSize()
-                        icon("doc.on.doc","复制恢复命令") { model.copy(command) }
+                        Button("在终端继续") { model.openDelivery(command) }.buttonStyle(InteractivePillButtonStyle(prominent:true)).fixedSize()
+                        icon("doc.on.doc","复制恢复命令") { model.copy(command,label:"恢复命令") }
                     } else if let reference = delivery.reference, let file = delivery.file {
-                        Button("复制引用路径") { model.copy(reference) }.buttonStyle(InteractivePillButtonStyle(prominent:true))
+                        Button("复制引用路径") { model.copy(reference,label:"引用路径") }.buttonStyle(InteractivePillButtonStyle(prominent:true))
                         icon("folder","在 Finder 显示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:file)]) }
                     } else if let instruction = delivery.instruction {
-                        Button("复制对话领取提示") { model.copy(instruction) }.buttonStyle(InteractivePillButtonStyle(prominent:true))
+                        Button("复制对话领取提示") { model.copy(instruction,label:"领取指令") }.buttonStyle(InteractivePillButtonStyle(prominent:true))
                     }
-                }.font(Design.caption)
+                }.font(Design.body)
             }.padding(Design.l).frame(maxWidth:.infinity,alignment:.leading)
              .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
-            Spacer(minLength:0)
-        }.padding(Design.l)
+            if !model.migrationFailures.isEmpty {
+                DisclosureGroup {
+                    ForEach(model.migrationFailures.indices,id:\.self) {i in
+                        Text(verbatim:MemoryCopy.clean(model.migrationFailures[i])).font(Design.body)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                } label:{
+                    Label("另有 \(model.migrationFailures.count) 项未完成，查看明细",systemImage:"exclamationmark.triangle")
+                        .foregroundStyle(amber)
+                }.disclosureGroupStyle(ReadingDisclosure())
+            }
+        }
     }
 
 
@@ -4682,7 +4729,7 @@ private struct PanelView: View {
                 HStack {
                     Text(model.museLabel).foregroundStyle(muted)
                     Spacer()
-                    if model.museLabel == "未登录" { Button("复制登录命令") { model.copy("muse login") }.foregroundStyle(mint) }
+                    if model.museLabel == "未登录" { Button("复制登录命令") { model.copy("muse login",label:"登录命令") }.foregroundStyle(mint) }
                     Button("刷新") { model.checkMuse(force:true) }.foregroundStyle(mint)
                 }
             } else if model.provider == "deepseek" {
@@ -4757,6 +4804,7 @@ private struct PanelView: View {
 
     private func back() {
         if options != nil {options=nil;return}
+        if model.tab == .memory && !model.migrated.isEmpty {dismissDelivery();return}
         if searching && model.tab != .usage && !query.isEmpty { query = ""; return }
         if searching { searching = false; return }
         if model.tab == .favorites && linkFolder != nil && !reviewingLinks {linkFolder=nil;return}
@@ -4816,7 +4864,7 @@ private struct PanelView: View {
             } else if model.tab != .memory || page != .send || previewPacket == nil {
                 Button(action: openSearch) { keyHint("⌘K", "搜索") }.keyboardShortcut("k", modifiers: .command)
             }
-            let returns = (model.tab == .collaboration && peer != nil) || (model.tab == .usage && model.showsQuotaDetail) || (model.tab == .memory && page != .home)
+            let returns = (model.tab == .collaboration && peer != nil) || (model.tab == .usage && model.showsQuotaDetail) || (model.tab == .memory && (page != .home || !model.migrated.isEmpty))
                 || (model.tab == .favorites && reviewingLinks)
             Button(action: back) { keyHint("Esc", searching ? (query.isEmpty ? "退出输入" : "清空") : returns ? "返回" : "收起") }
         }.buttonStyle(InteractivePillButtonStyle()).font(Design.caption).foregroundStyle(muted)
@@ -4947,23 +4995,28 @@ private struct PanelView: View {
     private func chooseProjects(_ preferred: String?) {
         let projects = model.data?.destinations ?? []
         routeProjects = projects
-        chosenProject = projects.first { $0.name == preferred || $0.path == preferred }?.path ?? projects.first?.path ?? ""
+        chosenProject=Project.match(preferred,in:projects)
         projectChosenByUser = false
     }
 
     private func startPreview(_ app: AgentApp) {
         previewRows = (model.data?.sessions ?? []).filter { $0.client == app.client && !$0.ignored }
-        memoryMode = false; importTarget = "shared"; noteChoices = []
-        Mem.run(["memory-choices"]) { result in
-            if case .success(let data) = result, let choices = try? JSONDecoder().decode([NativeNote].self,from:data) {
-                noteChoices = choices
-                let files = Set(choices.map(\.file))
-                previewRows.removeAll { files.contains($0.file) }; selected.subtract(files)
-            } else { model.notice("读取本机记忆失败，请重新打开预览",success:false) }
-        }
+        memoryMode=false;importTarget="shared";noteChoices=[]
         selected.removeAll()
-        chooseProjects(previewRows.first?.repo ?? previewRows.first?.root)
+        chooseProjects(nil)
         navigate(.preview(app.client))
+        let request=UUID()
+        previewRequest=request
+        Mem.run(["memory-choices"]) { result in
+            guard previewRequest==request, page == .preview(app.client) else {return}
+            previewRequest=nil
+            if case .success(let data)=result,let choices=try? JSONDecoder().decode([NativeNote].self,from:data) {
+                noteChoices=choices
+                let files=Set(choices.map(\.file))
+                previewRows.removeAll {files.contains($0.file)}
+                if !memoryMode {selected.subtract(files)}
+            } else {model.notice("读取本机记忆失败，请重新打开预览",success:false)}
+        }
     }
 
     private func startSend(_ choice: Choice? = nil) {
@@ -4977,8 +5030,9 @@ private struct PanelView: View {
     private func toggle(_ id: String, project: String?) {
         if selected.contains(id) { selected.remove(id) }
         else {
-            if selected.isEmpty && !projectChosenByUser,
-               let preferred = routeProjects.first(where: { $0.name == project || $0.path == project }) { chosenProject = preferred.path }
+            if page == .send && selected.isEmpty && !projectChosenByUser {
+                chosenProject=Project.match(project,in:routeProjects)
+            }
             selected.insert(id)
         }
     }
@@ -4993,7 +5047,7 @@ private struct PanelView: View {
                         guard !active else { return }
                         selected.removeAll()
                         importTarget = "shared"
-                        memoryMode = mode
+                        memoryMode = mode;chosenProject=""
                     } label: {
                         Label(mode ? "记忆" : "会话",systemImage:mode ? "brain.head.profile" : "bubble.left.and.bubble.right")
                             .foregroundStyle(active ? mint : muted).frame(maxWidth:.infinity).frame(height:28)
@@ -5003,10 +5057,10 @@ private struct PanelView: View {
             }.padding(Design.xs).background(rule,in:Capsule(style:.continuous)).padding(.horizontal,Design.l).padding(.top,Design.m)
             if memoryMode {
                 scroll {
-                    if notes.isEmpty { empty("暂无可导入的长期记忆") }
+                    if notes.isEmpty { empty(previewRequest == nil ? "暂无可导入的长期记忆":"正在读取本机记忆…") }
                     if !notes.isEmpty { card { ForEach(notes) { n in
                         DisclosureGroup {
-                            Text(n.preview).font(Design.caption).foregroundStyle(muted).textSelection(.enabled).padding(Design.m)
+                            Text(verbatim:MemoryCopy.clean(n.preview)).font(Design.body).foregroundStyle(muted).textSelection(.enabled).padding(Design.m)
                         } label: {
                             PickRow(title:n.title,detail:model.name(n.source),checked:selected.contains(n.file),
                                     pick:{toggle(n.file,project:nil)})
@@ -5015,16 +5069,16 @@ private struct PanelView: View {
                     } } }
                 }
             } else { scroll {
-                section(model.name(client), "只导入你勾选的对话")
+                section(model.name(client), "保留原会话，只处理勾选的内容。")
                 if previewRows.isEmpty { empty("暂无可导入的对话。可以重新扫描本机应用。") }
                 else {
                     card {
                         ForEach(previewRows) { row in
-                            PickRow(title: row.title, detail: [row.repo, relativeDate(row.mtime)].compactMap { $0 }.joined(separator: " · "),
+                            PickRow(title: row.title, detail: [row.repo, relativeDate(row.mtime)].compactMap { $0 }.filter{!$0.isEmpty}.joined(separator:" · "),
                                     checked: selected.contains(row.file), pick: { toggle(row.file, project: row.root ?? row.repo) },
-                                    send: { destination in
-                                        model.handoff([row.file],source:client,target:destination,repo:row.root ?? chosenProject)
-                                    }, sourceClient: row.client) {
+                                    send:selected.isEmpty || selected == [row.file] ? {
+                                        selected=[row.file];options = .targets
+                                    }:nil) {
                                 model.update(["ignore", "--session", row.file], message: "以后不再提示这条对话") {
                                     previewRows.removeAll { $0.id == row.id }
                                     selected.remove(row.file)
@@ -5036,45 +5090,57 @@ private struct PanelView: View {
                 }
             }
             }
-            actionBar {
-                VStack(spacing:Design.xs) {
-                    HStack {
-                        Text("导入到").foregroundStyle(muted)
-                        Spacer()
-                        optionButton(memoryMode || importTarget == "shared" ? model.name(importTarget) : migrationLabel(importTarget),.targets)
-                    }
-                    if memoryMode || importTarget != "shared" { projectChoice }
-                HStack {
+            importBar(client,files:memoryMode ? notes.map(\.file):previewRows.map(\.file))
+        }.disabled(model.busy)
+    }
+
+    private func importTitle(_ id:String)->String {
+        if id=="shared" {return memoryMode ? "项目知识库":"本机记忆池"}
+        if id=="gemini" {return "Gemini CLI"}
+        let title=model.name(id)
+        return title==id ? id.capitalized:title
+    }
+    private var importAction:String {
+        if memoryMode || importTarget=="shared" {return "存入记忆"}
+        if importTarget=="antigravity" {return "发送到项目"}
+        return ImportRoute.exports.contains(importTarget) ? "导出文件":"创建新会话"
+    }
+    private func importBar(_ client:String,files:[String])->some View {
+        let chat = !memoryMode && importTarget != "shared" && !ImportRoute.exports.contains(importTarget)
+        let warning=ImportRoute.warning(importTarget,notes:memoryMode,project:chosenProject,count:selected.count)
+        let all = !files.isEmpty && selected.count==files.count
+        return actionBar {
+            HStack {
+                Text("去向").foregroundStyle(muted)
+                Spacer()
+                optionButton(importTitle(importTarget),.targets)
+            }
+            if memoryMode || chat {projectChoice}
+            if !memoryMode && canUseHome && !selected.isEmpty {
+                Text("超长会话带入最近 40 轮，完整对话另存到本机。")
+                    .font(Design.caption).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+            }
+            if let warning,!selected.isEmpty {
+                Label(warning,systemImage:"info.circle").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+            }
+            HStack(spacing:Design.m) {
+                Button(all ? "取消全选":"全选"){selected=all ? []:Set(files)}.disabled(files.isEmpty)
+                Text("已选 \(selected.count) 项").foregroundStyle(muted)
+                Spacer()
+                if model.busy || previewRequest != nil {
+                    ProgressView().controlSize(.small).accessibilityLabel(model.busy ? "处理中":"正在读取会话")
+                }
+                Button(model.busy ? "处理中…":importAction) {
                     if memoryMode {
-                        Button(!notes.isEmpty && selected.count == notes.count ? "取消全选" : "全选") {
-                            selected = selected.count == notes.count ? [] : Set(notes.map(\.file))
-                        }.disabled(notes.isEmpty)
-                    } else {
-                    Button(selected.count == previewRows.count && !previewRows.isEmpty ? "取消全选" : "全选") {
-                        if previewRows.allSatisfy({ selected.contains($0.file) }) { selected.removeAll() }
-                        else {
-                            if selected.isEmpty, !projectChosenByUser,
-                               let original = previewRows.first, let project = routeProjects.first(where: { $0.path == original.root || $0.name == original.repo }) {
-                                chosenProject = project.path
-                            }
-                            selected = Set(previewRows.map(\.file))
+                        model.perform(["import-memory","--target",importTarget,"--repo",chosenProject]+selected.sorted()) { bytes in
+                            let result=try JSONDecoder().decode(ImportResult.self,from:bytes)
+                            if page == .preview(client) && memoryMode {selected.removeAll()}
+                            return "已收录 \(result.count) 项 · 重复 \(result.skipped) 项"
                         }
-                    }
-                    }
-                    Spacer()
-                    if model.busy {ProgressView().controlSize(.small).accessibilityLabel("正在导入")}
-                    Button(model.busy ? (memoryMode || importTarget == "shared" ? "正在导入记忆":"正在整理会话") : "导入所选 (\(selected.count))") {
-                        if memoryMode {
-                            model.perform(["import-memory","--target",importTarget,"--repo",chosenProject] + selected.sorted()) { bytes in
-                                let result = try JSONDecoder().decode(ImportResult.self,from:bytes)
-                                selected.removeAll()
-                                return "已收录 \(result.count) 项 · 重复 \(result.skipped) 项"
-                            }
-                        } else if importTarget == "shared" { doImport(client) }
-                        else { model.handoff(selected.sorted(),source:client,target:importTarget,repo:chosenProject) }
-                    }
-                        .buttonStyle(InteractivePillButtonStyle(prominent:true)).disabled(selected.isEmpty || model.busy || ((memoryMode || importTarget == "antigravity") && chosenProject.isEmpty))
-                }}
+                    } else if importTarget=="shared" {doImport(client)}
+                    else {model.handoff(selected.sorted(),source:client,target:importTarget,repo:chosenProject)}
+                }.buttonStyle(InteractivePillButtonStyle(prominent:true))
+                    .disabled(selected.isEmpty || warning != nil || previewRequest != nil)
             }
         }
     }
@@ -5090,14 +5156,16 @@ private struct PanelView: View {
         }
     }
 
-    private var projectChoice: some View {
-        HStack {
-            Text(page == .send ? "交接方式" : "送到项目").foregroundStyle(muted)
+    private var canUseHome:Bool {
+        page != .send && !memoryMode && ["claude","codex"].contains(importTarget)
+    }
+    private var projectChoice:some View {
+        let fallback=page == .send ? "仅复制 · 无需项目":canUseHome ? "不关联项目 · 主目录":"选择项目"
+        return HStack {
+            Text(page == .send ? "交接方式":"接收位置").foregroundStyle(muted)
             Spacer()
-            if routeProjects.isEmpty { Text(page == .send ? "仅复制 · 无需项目" : "本机暂无可接收的项目") }
-            else {
-                optionButton(chosenDestination?.name ?? (page == .send ? "仅复制" : "选择项目"), .destination)
-            }
+            if routeProjects.isEmpty { Text(page == .send || canUseHome ? fallback:"暂无本地项目") }
+            else {optionButton(chosenDestination?.name ?? fallback,.destination)}
         }
     }
 
@@ -5105,15 +5173,38 @@ private struct PanelView: View {
         if let packet = previewPacket {
             VStack(spacing: 0) {
                 scroll {
-                    if let project = chosenDestination {
-                        section("送到 " + project.name, project.path)
-                        Text("此项目下第一个唤醒记忆的 AI 可领取一次。").foregroundStyle(muted)
-                    } else {
-                        section("仅复制到剪贴板", "自行粘贴到任意 AI，不会写入项目。")
+                    HStack(spacing:Design.m) {
+                        Image(systemName:packet.digest==nil ? "doc.on.clipboard":"folder")
+                            .font(Design.symbol).foregroundStyle(mint)
+                        VStack(alignment:.leading,spacing:Design.xs) {
+                            Text(chosenDestination?.name ?? "复制到剪贴板").font(Design.emphasis)
+                            Text(chosenDestination?.path ?? "自行粘贴给 AI，不写入项目。")
+                                .font(Design.body).foregroundStyle(muted)
+                        }
+                        Spacer()
                     }
-                    section("\(selected.count) 项 · \(packet.bytes.formatted()) 字节", packet.clipped ? "下方仅含摘录，未显示的内容不会发送。" : "以下为实际发送内容。")
-                    card { Text(verbatim: packet.body).font(Design.body).lineSpacing(Design.xs)
-                        .textSelection(.enabled).fixedSize(horizontal:false,vertical:true).padding(Design.m) }
+                    if packet.digest != nil {
+                        Text("这个项目中第一个唤醒记忆的 AI 可以领取一次。").font(Design.body).foregroundStyle(muted)
+                    }
+                    card {
+                        VStack(alignment:.leading,spacing:Design.m) {
+                            HStack {
+                                Text(packet.clipped ? "交接摘录":"交接内容").font(Design.emphasis)
+                                Spacer()
+                                Text("\(selected.count) 项 · \(packet.bytes.formatted()) 字节").font(Design.caption).foregroundStyle(muted)
+                            }
+                            let pieces=packet.body.components(separatedBy:"\n\n")
+                            let body=pieces.first=="## 定向注入" && pieces.count>2 ? pieces.dropFirst(2).joined(separator:"\n\n"):packet.body
+                            FoldingText(text:MemoryCopy.clean(body),lines:7,subject:"预览")
+                            DisclosureGroup {
+                                Text(verbatim:packet.body).font(Design.body).lineSpacing(Design.xs)
+                                    .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                            } label:{
+                                Text(packet.digest==nil ? "核对将复制的原文":"核对将发送的原文").font(Design.body)
+                            }.disclosureGroupStyle(ReadingDisclosure())
+                        }.padding(Design.m)
+                    }
+                    if packet.clipped {Text("仅交接摘录，完整记录仍留在本机。").font(Design.body).foregroundStyle(muted)}
                 }
                 actionBar {
                     HStack {
@@ -5480,8 +5571,7 @@ private struct PickRow: View {
     let title, detail: String
     let checked: Bool
     let pick: () -> Void
-    var send: ((String) -> Void)? = nil
-    var sourceClient: String? = nil
+    var send: (() -> Void)? = nil
     var ignore: (() -> Void)?
     @State private var hovered = false
 
@@ -5492,20 +5582,15 @@ private struct PickRow: View {
                     Image(systemName: checked ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(checked ? mint : muted)
                     VStack(alignment: .leading, spacing: Design.xs) {
-                        Text(title).lineLimit(2).help(title)
-                        Text(detail).font(Design.caption).foregroundStyle(muted).lineLimit(1)
+                        Text(verbatim:MemoryCopy.title(title)).lineLimit(2).help(MemoryCopy.clean(title))
+                        if !detail.isEmpty {Text(detail).font(Design.caption).foregroundStyle(muted).lineLimit(1)}
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
             }.buttonStyle(InteractivePillButtonStyle()).accessibilityAddTraits(checked ? [.isSelected] : [])
             if let send, hovered {
-                Menu {
-                    ForEach(migrationTargets.filter { $0 != sourceClient },id: \.self) { client in
-                        Button(migrationLabel(client)) { send(client) }
-                    }
-                } label:{Label("转给 AI",systemImage:"arrow.up.forward").font(Design.body)}.choicePill().fixedSize()
+                Button("选去向",action:send).buttonStyle(ControlButton()).fixedSize()
             }
-
         }.rowPadding().background(checked ? mint.opacity(Design.card) : .clear).onHover { hovered = $0 }
         .contextMenu { if let ignore { Button("以后不再提示",action:ignore) } }
     }
@@ -7749,7 +7834,7 @@ private enum PanelOptions: Equatable {
     var title:String {
         switch self {
         case .display: return "管理显示"
-        case .targets: return "导入到"
+        case .targets: return "选择去向"
         case .destination: return "选择项目"
         case .details: return "查看额度"
         case .groups: return "Antigravity 模型组"
@@ -7790,11 +7875,22 @@ private extension PanelView {
         switch page {
         case .display: DisplayOptions(model:model)
         case .targets:
-            OptionGroup(title:memoryMode ? "长期记忆":"会话") {
-                ForEach(memoryMode ? ["shared","claude","hermes"] : ["shared"] + migrationTargets,id:\.self) { id in
-                    Button { importTarget=id; options=nil } label:{
-                        OptionLine(title:memoryMode || id=="shared" ? model.name(id):migrationLabel(id),
-                            agent:id,selected:importTarget==id)
+            OptionGroup(title:"存记忆") {
+                importChoice("shared",memoryMode ? "写入项目知识库":"保存在本机，供 AI 检索")
+                if memoryMode {
+                    importChoice("claude","写入所选项目的长期记忆")
+                    importChoice("hermes","另存为长期记忆文件")
+                }
+            }
+            if !memoryMode {
+                OptionGroup(title:"继续对话") {
+                    importChoice("codex","在终端恢复新会话")
+                    importChoice("claude","从会话列表打开")
+                    importChoice("antigravity","在项目领取 · 最多 16 KB")
+                }
+                OptionGroup(title:"导出文件 · 在目标应用中引用") {
+                    LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:Design.xs) {
+                        ForEach(ImportRoute.exports,id:\.self){ id in importChoice(id,"") }
                     }
                 }
             }
@@ -7805,9 +7901,14 @@ private extension PanelView {
                         OptionLine(title:"仅复制 · 无需项目",icon:"doc.on.doc",selected:chosenProject.isEmpty)
                     }
                 }
+                if canUseHome {
+                    Button {chosenProject="";options=nil} label:{
+                        OptionLine(title:"不关联项目",icon:"house",detail:"在主目录继续",selected:chosenProject.isEmpty)
+                    }
+                }
                 ForEach(routeProjects) { project in
                     Button {chosenProject=project.path;projectChosenByUser=true;options=nil} label:{
-                        OptionLine(title:project.name,icon:"folder",selected:chosenProject==project.path)
+                        OptionLine(title:project.name,icon:"folder",detail:routeProjects.filter{$0.name==project.name}.count>1 ? project.path:"",selected:chosenProject==project.path)
                     }
                 }
             }
@@ -7832,11 +7933,22 @@ private extension PanelView {
             OptionGroup(title:"迁移结果") {
                 ForEach(model.migrated.indices,id:\.self) { i in
                     Button { model.selectedDelivery=i; options=nil } label:{
-                        OptionLine(title:model.migrated[i].title,icon:"bubble.left",selected:model.selectedDelivery==i)
+                        OptionLine(title:MemoryCopy.title(model.migrated[i].title),icon:"bubble.left",selected:model.selectedDelivery==i)
                     }
                 }
             }
         case .recipients: recipientOptions
+        }
+    }
+
+    private func importChoice(_ id:String,_ hint:String)->some View {
+        let shared=id=="shared"
+        let name=importTitle(id)
+        return Button {
+            if id != importTarget {chosenProject=""}
+            importTarget=id;options=nil
+        } label:{
+            OptionLine(title:name,icon:shared ? "books.vertical":nil,agent:shared ? nil:id,detail:hint,selected:importTarget==id)
         }
     }
 

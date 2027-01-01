@@ -32,6 +32,30 @@ private extension PanelView {
         view._linkTab=State(initialValue:page)
         return view
     }
+    static func importSample(_ model:PanelModel,target:String,picking:Bool=false)->PanelView {
+        var view=PanelView(model:model,isPinned:true,collapse:{},pin:{})
+        let projects=[Project(path:"/work/checkout",name:"checkout"), Project(path:"/work/web",name:"web")]
+        precondition(Project.match(nil,in:projects).isEmpty && Project.match("missing",in:projects).isEmpty)
+        precondition(Project.match("web",in:projects)=="/work/web")
+        precondition(Project.match("web",in:projects+[Project(path:"/other/web",name:"web")]).isEmpty)
+        precondition(ImportRoute.arguments("claude",project:"")==["--scope","personal"])
+        precondition(ImportRoute.arguments("codex",project:projects[0].path).suffix(2)==["--repo","/work/checkout"])
+        precondition(ImportRoute.arguments("trae",project:"/work/web").isEmpty)
+        precondition(ImportRoute.warning("antigravity",notes:false,project:"",count:1) != nil)
+        precondition(ImportRoute.warning("antigravity",notes:false,project:"/work/web",count:2) != nil)
+        precondition(ImportRoute.warning("claude",notes:false,project:"",count:1) == nil)
+        let topics=["<USER_REQUEST>核对支付超时后的重试规则</USER_REQUEST>","**发布前的检查清单**","周报的统计范围"]
+        view._previewRows=State(initialValue:topics.enumerated().map {i,t in
+            Session(client:"codex",title:t,file:"source\(i)",mtime:"",repo:i==0 ? "checkout":nil,root:nil,
+                    archive_path:nil,session_id:nil,archived:false,ignored:false)
+        })
+        view._page=State(initialValue:.preview("codex"))
+        view._importTarget=State(initialValue:target)
+        view._selected=State(initialValue:["source0"])
+        view._routeProjects=State(initialValue:projects)
+        if picking {view._options=State(initialValue:.destination)}
+        return view
+    }
     static func handoffSample(_ model: PanelModel, confirm: Bool) -> PanelView {
         var view = PanelView(model:model,isPinned:true,collapse:{},pin:{})
         view._page = State(initialValue:.send)
@@ -251,8 +275,20 @@ private extension MempoolSettings {
     }
    }.frame(width:180,height:320).background(Color(nsColor:.windowBackgroundColor)),"图标",NSSize(width:180,height:320))
    m.tab = .memory
+   try capture(PanelView.importSample(m,target:"claude"),"会话继续",expandedHUDSize)
+   try capture(PanelView.importSample(m,target:"codex",picking:true),"接收位置",expandedHUDSize)
+   try capture(PanelView.importSample(m,target:"antigravity"),"项目领取",expandedHUDSize)
    try capture(PanelView.handoffSample(m,confirm:false),"选择交接",expandedHUDSize)
    try capture(PanelView.handoffSample(m,confirm:true),"预览交接",expandedHUDSize)
+   let migrated:[MigrationDelivery]=try JSONDecoder().decode([MigrationDelivery].self,from:Data(#"""
+   [{"target":"claude","title":"核对付款超时后的重试规则","resume":"demo","turnCount":90,
+     "archivePath":"/example/notes.md","coverage":"原 45 个用户轮，已迁入最近 40 轮；省略 5 轮，共 10 条早期消息。"},
+    {"target":"claude","title":"核对退款回执","resume":"demo","turnCount":18}]
+   """#.utf8))
+   m.migrationFailures=["确认重试次数：迁移失败"]
+   m.migrated=migrated
+   try capture(PanelView(model:m,isPinned:true,collapse:{},pin:{}),"交接回执",expandedHUDSize)
+   m.migrated=[];m.migrationFailures=[]
    let welcome=MempoolSettings(model:m,clock:DreamClock(),page:0,navigate:{_ in})
    try capture(welcome,"开始使用",NSSize(width:740,height:584))
    try capture(welcome.librarySample(),"个人知识库",NSSize(width:740,height:584))
@@ -272,7 +308,7 @@ fi
 /usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift macos/RouteSettings.swift macos/Workbench.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 并行明细 分工未检测 分工双人 路线双人 分工冲突 审核窄版 审核新增 审核停用 AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 同名收件人 等待保存 文件未确认 管理 连接提示 待确认申请 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 个人知识库 插件与扩展 分类 专题 外观; do
+  for tab in 交接回执 会话继续 接收位置 项目领取 并行明细 分工未检测 分工双人 路线双人 分工冲突 审核窄版 审核新增 审核停用 AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 同名收件人 等待保存 文件未确认 管理 连接提示 待确认申请 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 个人知识库 插件与扩展 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done

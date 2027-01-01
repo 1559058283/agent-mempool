@@ -18,8 +18,8 @@ mem inject --target-repo <repoPath> [--session <path>...] [--card <path>...] [--
 mem inject-preview [--target-repo <repoPath>] [同 inject 参数]  只预览，用 inject --expected <digest> 确认
 mem inject-clear --target-repo <repoPath>
 mem archive-session --session <path> [--client <type>]
-mem migrate-session --session <路径> --to <AI> [--repo <项目>] [--scope home|project]
-mem import-session --target <AI> --repo <项目> --session <路径> [--scope home|project]
+mem migrate-session --session <路径> --to <AI> [--repo <项目>] [--scope home|project|personal]
+mem import-session --target <AI> [--repo <项目>] --session <路径> [--scope home|project|personal]
 mem import-sessions --client <id> --session <path>... [--target-client <id> --target-repo <path>]
 mem export [--out <path>] [--repo <path>]
 mem dream auto [--min-sessions <N>]

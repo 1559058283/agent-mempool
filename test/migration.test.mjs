@@ -52,6 +52,19 @@ test('full transcript migration uses isolated destinations and keeps the origina
     const loaded=readSession(out.file,sessionSources(true),repo).turns
     assert.equal(loaded.length,26);assert.equal(loaded.at(-1).text,expected.at(-1).text)
   }
+  // Personal transfers must not inherit a repository from the source transcript.
+  const projectSession=await send('codex')
+  for(const target of ['codex','claude']) {
+    for(const [scope,cwd] of [['personal',tmp],['project',repo]]) {
+      const out=JSON.parse(await importSession(target,scope==='project'?repo:undefined,[projectSession.file],[],scope))
+      const first=JSON.parse(fs.readFileSync(out.file,'utf8').split('\n')[0])
+      assert.equal(target==='codex'?first.payload.cwd:first.cwd,cwd)
+      assert.equal(out.turnCount,26)
+    }
+    await assert.rejects(importSession(target,repo,[src],[],'personal'),/不关联项目/)
+    await assert.rejects(importSession(target,path.join(tmp,'missing'),[src],[],'project'),/项目不可用/)
+  }
+  await assert.rejects(importSession('antigravity',undefined,[src],[],'personal'),/不关联项目/)
   assert.equal(fs.readFileSync(src,'utf8'),original)
   const large=Array.from({length:45},(_,i)=>round(i,3000)).join('\n')
   fs.writeFileSync(src,large)
@@ -66,6 +79,16 @@ test('full transcript migration uses isolated destinations and keeps the origina
     assert.ok(first.startsWith(out.coverage))
     assert.ok(first.includes(out.archivePath));assert.ok(first.includes('memory_read 路径：'+out.archiveRef))
   }
+  const personal=[]
+  for(const target of ['codex','claude']) {
+    const copy=JSON.parse(await importSession(target,undefined,[src],[],'personal'))
+    assert.equal(copy.coverage,codex.coverage)
+    assert.equal(readSession(copy.file,sessionSources(true),repo).turns.length,80)
+    assert.equal(path.dirname(copy.archivePath),path.join(process.env.MEMPOOL_HOME,'archive','unscoped','cursor'))
+    assert.equal(markdownTurns(fs.readFileSync(copy.archivePath,'utf8')).length,90)
+    personal.push(copy.archivePath)
+  }
+  assert.equal(personal[0],personal[1])
   const ag=await send('antigravity')
   const tail=await consumeInjection(r,{client:'antigravity'})
   assert.ok(Buffer.byteLength(tail)<=16000);assert.match(tail,/A-44/);assert.doesNotMatch(tail,/�|Q-0 |abc-hidden/)

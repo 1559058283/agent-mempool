@@ -9,7 +9,9 @@ import {userHome} from './agent-registry.js'
 import {collectContent} from './inject.js'
 
 export async function importSession(target:string|undefined,repoPath:string|undefined,sessions:string[],cards:string[],scope='home') {
-  if(scope!=='home' && scope!=='project') throw Error('scope 仅支持 home 或 project')
+  if(!['home','project','personal'].includes(scope)) throw Error('scope 仅支持 home、project 或 personal')
+  const personal=scope==='personal'
+  if(personal&&(repoPath!==undefined||!['codex','claude'].includes(target??''))) throw Error('不关联项目仅适用于 Codex 或 Claude，不能同时指定项目')
   if(!target) throw Error('请选择目标 AI')
   const write=exporter(target), files=[...new Set(sessions)]
   if(!files.length&&!cards.length) throw Error('请选择会话')
@@ -25,7 +27,9 @@ export async function importSession(target:string|undefined,repoPath:string|unde
   const deliveries=[],errors:string[]=[]
   for(const s of drafts) {
     try {
-      const repo=workingRepo(repoPath?fallback:s.cwd)
+      if(personal) s.cwd=userHome()
+      const repo=personal?undefined:workingRepo(repoPath?fallback:s.cwd)
+      if(scope==='project'&&repoPath&&!repo) throw Error('所选项目不可用，请重新选择')
       const result=await write(s,{repo,scope})
       deliveries.push({...result,target,title:s.title,turnCount:s.turns.length,archiveRef:s.archiveRef})
       const project=repo?.name||path.basename(s.cwd)
