@@ -3934,7 +3934,7 @@ private struct DesktopRoot:View {
     @ObservedObject var model:PanelModel
     var body:some View {
         Workbench(review:AnyView(ReviewBrowser(model:model,selection:nil)),
-                  usage:AnyView(SearchUsage(model:model,expanded:true)),
+                  usage:AnyView(SearchUsage(model:model,desktop:true)),
                   pending:model.data?.dreams?.count ?? 0,
                   settings:{model.openSettings?()},
                   plugins:{model.wantsPlugins=true;model.openSettings?()})
@@ -3944,89 +3944,188 @@ private struct DesktopRoot:View {
 
 private struct SearchUsage: View {
     struct Report: Decodable {
-        let caption, metric: String
-        let rows: [Row]
-        struct Row: Decodable, Identifiable {
-            let id, agent, session, scope, query: String
-            let at: Double
-            let ms: Int
-            let failed: Bool
-            let hits: [Hit]
-            let gold: [String]?
-            let recall: Double?
-            struct Hit: Decodable { let title, summary: String }
+        struct Stats:Decodable {
+            let total,found,empty,failed,labeled:Int
+            let recall:Int?
+        }
+        let stats:Stats
+        let rows:[Row]
+        struct Row: Decodable,Identifiable {
+            let id,agent,session,scope,query,outcome:String
+            let at:Double
+            let ms:Int
+            let failed:Bool
+            let hits:[Hit]
+            let gold:[String]?
+            let recall:Double?
+            struct Hit:Decodable {let title,summary:String}
+            var client:String {
+                switch agent.lowercased() {
+                case "codex-mcp-client","codex":return "Codex"
+                case "claude","claude-code":return "Claude Code"
+                case "gemini-cli":return "Gemini CLI"
+                default:return agent
+                }
+            }
+            var result:String {failed ? "调用失败":hits.isEmpty ? "未找到":"返回 \(hits.count) 条"}
+            var tone:Color {failed ? amber:hits.isEmpty ? muted:mint}
         }
     }
-    let model: PanelModel
+    let model:PanelModel
+    var desktop=false
     @State var expanded=false
-    @State private var report: Report?
-    @State private var error = false
-    @State private var limit = 5
-    private func load(_ id:String? = nil, labels:String? = nil) {
-        Mem.run(["search-history"] + (id.map { [$0] } ?? []),input:labels) { result in
-            if let data=try? result.get(), let next=try? JSONDecoder().decode(Report.self,from:data) {
-                report=next; error=false
-            } else { error=true }
+    @State var report:Report?
+    @State var opened:String?
+    @State private var filter="total"
+    @State private var limit=8
+    @State private var busy=false
+    @State private var error=""
+    @State private var draft:[String:String]=[:]
+
+    private func load(_ id:String? = nil) {
+        guard !busy else{return}
+        busy=true;error=""
+        Mem.run(["search-history"] + (id.map { [$0] } ?? []),input:id.flatMap{draft[$0]}) { result in
+            busy=false
+            guard let data=try? result.get(),let next=try? JSONDecoder().decode(Report.self,from:data) else {
+                error=id == nil ? "暂时读不到检索记录":"未确认保存，再次打开标注可继续编辑"
+                return
+            }
+            if let id {draft.removeValue(forKey:id)}
+            report=next
         }
     }
-    private func label(_ row:Report.Row) {
-        model.beginShareDialog(); defer { model.endShareDialog() }
+
+    private func annotate(_ row:Report.Row){
+        model.beginShareDialog();defer{model.endShareDialog()}
         let alert=NSAlert()
-        alert.messageText="应找回哪些笔记？"
-        alert.informativeText=row.query+"\n按完整标题填写，包含漏掉的笔记。多条用 | 分隔，留空取消标注。"
-        let field=NSTextField(string:row.gold?.joined(separator:" | ") ?? "")
-        field.frame=NSRect(x:0,y:0,width:360,height:26)
+        alert.messageText="这次应该找到哪些笔记？"
+        alert.informativeText=row.query+"\n\n填写完整标题，包括遗漏的笔记。多条用 | 分隔，留空取消标注。"
+        let field=NSTextField(string:draft[row.id] ?? row.gold?.joined(separator:" | ") ?? "")
+        field.frame=NSRect(x:0,y:0,width:360,height:28)
         alert.accessoryView=field
         alert.window.initialFirstResponder=field
-        alert.addButton(withTitle:"保存"); alert.addButton(withTitle:"取消")
-        if alert.runModal() == .alertFirstButtonReturn { load(row.id,labels:field.stringValue) }
-    }
-    private func entry(_ row:Report.Row) -> some View {
-        let stamp = Date(timeIntervalSince1970:row.at/1000).formatted(date:.numeric,time:.standard)
-        let outcome = row.failed ? "失败" : String(row.hits.count)+" 条"
-        let header = [row.agent,stamp,outcome].joined(separator:" · ")
-        let score = row.recall.map { "召回 "+String(Int(($0*100).rounded()))+"% · 修改标注" } ?? "标注应命中的笔记"
-        return DisclosureGroup {
-            VStack(alignment:.leading,spacing:Design.s) {
-                Text(row.scope+" · "+row.session+" · "+String(row.ms)+" ms").foregroundStyle(muted)
-                ForEach(row.hits.indices,id:\.self) { i in
-                    Text(String(i+1)+". "+row.hits[i].title).font(Design.emphasis)
-                    Text(row.hits[i].summary).foregroundStyle(muted)
-                }
-                if !row.failed {
-                    Button(score) { label(row) }.foregroundStyle(mint)
-                }
-            }.textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-        } label: {
-            VStack(alignment:.leading,spacing:Design.xs) {
-                Text(header).foregroundStyle(muted)
-                Text(row.query).font(Design.body).fixedSize(horizontal:false,vertical:true)
-            }
+        alert.addButton(withTitle:"保存标注");alert.addButton(withTitle:"取消")
+        if alert.runModal() == .alertFirstButtonReturn {
+            draft[row.id]=field.stringValue
+            load(row.id)
         }
     }
-    var body: some View {
-        DisclosureGroup(isExpanded:$expanded) {
-            VStack(alignment:.leading,spacing:Design.m) {
-                HStack {
-                    Text(error ? "读取或保存失败" : report?.caption ?? "读取中…")
-                    Spacer()
-                    Button("刷新") { load() }.foregroundStyle(mint)
-                }
-                Text("最近 100 次本机 MCP 检索。每题前 3 条找到的预期标题数 ÷ 全部预期标题数，按已标注题平均。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
-                if let report {
-                    ForEach(report.rows.prefix(limit)) { row in entry(row) }
-                    if limit < report.rows.count { Button("更多记录") { limit += 10 } }
-                }
-            }.padding(.top,Design.s)
-        } label: {
-            HStack {
-                Text("知识库使用情况").font(Design.emphasis)
-                Spacer()
-                Text(report?.metric ?? "查看记录").foregroundStyle(muted)
+
+    private func category(_ key:String,_ name:String,_ count:Int)->some View{
+        let selected=key==filter
+        return Button {
+            filter=key;opened=nil;limit=8
+        } label:{
+            HStack(spacing:Design.xs){
+                Text(name)
+                Text(String(count)).monospacedDigit()
+            }.font(selected ? Design.emphasis:Design.body)
+             .foregroundStyle(selected ? mint:muted)
+             .frame(maxWidth:.infinity,minHeight:32)
+             .background(selected ? mint.opacity(Design.track):.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+             .contentShape(Rectangle())
+        }.buttonStyle(InteractivePillButtonStyle())
+         .accessibilityAddTraits(selected ? [.isSelected]:[])
+    }
+    private func summary(_ stats:Report.Stats)->some View{
+        VStack(alignment:.leading,spacing:Design.s){
+            HStack(spacing:Design.xs){
+                category("total","全部",stats.total)
+                category("found","有结果",stats.found)
+                category("empty","未找到",stats.empty)
+                category("failed","失败",stats.failed)
             }
-        }.font(Design.caption).padding(Design.m)
-         .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
-         .onAppear { load() }
+            HStack(spacing:Design.s){
+                DisclosureGroup {
+                    Text("最近 100 次本机 MCP 搜索。标注应该找到的全部笔记，再看前 3 条找回了多少。只对已标注且执行成功的检索取平均。有结果不等于答对。")
+                        .font(Design.body).fixedSize(horizontal:false,vertical:true)
+                } label:{
+                    Text(stats.recall.map{"前 3 条找回率 \($0)% · 已标注 \(stats.labeled) 次"} ?? "如何判断找得准不准？")
+                }.disclosureGroupStyle(ReadingDisclosure())
+                reload
+            }.font(Design.caption).foregroundStyle(muted)
+        }
+    }
+    private var reload:some View {
+        Button {load()} label:{
+            Image(systemName:"arrow.clockwise").font(Design.body).frame(width:28,height:28).contentShape(Rectangle())
+        }.buttonStyle(InteractivePillButtonStyle()).disabled(busy).accessibilityLabel("刷新检索记录").help("刷新检索记录")
+    }
+
+    private func entry(_ row:Report.Row)->some View {
+        let stamp=Date(timeIntervalSince1970:row.at/1000).formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
+        let open=opened==row.id
+        return DisclosureGroup(isExpanded:Binding(get:{opened==row.id},set:{opened=$0 ? row.id:nil})) {
+            VStack(alignment:.leading,spacing:Design.s){
+                Text(row.session+" · "+String(row.ms)+" ms").font(Design.caption).foregroundStyle(muted)
+                if row.failed {Text("没有取得检索结果，这次不计入找回率。").foregroundStyle(amber)}
+                ForEach(row.hits.indices,id:\.self) { i in
+                    let hit=row.hits[i]
+                    VStack(alignment:.leading,spacing:Design.xs){
+                        Text(String(i+1)+".  "+MemoryCopy.clean(hit.title)).font(Design.emphasis)
+                        if !hit.summary.isEmpty {Text(MemoryCopy.clean(hit.summary)).foregroundStyle(muted)}
+                    }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.s)
+                     .background(Design.raised,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                }
+                if !row.failed {
+                    Button(row.recall.map{"本次找回 \(Int(($0*100).rounded()))% · 修改标注"} ?? "标注应找到的笔记"){annotate(row)}
+                        .buttonStyle(.plain).disabled(busy).foregroundStyle(mint).frame(minHeight:28)
+                }
+            }.font(Design.body).textSelection(.enabled).fixedSize(horizontal:false,vertical:true).padding(.top,Design.xs)
+        } label:{
+            VStack(alignment:.leading,spacing:Design.xs){
+                HStack(spacing:Design.s){
+                    Text(row.client).font(Design.emphasis).foregroundStyle(textColor).lineLimit(1)
+                    Text("AI 检索词").fixedSize()
+                    Spacer(minLength:0)
+                    Text(stamp).fixedSize()
+                }.font(Design.caption).foregroundStyle(muted)
+                Text(verbatim:row.query.isEmpty ? "未记录检索词":row.query)
+                    .font(Design.title).lineLimit(open ? nil:2).fixedSize(horizontal:false,vertical:true)
+                HStack(spacing:Design.s){
+                    Text(row.scope).foregroundStyle(muted)
+                    Text(row.result).foregroundStyle(row.tone)
+                }.font(Design.caption)
+            }.fixedSize(horizontal:false,vertical:true)
+        }.disclosureGroupStyle(ReadingDisclosure())
+         .fixedSize(horizontal:false,vertical:true)
+         .padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+    }
+    @ViewBuilder private var records:some View{
+        if !error.isEmpty {HStack {Text(error).foregroundStyle(amber);if report==nil {reload}}}
+        if let report {
+            if report.rows.isEmpty {
+                HStack {
+                    Text("AI 通过 MCP 搜索记忆后，这里会显示检索词和返回的笔记。").foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                    reload
+                }
+            }else{
+                summary(report.stats)
+                let rows=report.rows.filter{filter=="total" || $0.outcome==filter}
+                if rows.isEmpty {Text("没有符合条件的检索").foregroundStyle(muted)}
+                ForEach(rows.prefix(limit)){row in entry(row)}
+                if limit<rows.count {Button("显示更多记录"){limit+=8}.foregroundStyle(mint)}
+            }
+        }else if error.isEmpty {Text("正在读取本机检索记录…").foregroundStyle(muted)}
+    }
+    var body:some View{
+        Group {
+            if desktop {
+                VStack(alignment:.leading,spacing:Design.s){records}
+            }else{
+                DisclosureGroup(isExpanded:$expanded){
+                    VStack(alignment:.leading,spacing:Design.s){records}.padding(.top,Design.s)
+                } label:{
+                    HStack {
+                        Text("知识库使用记录").font(Design.emphasis)
+                        Spacer()
+                        if !expanded {Text(report.map{"\($0.stats.total) 次检索"} ?? "查看记录").foregroundStyle(muted)}
+                    }
+                }.disclosureGroupStyle(ReadingDisclosure())
+                 .padding(Design.m).background(Design.raised,in:RoundedRectangle(cornerRadius:Design.lg,style:.continuous))
+            }
+        }.font(Design.body).buttonStyle(.plain).onAppear{if report==nil {load()}}
     }
 }
 

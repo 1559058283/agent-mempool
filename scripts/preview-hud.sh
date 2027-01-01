@@ -303,6 +303,19 @@ private extension MempoolSettings {
    try capture(welcome.librarySample(),"个人知识库",NSSize(width:740,height:584))
    try capture(MempoolSettings(model:m,clock:DreamClock(),page:6,navigate:{_ in}),"插件与扩展",NSSize(width:740,height:584))
    try capture(PacerStrip(model:m,date:m.launched),"compact",compactHUDSize)
+   let activity=try JSONDecoder().decode(SearchUsage.Report.self,from:Data(#"""
+   {"stats":{"total":3,"found":1,"empty":1,"failed":1,"labeled":1,"recall":50},"rows":[
+    {"id":"match","agent":"codex-mcp-client","session":"退款状态与回执","scope":"项目库","query":"支付超时后可以直接重试吗","ms":68,"outcome":"found","failed":false,"at":1735689600000,"recall":0.5,"hits":[{"title":"**支付重试**","summary":"先核对第一次请求的回执，沿用原幂等键。"}]},
+    {"id":"none","agent":"Claude Code","session":"会话未知","scope":"个人库","query":"查询上周项目的验收清单","ms":43,"outcome":"empty","failed":false,"at":1735689500000,"hits":[]},
+    {"id":"err","agent":"Codex","session":"会话未知","scope":"项目库","query":"核对昨天的测试记录","ms":36,"outcome":"failed","failed":true,"at":1735689400000,"hits":[]}
+   ]}
+   """#.utf8))
+   precondition(activity.rows.first?.client=="Codex")
+   precondition(activity.rows.map{$0.result}==["返回 1 条","未找到","调用失败"])
+   let usage=SearchUsage(model:m,desktop:true,report:activity,opened:"match")
+   try capture(usage.padding(Design.l),"检索记录",NSSize(width:610,height:534))
+   let narrow=SearchUsage(model:m,expanded:true,report:activity,opened:"match")
+   try capture(narrow.padding(Design.s),"检索窄版",NSSize(width:366,height:554))
    m.tab = .usage
    var overflow=try JSONSerialization.jsonObject(with:Data(meter.utf8)) as! [String:Any]
    var overflowTurns=[[String:Any]]()
@@ -329,7 +342,7 @@ fi
 /usr/bin/swiftc "${sdk[@]}" -parse-as-library macos/DesignTokens.swift macos/CapsuleKit.swift macos/Options.swift macos/PanelStream.swift macos/TaskInbox.swift macos/TeamNodes.swift macos/RouteSettings.swift macos/Workbench.swift "$work/review.swift" -o "$work/test"
 MEMPOOL_CLI=/dev/null "$work/test" "$out"
 for mode in dark light; do
-  for tab in 会话末页 知识正文 交接回执 会话继续 接收位置 项目领取 并行明细 分工未检测 分工双人 路线双人 分工冲突 审核窄版 审核新增 审核停用 AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 同名收件人 等待保存 文件未确认 管理 连接提示 待确认申请 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 个人知识库 插件与扩展 分类 专题 外观; do
+  for tab in 检索记录 检索窄版 会话末页 知识正文 交接回执 会话继续 接收位置 项目领取 并行明细 分工未检测 分工双人 路线双人 分工冲突 审核窄版 审核新增 审核停用 AI分工 自选路线 大工作台1100 大工作台850 协作节点 交付插件 暂停返修 缺少插件 选择插件 审核 管理显示 切换额度 导入目标 接收会话 查询 传文件 选择同事 同名收件人 等待保存 文件未确认 管理 连接提示 待确认申请 图标 用量 链接 记忆 同事 工作台 选择交接 预览交接 empty compact 开始使用 个人知识库 插件与扩展 分类 专题 外观; do
     test -s "$out/$tab-$mode.png"
   done
 done
