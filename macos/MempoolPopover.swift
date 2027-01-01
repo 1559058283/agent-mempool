@@ -1366,27 +1366,48 @@ private struct MempoolSettings: View {
                         .buttonStyle(.plain).foregroundStyle(mint).frame(height:Design.icon)
                 } else {Text(items[page]).font(Design.title).accessibilityAddTraits(.isHeader)}
                 if page==0 {welcome} else if page==6 {pluginGuide} else if page==1 {appearance} else if page==2 {schedule} else if page==5 {quotaSettings} else if page==3 {preferences} else {
-                    group {
-                        Text("Mempool Community  ·  "+model.version).font(Design.emphasis)
-                        setting("启动时检查更新",$model.autoCheck)
-                        hint("仅查询 GitHub 公开版本。点击更新后才下载源码并在本机编译。记忆、授权和设置保留。")
-                        hairline
-                        HStack {
-                            if model.updating { ProgressView().controlSize(.small) }
-                            Text(model.updateStatus).font(Design.body)
-                            Spacer()
-                            Button("检查更新"){model.checkUpdate()}.disabled(model.updating)
-                        }
-                        if !model.release.isEmpty && model.installed {
-                            Button("立即更新并重启"){model.installUpdate()}.buttonStyle(ControlButton(primary:true)).disabled(model.updating)
-                        }
-                    }
+                    softwareUpdate
                 }
                 Spacer(minLength:0)
             }.padding(Design.xl).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         }.frame(width:740,height:584).background(surface)
         .onChange(of:model.wantsPlugins,initial:true){_,value in if value {page=6;model.wantsPlugins=false}}
         .preferredColorScheme(model.scheme).foregroundStyle(textColor).tint(accent).toggleStyle(.switch).controlSize(.regular).buttonStyle(ControlButton())
+    }
+    private var softwareUpdate: some View {
+        let available=model.installed && !model.release.isEmpty
+        return VStack(alignment:.leading,spacing:Design.l) {
+            group {
+                HStack(spacing:Design.m) {
+                    step("shippingbox","Mempool Community",model.version.map{"当前版本  v"+$0} ?? "本地构建")
+                    Spacer()
+                    Button("检查更新"){model.checkUpdate()}
+                        .buttonStyle(ControlButton(primary:!available)).disabled(model.updating)
+                }
+                if !model.updateStatus.isEmpty {
+                    hairline
+                    HStack(spacing:Design.s) {
+                        if model.updating {ProgressView().controlSize(.small)}
+                        Text(model.updateStatus).font(Design.body).fixedSize(horizontal:false,vertical:true)
+                        Spacer(minLength:0)
+                        if available {
+                            Button("更新并重启"){model.installUpdate()}
+                                .buttonStyle(ControlButton(primary:true)).disabled(model.updating)
+                        }
+                    }
+                }
+            }
+            if model.installed {
+                group {
+                    Toggle(isOn:$model.autoCheck) {
+                        Text("启动时检查更新").font(Design.emphasis).frame(maxWidth:.infinity,alignment:.leading)
+                    }.toggleStyle(ShareSwitchStyle())
+                    hint("只查询 GitHub 公开版本。确认更新后才下载源码，在本机编译并重启。记忆、授权和设置会保留。")
+                }
+            } else {
+                hint("当前运行的是本地构建，可查看 GitHub 正式版本。自动检查和安装需要使用已安装的社区版。")
+            }
+        }
     }
     func group<Content:View>(@ViewBuilder _ content:()->Content)->some View {
         VStack(alignment:.leading,spacing:Design.m){content()}.padding(Design.l).frame(maxWidth:.infinity,alignment:.leading)
@@ -2281,16 +2302,18 @@ private final class NearbyBrowser:NSObject,NetServiceDelegate,NetServiceBrowserD
 private final class PanelModel: ObservableObject {
     @Published var release = ""
     @Published var updating = false
-    @Published var updateStatus = "只向 GitHub 查询公开版本号。"
+    @Published var updateStatus = ""
     @Published var autoCheck = dreamPrefs.object(forKey:"checkUpdates") as? Bool ?? true {
         didSet { dreamPrefs.set(autoCheck,forKey:"checkUpdates") }
     }
-    var version:String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String).map{"v"+$0} ?? "本地构建" }
+    var version:String? { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String }
     var installed: Bool { Bundle.main.bundlePath == NSHomeDirectory()+"/Applications/Mempool Community.app" }
     private func showRelease(_ tag:String, cached:Bool=false) {
+        let suffix=cached ? "（上次检查）" : ""
+        guard let version else {release="";updateStatus="GitHub 正式版 "+tag+suffix;return}
         let newer=String(tag.dropFirst()).compare(version,options:.numeric) == .orderedDescending
         release=newer ? tag : ""
-        updateStatus=(newer ? "有新版本 "+tag : "已是最新版本") + (cached ? "（上次检查）" : "")
+        updateStatus=(newer ? "有新版本 "+tag : "已是最新版本") + suffix
     }
     func checkUpdate(automatic:Bool=false) {
         guard !updating else {return}
@@ -2303,6 +2326,7 @@ private final class PanelModel: ObservableObject {
             return
         }
         updating=true
+        release=""
         updateStatus="正在检查更新…"
         let script=installed ? Bundle.main.bundlePath+"/Contents/Resources/update.sh" :
             Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("scripts/update.sh").path

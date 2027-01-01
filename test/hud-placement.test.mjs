@@ -191,3 +191,30 @@ func checkReadings() {
 @main struct Runner { static func main() { checkReadings() } }
 `)
 })
+
+test('Mac checks GitHub tags against the numeric bundle version and separates local builds',darwin,t=>{
+  const compare=section('    var version:String','    func checkUpdate(')
+    .replace('Bundle.main.infoDictionary?["CFBundleShortVersionString"]','bundleVersion')
+  checkSwift(t,`
+    final class Probe {
+        var bundleVersion: Any? = "0.8.3"
+        var release="",updateStatus=""
+        ${compare}
+        func check() {
+            for tag in ["v0.8.4","v0.8.10","v0.10.0","v1.0.0"] {
+                showRelease(tag,cached:true)
+                guard release == tag, updateStatus.contains("上次检查") else { exit(10) }
+            }
+            for tag in ["v0.8.3","v0.7.11"] {
+                release="v1.0.0"
+                showRelease(tag)
+                guard release.isEmpty, updateStatus == "已是最新版本" else { exit(11) }
+            }
+            bundleVersion=nil
+            showRelease("v1.0.0")
+            guard release.isEmpty, updateStatus.contains("v1.0.0") else { exit(12) }
+        }
+    }
+    Probe().check()
+  `)
+})
