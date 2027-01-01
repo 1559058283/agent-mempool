@@ -133,8 +133,12 @@ test('rapid Windows selection returns the latest task or note even when an earli
  fs.writeFileSync(path.join(tmp,'team-routes',sid+'.json'),JSON.stringify({job:{id,title:'回执测试',created:Date.now(),log:[],stage:'done',route:{}}}))
  send({op:'desk',text:'on'})
  send({op:'save',text:'selected note'})
- const [note]=send({op:'notes'})[0].data
- for(const [op,key,field] of [['tasktrace',id,'taskID'],['detail',note.id,'id']]){
+ const notesDir=path.join(tmp,'projects','shop','changes')
+ fs.mkdirSync(notesDir,{recursive:true})
+ fs.writeFileSync(path.join(notesDir,'test.md'),'---\ntitle: A project note\nstatus: active\n---\nA receipt')
+ const [note,project]=send({op:'notes'})[0].data
+ assert.equal(project.repo,'shop')
+ for(const [op,key,field] of [['tasktrace',id,'taskID'],['detail',note.id,'id'],['detail',project.id,'id']]){
   const replies=send({op,id:'missing',request:1},{op,id:key,request:2},{op,id:key,request:3})
   assert.equal(replies.at(-1).request,3)
   assert.equal(replies.at(-1).data[field],key)

@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto'
 import {catalog,card} from './a2a.js'
 import {personalNotes} from './personal.js'
 
@@ -44,20 +45,25 @@ function article(id:string,note:{title:string,lines:string[]}){
   return blocks.length<=48 ? {id,body,blocks}:{id,body}
 }
 
-// Only return a current catalog entry. The UI never supplies a file path.
+// Only narrow the directory scan. Always check the live catalog ID and approved version.
+const locator=(path:string)=>createHash('sha256').update(path).digest('hex')
 export function deskLibrary(action:string,id?:string){
-  const personal=personalNotes(), projects=catalog()
   if(action==='notes')return [
-    ...personal.map(n=>({title:readable(n.title),repo:'个人',id:n.hash})),
-    ...projects.map(({title,repo,id})=>({title:readable(title),repo,id}))
+    ...personalNotes().map(n=>({title:readable(n.title),repo:'个人',id:n.hash})),
+    ...catalog().map(({title,repo,id,path})=>({title:readable(title),repo,id:locator(path)+'.'+id}))
   ]
   if(action==='detail' && id){
-    const mine=personal.filter(n=>n.hash===id)
-    const matches=projects.filter(row=>row.id===id)
-    if(mine.length+matches.length===1){
-      const note=mine[0]??card(matches[0].path)
-      if(note.hash===(mine[0]?.hash??matches[0].hash))
-        return article(id,note)
+    if(/^[a-f0-9]{64}$/.test(id)){
+      const mine=personalNotes().filter(n=>n.hash===id)
+      if(mine.length===1)return article(id,mine[0])
+    }else if(/^(?:[a-f0-9]{64}\.)?[a-f0-9]{10}$/.test(id)){
+      // Older desktop clients keep the short catalog ID until they refresh.
+      const [key,version]=id.split('.')
+      const matches=catalog('',version?path=>locator(path)===key:undefined).filter(row=>row.id===(version||key))
+      if(matches.length===1){
+        const note=card(matches[0].path)
+        if(note.hash===matches[0].hash)return article(id,note)
+      }
     }
   }
   throw Error('笔记已变化，请刷新知识库')

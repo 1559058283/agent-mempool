@@ -42,7 +42,7 @@ function list() {
   return fs.existsSync(dir)?fs.readdirSync(dir).filter(n=>/^\d+\.json$/.test(n))
     .map(n=>load(n.slice(0,-5))!).filter(p=>p && p.status!=='closed' && p.until>Date.now()):[]
 }
-export function card(path:string) {
+function cardContent(path:string) {
   if(!/^projects\/[^/]+\/(?:[^/]+\/)?changes\/[^/]+\.md$/.test(path) || path.startsWith('projects/_global/'))
     throw Error('仅支持项目 changes 下已启用的卡片')
   const f=local(...path.split('/'))
@@ -51,9 +51,13 @@ export function card(path:string) {
   const {meta,body,front}=readProgress(f)
   if(meta.status!=='active'||meta.superseded_by) throw Error('卡片已失效')
   const title=redact(String(meta.title||'项目笔记')).split('\n')[0].slice(0,80)
-  return {path,hash:createHash('sha256').update(front+body).digest('hex'),title,lines:cleanLines(body)}
+  return {path,hash:createHash('sha256').update(front+body).digest('hex'),title,body}
 }
-export function catalog(filter='') {
+export function card(path:string) {
+  const {body,...meta}=cardContent(path)
+  return {...meta,lines:cleanLines(body)}
+}
+export function catalog(filter='',include?:(path:string)=>boolean) {
   const entries=(parts:string[])=>{
     const dir=local(...parts)
     return fs.existsSync(dir)?fs.readdirSync(dir,{withFileTypes:true}).filter(d=>!d.isSymbolicLink()&&!d.name.startsWith('.')&&d.name!=='_global'):[]
@@ -64,7 +68,9 @@ export function catalog(filter='') {
     for(const dir of [root,...entries(root).filter(d=>d.isDirectory()&&d.name!=='changes').map(d=>[...root,d.name])]) {
       for(const f of entries([...dir,'changes']).filter(d=>d.isFile()&&d.name.endsWith('.md'))) {
         try {
-          const {title,path,hash}=card([...dir,'changes',f.name].join('/'))
+          const path=[...dir,'changes',f.name].join('/')
+          if(include&&!include(path))continue
+          const {title,hash}=cardContent(path)
           const id=createHash('sha256').update(path+hash).digest('hex').slice(0,10)
           if((repo.name+' '+title+' '+id).toLowerCase().includes(filter.toLowerCase()))
             found.push({title,path,hash,id,repo:repo.name})

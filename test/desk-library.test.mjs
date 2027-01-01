@@ -59,3 +59,36 @@ test('desktop reading keeps formulas and code, separates explicit labels, and su
   assert.equal(literal.blocks[0].text,literal.body)
   assert.equal(read('# 重试规则').body,'重试规则')
 })
+
+test('switching a desktop note never reads unrelated project files or bypasses approval checks',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'mempool-reader-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const dir=path.join(root,'projects','shop','changes')
+  fs.mkdirSync(dir,{recursive:true})
+  const note=path.join(dir,'invoice.md'),other=path.join(dir,'status.md')
+  const content=title=>'---\ntitle: '+title+'\nstatus: active\n---\n原始记录'
+  fs.writeFileSync(note,content('Invoice'))
+  fs.writeFileSync(other,content('Status'))
+  const home=process.env.MEMPOOL_HOME
+  process.env.MEMPOOL_HOME=root
+  t.after(()=>{if(home===undefined)delete process.env.MEMPOOL_HOME;else process.env.MEMPOOL_HOME=home})
+  const {deskLibrary}=await import('../dist/desk-library.js')
+  const {catalog}=await import('../dist/a2a.js')
+  const {id}=deskLibrary('notes').find(row=>row.title==='Invoice')
+  const old=catalog().find(row=>row.title==='Invoice').id
+  assert.match(old,/^[a-f0-9]{10}$/)
+  const reads=t.mock.method(fs,'readFileSync')
+  assert.equal(deskLibrary('detail',id).id,id)
+  assert.ok(!reads.mock.calls.some(call=>call.arguments[0]===other))
+  assert.doesNotMatch(id,/shop|invoice|md|[\/\\]/)
+  assert.equal(deskLibrary('detail',old).id,old)
+  assert.throws(()=>deskLibrary('detail','../'+id))
+  assert.throws(()=>deskLibrary('detail',id.slice(0,-10)+catalog().find(row=>row.title==='Status').id))
+  fs.writeFileSync(note,content('Invoice').replace('active','deprecated'))
+  assert.throws(()=>deskLibrary('detail',id))
+  fs.unlinkSync(note)
+  if(process.platform!=='win32'){
+    fs.symlinkSync(other,note)
+    assert.throws(()=>deskLibrary('detail',id))
+  }
+})
