@@ -70,7 +70,8 @@ async function handle({op,id,text,engine}) {
     emit(op,version)
   } else if(op==='history'){
     const {searchHistory}=await import('../dist/search-history.js')
-    emit(op,await searchHistory(id,text))
+    const report=await searchHistory(id,text)
+    emit(op,id?{...report,saved:id}:report)
   } else if(op==='meter'){
     const {codex_quota,claude_quota,today_usage,compact}=await usage()
     emit(op,{codex:codex_quota?.windows??[],tokens:today_usage.codex.total_tokens,
@@ -136,16 +137,23 @@ async function readSelection(msg){
   }
 }
 const busy=new Set()
+let history=Promise.resolve()
 for await(const line of createInterface({input:process.stdin})){
   let msg
   try {msg=JSON.parse(line)} catch {continue}
   if(!msg)continue
   if(msg.op==='engines'){handle(msg).catch(()=>emit('error',msg.op));continue}
   if(msg.op==='tasktrace'||msg.op==='detail'){readSelection(msg);continue}
+  if(msg.op==='history'){
+    // A refresh must never drop a label save or report success for it.
+    history=history.then(()=>handle(msg)).catch(()=>emit('error',msg.id?'historyLabel':'history'))
+    continue
+  }
   if(busy.has(msg.op))continue
   busy.add(msg.op)
   handle(msg).catch(()=>emit('error',msg.op)).finally(()=>busy.delete(msg.op))
 }
 closing=true
+await history
 for(const worker of listeners.values())worker.stdin.end()
 pair?.kill()

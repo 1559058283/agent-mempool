@@ -54,11 +54,14 @@ export async function searchHistory(id?:string,labels?:string){
     const gold=row.gold??[]
     const top=new Set(row.hits.slice(0,3).map(h=>h.title))
     const recall=gold.length?gold.filter(t=>top.has(t)).length/gold.length:null
-    return {...row,session,recall}
+    const outcome=row.failed?'failed':row.hits.length?'found':'empty'
+    return {...row,session,recall,outcome}
   })
   const scores=rows.flatMap(r=>r.recall===null?[]:[r.recall])
-  const hits=rows.filter(r=>r.hits.length).length
+  const hits=rows.filter(r=>r.outcome==='found').length
   const errors=rows.filter(r=>r.failed).length
-  const recall=scores.length?Math.round(100*scores.reduce((a,b)=>a+b,0)/scores.length)+'%':'待标注'
-  return {caption:rows.length+' 次查询 · 有结果 '+hits+' · 失败 '+errors,metric:'Recall@3 '+recall+' · 已标注 '+scores.length+' 题',rows}
+  const percent=scores.length?Math.round(100*scores.reduce((a,b)=>a+b,0)/scores.length):null
+  const stats={total:rows.length,found:hits,empty:rows.length-hits-errors,failed:errors,labeled:scores.length,recall:percent}
+  const recall=percent===null?'待标注':percent+'%'
+  return {caption:rows.length+' 次查询 · 有结果 '+hits+' · 失败 '+errors,metric:'Recall@3 '+recall+' · 已标注 '+scores.length+' 题',stats,rows}
 }

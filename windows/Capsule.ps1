@@ -104,41 +104,87 @@ function fileNotice($text,$received=$false){
  }
  $hideReceipt.Start()
 }
-function showHistory($report){
- [xml]$markup=@'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="知识库使用情况" Width="590" Height="580" WindowStartupLocation="CenterScreen" Background="#15181C" Foreground="White">
- <Grid Margin="16"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="2*"/><RowDefinition Height="3*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
- <TextBlock Name="Stats" TextWrapping="Wrap" Margin="0,0,0,12"/>
- <ListBox Name="Logs" Grid.Row="1" HorizontalContentAlignment="Stretch"/>
- <TextBox Name="Details" Grid.Row="2" Margin="0,10" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="8"/>
- <StackPanel Grid.Row="3">
- <TextBlock TextWrapping="Wrap" Text="填写所有应命中的完整标题，包含漏掉的笔记，用 | 分隔。留空取消标注。Recall@3 按每题前 3 条找回的预期标题比例取平均。"/>
- <TextBox Name="Gold" Margin="0,8" MaxLength="8192" Padding="5"/>
- <Button Name="Save" Content="保存标注" Padding="6" IsEnabled="False"/>
- </StackPanel></Grid>
-</Window>
-'@
- $dialog=[Windows.Markup.XamlReader]::Load(([System.Xml.XmlNodeReader]::new($markup)))
- foreach($key in 'Stats Logs Details Gold Save'.Split(' ')){Set-Variable -Name $key -Value $dialog.FindName($key)}
- $Stats.Text=$report.caption+'  ·  '+$report.metric
- foreach($r in $report.rows){
-  $date=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$r.at).LocalDateTime.ToString('MM-dd HH:mm:ss')
-  [void]$Logs.Items.Add("$date  $($r.agent)  $($r.query)")
+$historyDrafts=@{}
+$historyPending=''
+function Show-History($report){
+ $Body.Children.Clear()
+ $head=Add-Row $Body
+ Add-Label $head '知识库使用记录' 'Ink' 15
+ if($deskWindow){Add-Action $head '刷新' {send 'history'}}else{Add-Action $head '返回概览' {Show-Page '概览'}}
+ $head.Children[1].HorizontalAlignment='Right'
+ if(!$report.rows.Count){
+  Add-Label $Body '还没有本机检索记录'
+  Add-Label $Body 'AI 通过 MCP 搜索记忆后，可在这里查看检索词和返回的笔记。' 'Muted'
+  return
  }
- $Logs.Add_SelectionChanged({
-  if($Logs.SelectedIndex -lt 0){return}
-  $r=$report.rows[$Logs.SelectedIndex]
-  $Save.IsEnabled=!$r.failed
-  $Gold.Text=$r.gold -join ' | '
-  $info=if($r.failed){'失败'}else{"$($r.hits.Count) 条"}
-  $parts=@("$($r.agent) · $($r.session) · $($r.scope) · $info · $($r.ms) ms",$r.query)
-  foreach($hit in $r.hits){$parts+=($hit.title+"`n"+$hit.summary)}
-  $Details.Text=$parts -join "`n`n"
- })
- $Save.Add_Click({send 'history' $Gold.Text $report.rows[$Logs.SelectedIndex].id; $dialog.Close()})
- if($Logs.Items.Count){$Logs.SelectedIndex=0}else{$Details.Text='暂无记录。连接新版 MCP 后，调用 memory_search 即可记录。'}
- $script:choosing=$true
- try{[void]$dialog.ShowDialog()}finally{$script:choosing=$false}
+ $filter=Add-Row $Body 4
+ $names=[ordered]@{total='全部';found='有结果';empty='未找到';failed='失败'}
+ foreach($key in $names.Keys){
+  Add-Action $filter "$($names[$key])  $($report.stats.$key)" {
+   $script:historyFilter=$this.Tag;$script:historyLimit=8;$script:historyOpen=''
+   Show-History $cache.history;$Scroller.ScrollToTop()
+  } $key ($historyFilter -eq $key)
+ }
+ $score=if($report.stats.labeled){"前 3 条找回率 $($report.stats.recall)%  ·  已标注 $($report.stats.labeled) 次"}else{'如何判断找得准不准？'}
+ Add-Disclosure $Body $score '记录本机最近 100 次 MCP 搜索。先标出这次应该找到的全部笔记，再看前 3 条找回了多少。只对已标注且执行成功的检索取平均。有结果不等于答对。'
+ $rows=@($report.rows|Where-Object{$historyFilter -eq 'total' -or $_.outcome -eq $historyFilter})
+ if(!$rows.Count){Add-Label $Body '没有符合条件的检索' 'Muted'}
+ foreach($r in ($rows|Select-Object -First $historyLimit)){
+  $opened=$r.id -eq $historyOpen
+  $stamp=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$r.at).LocalDateTime.ToString('MM-dd HH:mm')
+  $tone=if($r.failed){'Caution'}elseif($r.hits.Count){'Mint'}else{'Muted'}
+  $state=if($r.failed){'调用失败'}elseif($r.hits.Count){"返回 $($r.hits.Count) 条"}else{'未找到'}
+  $term=if($r.query){$r.query}else{'未记录检索词'}
+  $box=Add-Card $Body
+  $hdr=[Windows.Controls.StackPanel]::new()
+  Add-Pair $hdr "$($r.agent)  ·  $($r.scope)  ·  AI 检索词" $stamp 'Muted'
+  Add-Label $hdr $term 'Ink' 15
+  if(!$opened){$hdr.Children[1].MaxHeight=44;$hdr.Children[1].TextTrimming='CharacterEllipsis'}
+  $end=if($opened){'收起'}else{'查看明细'}
+  Add-Pair $hdr $state "$end   ›" $tone
+  $hdr.Children[2].Children[1].SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,$tone)
+  Add-Action $box "$($r.agent) 的检索词  $term  $state  $end" {
+   $script:historyOpen=if($historyOpen -eq $this.Tag){''}else{$this.Tag}
+   Show-History $cache.history
+  } $r.id
+  $toggle=$box.Children[0];$toggle.Content=$hdr;$toggle.HorizontalContentAlignment='Stretch';$toggle.Padding=0
+  if(!$opened){continue}
+  $meta=[Windows.Controls.DockPanel]::new()
+  [void]$box.Children.Add($meta)
+  Add-Action $meta '复制明细' {
+    $item=$this.Tag
+    $parts=@("$($item.agent) · $($item.session) · $($item.scope) · $($item.ms) ms",$item.query)
+    foreach($hit in $item.hits){$parts+=($hit.title+[Environment]::NewLine+$hit.summary)}
+    try{[Windows.Clipboard]::SetText($parts -join [Environment]::NewLine);fileNotice '已复制本次检索明细'}catch{fileNotice '复制失败，请重试'}
+  } $r
+  [Windows.Controls.DockPanel]::SetDock($meta.Children[0],'Right')
+  Add-Label $meta "$($r.session)  ·  $($r.ms) ms" 'Muted' 12
+  if($r.failed){Add-Label $box '未取得检索结果。失败不计入找回率。' 'Caution';continue}
+  $rank=0
+  foreach($hit in $r.hits){
+   $rank++
+   $title=Read-Copy $hit.title
+   Add-Label $box "$rank.  $title" 'Ink' 13
+   $box.Children[$box.Children.Count-1].FontWeight='SemiBold'
+   if($hit.summary){Add-Label $box (Read-Copy $hit.summary) 'Muted'}
+  }
+  $edit=[Windows.Controls.StackPanel]::new()
+  $field=Add-Field $edit '填写完整标题，漏掉的也要写。多条用 | 分隔，留空取消。' 8192
+  $field.Tag=$r.id
+  $field.Text=if($historyDrafts.ContainsKey($r.id)){$historyDrafts[$r.id]}else{$r.gold -join ' | '}
+  $field.Add_TextChanged({$historyDrafts[$this.Tag]=$this.Text})
+  Add-Action $edit '保存标注' {
+    if($historyPending){return}
+    $script:historyPending=$this.Tag.id
+    $script:historySubmitted=$this.Tag.field.Text
+    send 'history' $this.Tag.field.Text $this.Tag.id
+  } @{field=$field;id=$r.id} $true
+  $title=if($r.gold.Count){"本次找回 $([math]::Round(100*$r.recall))%   ·   修改标注"}else{'标注应找到的笔记'}
+  Add-Disclosure $box $title $edit
+ }
+ if($rows.Count -gt $historyLimit){
+  Add-Action $Body '显示更多记录' {$script:historyLimit+=8;Show-History $cache.history}
+ }
 }
 function Add-Label($parent,$value,$tone='Ink',$size=13){
  $t=[Windows.Controls.TextBlock]::new()
@@ -297,7 +343,7 @@ function Show-Meter {
    if($options.Total){Add-Pair $box '今日总用量' ('{0:N0} Token' -f $(if($expandedMeter -eq 'Claude'){$v.claudeTokens}else{$v.tokens})) 'Muted'}
   }
  }
- Add-Action $Body '知识库使用情况   ›' {send 'history'}
+ Add-Action $Body '知识库使用记录   ›' {Show-Page '使用记录'}
  if($cache.reviewCount){Add-Action $Body "$($cache.reviewCount) 条记忆建议待审核  ›" {Show-Page '记忆' '审核'} $null $true}
 }
 function Show-Settings {
@@ -1617,7 +1663,11 @@ function Show-Page($name,$mode=''){
   $ReviewTitle.Text='读取建议中…';send 'reviews';return
  }
  switch($name){
-  使用记录 {Add-Label $Body '知识库使用记录' 'Ink' 15;send 'history'}
+  使用记录 {
+   $script:historyFilter='total';$script:historyLimit=8;$script:historyOpen=''
+   Add-Label $Body '正在读取本机检索记录…' 'Muted'
+   send 'history'
+  }
   概览 {if($mode){Show-Settings}else{Show-Meter}}
   同事 {Show-People}
   工作台 {if($mode -eq '时间线'){Show-Desk;send 'desk' 'scan'}else{$script:sub='任务';Show-Inbox;Invoke-LocalTask}}
@@ -1656,22 +1706,11 @@ function render($msg){
   tasktrace {if($page -eq '工作台' -and $sub -eq '任务' -and $traceID -and $traceID -eq $v.taskID){Show-Trace $v $false}}
   desk {$cache.desk=$v;if($deskWindow -and $page -eq '工作台' -and $sub -eq '任务' -and !$traceID){Reset-Inspector};if($page -eq '工作台' -and $sub -notin '任务','节点'){Show-Desk}}
   history {
-   if(!$deskWindow){showHistory $v}
-   elseif($page -eq '使用记录'){
-    $Body.Children.Clear()
-    Add-Label $Body '知识库使用记录' 'Ink' 15
-    Add-Label $Body "$($v.caption)     $($v.metric)" 'Muted'
-    if(!$v.rows.Count){Add-Label $Body '还没有本机检索记录。'}
-    else{Add-Action $Body '查看命中详情与标注' {showHistory $this.Tag} $v $true}
-    foreach($result in $v.rows){
-     $stamp=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$result.at).LocalDateTime.ToString('MM-dd HH:mm')
-     $box=Add-Card $Body
-     Add-Label $box "$stamp   $($result.agent) · $($result.scope)" 'Muted'
-     Add-Label $box $result.query 'Ink' 15
-     Add-Label $box $(if($result.failed){'未成功'}else{"返回 $($result.hits.Count) 条 · $($result.ms) ms"}) 'Mint'
-     foreach($hit in $result.hits){Add-Label $box $hit.title}
-    }
+   if($historyPending -and $v.saved -eq $historyPending){
+    if($historyDrafts[$historyPending] -ceq $historySubmitted){$historyDrafts.Remove($historyPending)}
+    $script:historyPending='';fileNotice '已保存标注'
    }
+   if($page -eq '使用记录'){$cache.history=$v;Show-History $v}
   }
   {$_ -in 'quota','meter'} {$cache[$msg.kind]=$v;Show-Meter}
   {$_ -in 'links','notes','scan','suggest'} {
@@ -1708,6 +1747,14 @@ function render($msg){
   update {$Status.Text=if([version]$v -gt [version]$version){"可更新至 $v · 打开发布页"}else{"已是最新版 $version"}}
   error {
    switch($v){
+    historyLabel {$script:historyPending='';fileNotice '未确认保存，标注内容已保留'}
+    history {
+     if($page -eq '使用记录'){
+      $Body.Children.Clear()
+      Add-Label $Body '未能读取本机检索记录' 'Caution'
+      Add-Action $Body '重试' {send 'history'}
+     }
+    }
     detail {
      if($noteID){
       $script:noteID=''
@@ -2130,6 +2177,42 @@ if($Check){
  Invoke-Click $rail.Children[4]
  render @{kind='history';data=@{caption='近期';metric='无标注';rows=@()}}
  if($page -ne '使用记录' -or $Body.Children.Count -ne 3){throw 'History'}
+ $demoHistory=@{
+  stats=@{total=3;found=1;empty=1;failed=1;labeled=1;recall=50}
+  rows=@(
+   @{id='match';at=1735689600000;agent='Codex';scope='项目库';session='退款状态与回执';query='支付超时后可以直接重试吗';ms=68;outcome='found';gold=@('支付重试','退款核对');recall=0.5;hits=@(@{title='**支付重试**';summary='先核对第一次请求的回执，沿用原幂等键。'})},
+   @{id='empty';at=1735689500000;agent='Claude Code';scope='个人库';session='会话未知';query='查询上周项目的验收清单';ms=43;outcome='empty';hits=@()},
+   @{id='fail';at=1735689400000;agent='Codex';scope='项目库';query='核对昨天的测试记录';failed=$true;ms=36;outcome='failed';hits=@()}
+  )
+ }
+ render @{kind='history';data=$demoHistory}
+ Invoke-Click $Body.Children[3].Child.Children[0]
+ if($historyOpen -ne 'match'){throw 'History selection'}
+ $options.Dark=$false;Set-Theme
+ Capture-Panel 'history' $deskWindow
+ $edit=$Body.Children[3].Child.Children[4].Content.Children[0]
+ $edit.Children[1].Text='支付重试'
+ Invoke-Click $Body.Children[1].Children[3]
+ if($historyFilter -ne 'failed' -or $Body.Children.Count -ne 4){throw 'Failure filter'}
+ Invoke-Click $Body.Children[3].Child.Children[0]
+ if($Body.Children[3].Child.Children.Count -ne 3){throw 'Cannot label a failed request'}
+ Invoke-Click $Body.Children[1].Children[1]
+ Invoke-Click $Body.Children[3].Child.Children[0]
+ $edit=$Body.Children[3].Child.Children[4].Content.Children[0]
+ if($edit.Children[1].Text -ne '支付重试'){throw 'Preserve unsaved labels'}
+ Invoke-Click $edit.Children[2]
+ if($lastAction -ne 'history' -or $historyPending -ne 'match'){throw 'Wrong history target'}
+ render @{kind='history';data=$demoHistory}
+ if(!$historyPending -or $historyDrafts.match -ne '支付重试'){throw 'Refresh did not save the label'}
+ render @{kind='error';data='historyLabel'}
+ if($historyPending -or $historyDrafts.match -ne '支付重试'){throw 'Keep labels after error'}
+ $options.Dark=$true;Set-Theme
+ Capture-Panel 'history-dark' $deskWindow
+ Show-Page '工作台' '任务'
+ $count=$Body.Children.Count
+ render @{kind='history';data=$demoHistory}
+ if($page -ne '工作台' -or $Body.Children.Count -ne $count){throw 'Late history response took over'}
+
  $deskWindow.Close();$w.UpdateLayout()
  if($deskWindow -or $Panel.Parent -ne $compactHost){throw 'Restore panel'}
  Set-Open $true
