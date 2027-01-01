@@ -445,6 +445,14 @@ function Decide-Memory($key,$intent){
 $Approve.Add_Click({Decide-Memory $this.Tag 'approve'})
 $Reject.Add_Click({Decide-Memory $this.Tag 'reject'})
 $ReviewFilter.Add_TextChanged({Show-Topics})
+$linkIcons=@{
+ '业务后台'='M1,1 H7 V7 H1 Z M11,1 H17 V7 H11 Z M1,11 H7 V17 H1 Z M11,11 H17 V17 H11 Z'
+ '需求与文档'='M2,1 H11 L16,6 V19 H2 Z M11,1 V6 H16 M5,10 H13 M5,14 H10'
+ '日志与监控'='M1,10 H5 L8,1 11,17 14,7 16,10 H19'
+ '代码与发布'='M6,3 L1,8 6,13 M13,3 L18,8 13,13 M11,1 L8,15'
+ '数据查询'='M1,4 C1,0 17,0 17,4 C17,8 1,8 1,4 V15 C1,19 17,19 17,15 V4 M1,9 C1,13 17,13 17,9'
+ 'AI 工具'='M8,4 Q9,11 15,11 Q9,11 8,18 Q7,11 1,11 Q7,11 8,4 Z M15,1 V7 M12,4 H18'
+}
 function Show-Library {
  $isLink=$page -eq '链接'
  $choices=if($isLink){'分类','专题','从会话收录'}else{'我的笔记','写笔记','会话归档'}
@@ -452,8 +460,19 @@ function Show-Library {
  if(!$isLink){
   Add-Action $Body "记忆审核  ·  $([int]$cache.reviewCount)   ›" {Show-Page '记忆' '审核'} $null $true
  }
- $row=Add-Row $Body 3
- foreach($x in $choices){Add-Action $row $x {Show-Page $page $this.Tag} $x ($sub -eq $x)}
+ if($isLink){
+  $script:searchBox=Add-Field $Body '搜索名称、网址或专题'
+  $searchBox.Height=34
+  if($sub -eq '从会话收录'){
+   Add-Action $Body '‹  返回分类' {Show-Page '链接'}
+  }else{
+   $choices='分类','专题'
+   $row=Add-Row $Body
+  }
+ }else{$row=Add-Row $Body 3}
+ if($sub -ne '从会话收录'){
+  foreach($x in $choices){Add-Action $row $x {Show-Page $page $this.Tag} $x ($sub -eq $x)}
+ }
  if($sub -eq '写笔记'){
   $script:note=Add-Field $Body '仅保存到个人知识库 · 最多 1000 字' 1000
   $note.AcceptsReturn=$true;$note.TextWrapping='Wrap';$note.Height=150;$note.VerticalScrollBarVisibility='Auto'
@@ -463,7 +482,7 @@ function Show-Library {
   return
  }
  $script:sourceKey=switch($sub){'从会话收录'{'suggest'} '会话归档'{'scan'} '我的笔记'{'notes'} default{'links'}}
- $script:searchBox=Add-Field $Body $(if($isLink){'搜索名称或网址'}else{'搜索标题或来源'})
+ if(!$isLink){$script:searchBox=Add-Field $Body '搜索标题或来源'}
  $script:results=[Windows.Controls.StackPanel]::new()
  [void]$Body.Children.Add($results)
  $searchBox.Add_TextChanged({$script:section='';$script:limit=24;Show-Results})
@@ -472,16 +491,40 @@ function Show-Library {
  if(!$Check){send $sourceKey}
 }
 function Show-Results {
+ $script:editingLink=$false
  $results.Children.Clear()
  if(!$cache.ContainsKey($sourceKey)){Add-Label $results '正在读取本机内容…' 'Muted';return}
  $term=$searchBox.Text.Trim().ToLowerInvariant()
- $rows=@($cache[$sourceKey]|Where-Object{$_ -and "$($_.title) $($_.site) $($_.repo) $($_.client) $($_.group)".ToLowerInvariant().Contains($term)})
+ $rows=@($cache[$sourceKey]|Where-Object{
+  $_ -and (!$term -or "$($_.title) $($_.site) $($_.repo) $($_.client) $($_.group)".ToLowerInvariant().Contains($term) -or
+    ($page -eq '链接' -and "$($_.url) $($options['topic'+$_.key])".ToLowerInvariant().Contains($term)))
+ })
  if($sourceKey -eq 'links'){
+  $rows=@($rows|Sort-Object -Property { [bool]$options['pin'+$_.key] },{ [int]$options['use'+$_.key] } -Descending)
   $groups=@($rows|Group-Object -Property {if($sub -eq '专题'){if($options['topic'+$_.key]){$options['topic'+$_.key]}else{'未分组'}}else{$_.group}})
-  if(!$term -and !$section -and $groups.Count){
+  if(!$term -and !$section){
+   $header=[Windows.Controls.DockPanel]::new()
+   [void]$results.Children.Add($header)
+   Add-Action $header '从会话收录' {Show-Page '链接' '从会话收录'}
+   [Windows.Controls.DockPanel]::SetDock($header.Children[0],'Right')
+   $header.Children[0].SetResourceReference([Windows.Controls.Button]::ForegroundProperty,'Mint')
+   Add-Label $header $(if($sub -eq '专题'){'我的专题'}else{'全部分类'}) 'Ink'
+   $header.Children[1].VerticalAlignment='Center';$header.Children[1].FontWeight='SemiBold'
+   if(!$groups.Count){Add-Label $results '还没有链接。可以从已归档的会话中挑选。' 'Muted';return}
+   if($sub -eq '专题' -and !$rows.Where({$options['topic'+$_.key]}).Count){
+    Add-Label $results '打开链接旁的「···」，输入专题名即可归组。' 'Muted' 12
+   }
    $grid=Add-Row $results 2
    foreach($g in $groups){
-    Add-Action $grid $g.Name {$script:section=$this.Tag;Show-Results} $g.Name $false "$($g.Count) 个入口"
+    $sample=($g.Group|Select-Object -First 2|ForEach-Object{$_.title}) -join ' · '
+    $icon=if($sub -eq '分类' -and $linkIcons[$g.Name]){$linkIcons[$g.Name]}else{'M1,3 H7 L9,6 H17 V16 H1 Z'}
+    $label="$($g.Name) · $($g.Count) 项 · $sample"
+    Add-Action $grid $label {$script:section=$this.Tag;Show-Results} $g.Name
+    $entry=$grid.Children[$grid.Children.Count-1]
+    $entry.HorizontalContentAlignment='Stretch';$entry.ToolTip=$label
+    $entry.SetResourceReference([Windows.Controls.Button]::BackgroundProperty,'Card')
+    $entry.ContentTemplate=$w.Resources['LinkGroup']
+    $entry.Content=@{title=$g.Name;amount="$($g.Count) 项";sample=$sample;icon=$icon}
    }
    return
   }
@@ -489,10 +532,14 @@ function Show-Results {
    Add-Action $results "‹  $section" {$script:section='';Show-Results}
    $rows=@($groups|Where-Object Name -eq $section|ForEach-Object{$_.Group})
   }
-  $rows=@($rows|Sort-Object -Property { [bool]$options['pin'+$_.key] },{ [int]$options['use'+$_.key] } -Descending)
  }
  if(!$rows.Count){
-  $msg=switch($sourceKey){links{'还没有匹配的链接。可从已归档会话收录。'} suggest{'已归档的会话里没有新的可收录链接。'} notes{'没有匹配的笔记。可先写一条个人笔记。'} scan{'没有匹配的本机会话。'}}
+  if($term){
+   Add-Label $results '未找到匹配项，请换个关键词。' 'Muted'
+   Add-Action $results '清空搜索' {$searchBox.Clear();[void]$searchBox.Focus()}
+   return
+  }
+  $msg=switch($sourceKey){links{'该分组已没有链接。'} suggest{'已归档的会话里没有新的可收录链接。'} notes{'没有匹配的笔记。可先写一条个人笔记。'} scan{'没有匹配的本机会话。'}}
   Add-Label $results $msg 'Muted'
  }
  foreach($r in ($rows|Select-Object -First $limit)){
@@ -523,6 +570,7 @@ function Show-Results {
  if($rows.Count -gt $limit){Add-Action $results '显示更多' {$script:limit+=24;Show-Results}}
 }
 function Show-LinkDetail($link){
+ $script:editingLink=$true
  $results.Children.Clear()
  Add-Action $results '‹  返回链接' {Show-Results}
  Add-Label $results $link.title 'Ink' 15
@@ -1496,7 +1544,7 @@ function Open-Workbench {
 }
 function Show-Page($name,$mode=''){
  if($codeBox){$codeBox.Clear();$script:codeBox=$null}
- $script:page=$name;$script:sub=$mode;$script:section='';$script:noteID='';$script:peerID=''
+ $script:page=$name;$script:sub=$mode;$script:section='';$script:noteID='';$script:peerID='';$script:editingLink=$false
  if($deskWindow){Set-Rail}
  Reset-Inspector
  $Nav.Children.Clear();$Body.Children.Clear();$Scroller.ScrollToTop()
@@ -1569,7 +1617,7 @@ function render($msg){
   {$_ -in 'quota','meter'} {$cache[$msg.kind]=$v;Show-Meter}
   {$_ -in 'links','notes','scan','suggest'} {
    $cache[$msg.kind]=$v
-   if($page -in '链接','记忆' -and $sub -notin '写笔记','审核' -and $sourceKey -eq $msg.kind -and !$noteID){Show-Results}
+   if($page -in '链接','记忆' -and $sub -notin '写笔记','审核' -and $sourceKey -eq $msg.kind -and !$noteID -and !$editingLink){Show-Results}
   }
   detail {
    if($v.id -eq $noteID){
@@ -1678,11 +1726,39 @@ if($Check){
  Invoke-Click $appearance
  Invoke-Click $Body.Children[1].Child.Children[2].Children[1]
  if($page -ne '工作台' -or $sub -ne '节点' -or !$openPeople){throw 'Open AI assignment from settings'}
- $cache.links=@(@{title='文档';group='需求与文档';site='example.org';key='one'},@{title='后台';group='业务后台';site='example.org';key='two'})
+ $cache.links=@(
+  @{title='测试后台';group='业务后台';site='example.org';key='one';url='https://example.org/shop/console'}
+  @{title='告警平台';group='日志与监控';site='example.org';key='two'}
+  @{title='项目周报';group='需求与文档';site='example.org';key='three'}
+  @{title='开发者文档';group='需求与文档';site='example.org';key='four'}
+  @{title='代码发布';group='代码与发布';site='example.org';key='five'}
+  @{title='数据库查询';group='数据查询';site='example.org';key='six'}
+  @{title='AI 助手';group='AI 工具';site='example.org';key='seven'}
+ )
+ $options.pinone=$true
  Invoke-Click $Nav.Children[1]
  Capture-Panel 'links'
+ $options.Dark=$true;Set-Theme
+ Capture-Panel 'links-dark'
+ $options.Dark=$false;Set-Theme
+ if($results.Children[1].Children.Count -ne 6){throw 'Link groups'}
+ Invoke-Click $results.Children[1].Children[0]
+ if($section -ne '业务后台'){throw 'Category drilldown'}
+ Invoke-Click $results.Children[1].Children[0]
+ $topic.Text='订单专题'
+ render @{kind='links';data=$cache.links}
+ if(!$editingLink -or $topic.Text -ne '订单专题'){throw 'Reload discarded topic draft'}
+ Invoke-Click $results.Children[$results.Children.Count-1]
+ if($options.topicone -ne '订单专题'){throw 'Topic not saved'}
+ foreach($needle in 'SHOP/console','订单专题'){
+  $searchBox.Text=$needle
+  if($results.Children.Count -ne 1 -or $results.Children[0].Children[1].Tag.key -ne 'one'){throw 'Link search'}
+ }
+ $searchBox.Text='no-match'
+ Invoke-Click $results.Children[1]
+ if($searchBox.Text -or $results.Children[1].Children.Count -ne 6){throw 'Clear link search'}
  Invoke-Click $results.Children[0].Children[0]
- if(!$section){throw 'Category drilldown'}
+ if($sub -ne '从会话收录'){throw 'Link capture'}
  $cache.notes=@(@{title='测试笔记';repo='个人';id='one'})
  Invoke-Click $Nav.Children[2]
  Invoke-Click $results.Children[0]

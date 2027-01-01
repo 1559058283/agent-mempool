@@ -73,6 +73,23 @@
     <TextBlock Text="{Binding [number]}" TextAlignment="Center" Foreground="{DynamicResource Muted}" FontSize="12"/>
    </StackPanel>
   </DataTemplate>
+  <DataTemplate x:Key="LinkGroup">
+   <StackPanel Margin="2,4">
+    <DockPanel>
+     <Path DockPanel.Dock="Right" Data="M1,1 L5,5 1,9" Stroke="{DynamicResource Muted}" StrokeThickness="1.25" VerticalAlignment="Center" Margin="6,0,2,0"/>
+     <Border CornerRadius="8" Width="29" Height="29" HorizontalAlignment="Left" Background="{DynamicResource Wash}">
+      <Viewbox Width="15" Height="15">
+       <Path Data="{Binding [icon]}" Stroke="{DynamicResource Mint}" StrokeThickness="1.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+      </Viewbox>
+     </Border>
+    </DockPanel>
+    <DockPanel Margin="0,8,0,4">
+     <TextBlock DockPanel.Dock="Right" Text="{Binding [amount]}" FontSize="12" Foreground="{DynamicResource Muted}" Margin="6,0,0,0"/>
+     <TextBlock Text="{Binding [title]}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+    </DockPanel>
+    <TextBlock Text="{Binding [sample]}" Foreground="{DynamicResource Muted}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+   </StackPanel>
+  </DataTemplate>
   <DataTemplate x:Key="RoleLine">
    <DockPanel LastChildFill="True" Margin="4,0">
     <Border DockPanel.Dock="Right" CornerRadius="8" Width="148" Background="{DynamicResource Base}" Padding="12,6">
