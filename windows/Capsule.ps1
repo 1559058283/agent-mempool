@@ -372,27 +372,33 @@ function Show-Settings {
   $c.Add_Click({$options[$this.Tag]=$this.IsChecked;Set-Theme;Save-Options;Show-Meter})
   [void]$box.Children.Add($c)
  }
- $script:updatePanel=Add-Card $Body
+ $updates=[Windows.Controls.DockPanel]::new()
+ $updates.Margin='4,6'
+ [void]$Body.Children.Add($updates)
+ Add-Action $updates '发布页 ↗' {Start-Process 'https://github.com/1559058283/agent-mempool/releases/latest'} $null $true
+ Add-Action $updates '检查更新' {
+  $cache.checking=$true;$cache.latest=$null;$cache.updateError=$false
+  Show-Update
+  send 'update'
+ }
+ foreach($btn in $updates.Children){[Windows.Controls.DockPanel]::SetDock($btn,'Right')}
+ Add-Label $updates ''
+ $script:versionCheck=$updates.Children[1]
+ $script:versionStatus=$updates.Children[2]
+ $versionStatus.VerticalAlignment='Center'
  Show-Update
 }
 function Show-Update {
  if($page -ne '概览' -or $sub -ne '管理显示'){return}
- $updatePanel.Children.Clear()
+ $versionCheck.IsEnabled=!$cache.checking
  $newer=$cache.latest -and [version]$cache.latest -gt [version]$version
- $message=if($cache.checking){'正在查询 GitHub 公开版本…'}
- elseif($cache.updateError){'未能检查更新，可直接前往发布页'}
- elseif($newer){"有新版本 $($cache.latest) · 请在发布页下载 Windows 包"}
+ $versionStatus.Text=if($cache.checking){'正在查询 GitHub…'}
+ elseif($cache.updateError){'未能检查，可查看发布页'}
+ elseif($newer){"可下载新版 $($cache.latest)"}
  elseif($cache.latest){'已是最新版本'}
  else{'软件更新'}
- Add-Label $updatePanel $message $(if($newer){'Mint'}elseif($cache.updateError){'Caution'}else{'Ink'})
- $row=Add-Row $updatePanel
- Add-Action $row '检查更新' {
-  $cache.checking=$true;$cache.latest=$null;$cache.updateError=$false
-  Show-Update
-  send 'update'
- } $null (!$newer)
- $row.Children[0].IsEnabled=!$cache.checking
- Add-Action $row '打开发布页 ↗' {Start-Process 'https://github.com/1559058283/agent-mempool/releases/latest'} $null $newer
+ $tone=if($newer){'Mint'}elseif($cache.updateError){'Caution'}else{'Ink'}
+ $versionStatus.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,$tone)
 }
 function Read-Copy($value){
  return (([string]$value -replace '(?is)<ADDITIONAL_METADATA\b.*$','' -replace '(?m)^\s*(?:#{1,6}\s+|[-*]\s+|\d+\.\s+)','' -replace '\*\*|`|</?(USER_REQUEST|ADDITIONAL_METADATA)>','' -replace '\[([^\]]+)\]\([^)]+\)','$1').Trim())
@@ -1919,16 +1925,17 @@ if($Check){
  Invoke-Click $appearance
  if(!$options.Dark -or $sub -ne '管理显示' -or $appearance -ne $Body.Children[3].Child.Children[4]){throw 'Changing theme must preserve settings'}
  Capture-Panel 'settings-dark'
- Invoke-Click $updatePanel.Children[1].Children[0]
- if($lastAction -ne 'update' -or $updatePanel.Children[1].Children[0].IsEnabled){throw 'Single pending update check'}
+ Invoke-Click $versionCheck
+ if($lastAction -ne 'update' -or $versionCheck.IsEnabled){throw 'Single pending update check'}
  render @{kind='update';data=$version}
- if($updatePanel.Children[0].Text -ne '已是最新版本'){throw 'Same Windows release'}
+ if($versionStatus.Text -ne '已是最新版本'){throw 'Same Windows release'}
  render @{kind='error';data='update'}
- if(!$updatePanel.Children[1].Children[0].IsEnabled -or !$updatePanel.Children[0].Text.StartsWith('未能')){throw 'Update retry'}
+ if(!$versionCheck.IsEnabled -or !$versionStatus.Text.StartsWith('未能')){throw 'Update retry'}
  $next=([version]$version).ToString(2)+'.'+(([version]$version).Build+1)
  render @{kind='update';data=$next}
- if(!$updatePanel.Children[0].Text.Contains($next)){throw 'New Windows release'}
+ if(!$versionStatus.Text.Contains($next)){throw 'New Windows release'}
  Capture-Panel 'update-dark'
+ if($Scroller.ScrollableHeight -gt 1){throw "Windows update actions require scrolling: $($Scroller.ScrollableHeight)"}
  $appearance.IsChecked=$false
  Invoke-Click $appearance
  Capture-Panel 'update'
