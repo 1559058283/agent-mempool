@@ -190,7 +190,46 @@ struct Workbench:View {
         }
     }
     struct Note:Decodable,Identifiable {let id,title,repo:String}
-    struct BodyText:Decodable {let id,body:String}
+    struct BodyText:Decodable {
+        struct Block:Decodable {let label,text:String;let code:Bool?}
+        let id,body:String
+        let blocks:[Block]?
+    }
+    struct Document:View {
+        let note:Note
+        let content:BodyText
+        var body:some View {
+            VStack(alignment:.leading,spacing:Design.l) {
+                VStack(alignment:.leading,spacing:Design.s) {
+                    Label(note.repo,systemImage:note.repo=="个人" ? "person":"folder").foregroundStyle(muted)
+                    Text(verbatim:note.title).font(Design.title).accessibilityAddTraits(.isHeader)
+                }
+                if let blocks=content.blocks,!blocks.isEmpty {
+                    ForEach(blocks.indices,id:\.self) {i in
+                        let part=blocks[i]
+                        let lead=["结论","核心结论"].contains(part.label) && part.code != true
+                        let warn=["风险","限制","注意"].contains(part.label) && part.code != true
+                        VStack(alignment:.leading,spacing:Design.s) {
+                            if !part.label.isEmpty {
+                                Text(verbatim:part.label).font(Design.emphasis).foregroundStyle(lead ? mint:warn ? amber:muted)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            if !part.text.isEmpty {
+                                Text(verbatim:part.text).font(part.code == true ? Design.body.monospaced():Design.body)
+                                    .lineSpacing(Design.xs).fixedSize(horizontal:false,vertical:true)
+                            }
+                        }
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        .padding(lead || part.code == true ? Design.m:0)
+                        .background(lead ? mint.opacity(Design.track):part.code == true ? Design.raised:Color.clear,
+                                    in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
+                    }
+                } else {
+                    Text(verbatim:content.body.isEmpty ? "这条笔记没有正文":content.body).lineSpacing(Design.xs)
+                }
+            }.font(Design.body).textSelection(.enabled)
+        }
+    }
     let review,usage:AnyView
     let pending:Int
     let settings,plugins:()->Void
@@ -209,6 +248,8 @@ struct Workbench:View {
     @State private var selectedNote:String?
     @State private var noteText:BodyText?
     @State private var libraryIssue=""
+    @State private var libraryRequest=0
+    @State private var noteRequest=0
     @FocusState private var focused:Bool
 
     private func scan(_ action:String="scan"){
@@ -235,17 +276,22 @@ struct Workbench:View {
         }
     }
     private func library(){
-        libraryIssue="";noteText=nil
+        libraryIssue="";libraryRequest+=1
+        let request=libraryRequest
         Mem.load(["desk-library","notes"],as:[Note].self){result in
+            guard page == .notes,request==libraryRequest else{return}
             guard case .success(let list)=result else {libraryIssue="未能刷新知识库";return}
             notes=list
-            if let row=filteredNotes.first {read(row)}
+            let rows=filteredNotes
+            if let row=rows.first(where:{$0.id==selectedNote}) ?? rows.first {read(row)}
+            else {selectedNote=nil;noteText=nil}
         }
     }
     private func read(_ note:Note){
-        selectedNote=note.id;noteText=nil;libraryIssue=""
+        selectedNote=note.id;noteText=nil;libraryIssue="";noteRequest+=1
+        let request=noteRequest
         Mem.load(["desk-library","detail",note.id],as:BodyText.self){result in
-            guard note.id==selectedNote else{return}
+            guard page == .notes,note.id==selectedNote,request==noteRequest else{return}
             guard case .success(let text)=result,text.id==note.id else {libraryIssue="笔记可能已变化，请刷新知识库";return}
             noteText=text
         }
@@ -437,7 +483,7 @@ struct Workbench:View {
                         ForEach(rows){row in
                             Button {read(row)} label:{
                                 VStack(alignment:.leading,spacing:Design.xs) {
-                                    Text(verbatim:row.title).font(Design.emphasis).lineLimit(2)
+                                    Text(verbatim:row.title).font(Design.emphasis).lineLimit(2).help(row.title)
                                     Text(verbatim:row.repo).font(Design.caption).foregroundStyle(muted)
                                 }.frame(maxWidth:.infinity,alignment:.leading).multilineTextAlignment(.leading).padding(Design.m)
                                  .background(selectedNote==row.id ? mint.opacity(Design.track):Color.clear,in:RoundedRectangle(cornerRadius:Design.md,style:.continuous))
@@ -451,13 +497,17 @@ struct Workbench:View {
                 VStack(alignment:.leading,spacing:Design.l){
                     if !libraryIssue.isEmpty {Text(libraryIssue).foregroundStyle(amber)}
                     else if let note=rows.first(where:{$0.id==selectedNote}) {
-                        Text(verbatim:note.title).font(Design.title)
-                        if let noteText,noteText.id==note.id {Text(verbatim:noteText.body).textSelection(.enabled).lineSpacing(Design.xs)}
+                        if let noteText,noteText.id==note.id {Document(note:note,content:noteText)}
                         else {ProgressView()}
                     } else if notes==nil {ProgressView()}
                     else {Text(query.isEmpty ? "还没有已审核的笔记":"没有匹配的笔记").foregroundStyle(muted)}
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(Design.xl)
-            }
-        }.onChange(of:query){_,_ in if let first=filteredNotes.first {read(first)}}
+            }.id(selectedNote)
+        }.onChange(of:query){_,_ in
+            let filtered=filteredNotes
+            guard !filtered.contains(where:{$0.id==selectedNote}) else{return}
+            if let first=filtered.first {read(first)}
+            else if notes != nil {selectedNote=nil;noteText=nil;libraryIssue=""}
+        }
     }
 }
